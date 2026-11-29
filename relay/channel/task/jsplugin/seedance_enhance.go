@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/seedanceenhance"
+	"github.com/QuantumNous/new-api/pluginkit"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
@@ -168,30 +169,25 @@ func (a *TaskAdaptor) preflightSeedanceEnhancement(ctx context.Context, info *re
 	return service.VerifySeedanceEnhanceStorage(ctx, cfg)
 }
 
-func (a *TaskAdaptor) freezeSeedanceEnhanceResponse(value any, parsed *submitResponse) error {
+func (a *TaskAdaptor) freezeSeedanceEnhanceResponse(parsed *pluginkit.SubmitResult) error {
 	if a.enhance == nil {
-		return a.freezeSeedanceVideoStorageResponse(value, parsed)
+		return a.freezeSeedanceVideoStorageResponse(parsed)
 	}
 	if parsed.Immediate != nil {
 		return errors.New("enhancement generation must return an asynchronous task")
 	}
 	if parsed.State != nil {
-		encoded, err := common.Marshal(parsed.State)
-		if err != nil {
-			return err
-		}
-		if err = common.Unmarshal(encoded, &a.enhance.State.SourceState); err != nil {
+		if err := common.Unmarshal(parsed.State, &a.enhance.State.SourceState); err != nil {
 			return err
 		}
 	}
 	state := map[string]any{"video_upstream": map[string]any{"protocol": "ark", "profile": "standard"}, "seedance_enhance": a.enhance.State}
-	parsed.State = state
-	parsed.TaskData = map[string]any{"status": "running"}
-	object, ok := value.(map[string]any)
-	if !ok {
-		return errors.New("invalid generation response")
+	encoded, err := common.Marshal(state)
+	if err != nil {
+		return err
 	}
-	object["state"] = state
+	parsed.State = encoded
+	parsed.TaskData = map[string]any{"status": "running"}
 	return nil
 }
 
@@ -215,7 +211,7 @@ func (a *TaskAdaptor) fetchSeedanceEnhancement(baseURL, key string, task *model.
 		if err != nil {
 			return nil, err
 		}
-		descriptor, err := a.requestDescriptor(ctx, "buildQueryRequest", hookContext)
+		descriptor, err := a.plugin.CallRequestDescriptor(ctx, "buildQueryRequest", hookContext)
 		if err != nil {
 			return nil, err
 		}
@@ -238,12 +234,8 @@ func (a *TaskAdaptor) fetchSeedanceEnhancement(baseURL, key string, task *model.
 		if err = common.Unmarshal(data, &body); err != nil {
 			return nil, err
 		}
-		parsedValue, err := a.plugin.Engine.Call(ctx, "parseTaskResult", hookContext, body, hookHTTPResponse(response))
+		parsed, err := a.plugin.CallParseTaskResult(ctx, hookContext, body, pluginkit.HookHTTPResponse(response))
 		if err != nil {
-			return nil, err
-		}
-		var parsed taskResult
-		if err = convert(parsedValue, &parsed); err != nil {
 			return nil, err
 		}
 		result := &service.SeedanceSourceResult{Status: parsed.Status, URL: parsed.URL, State: state.SourceState}

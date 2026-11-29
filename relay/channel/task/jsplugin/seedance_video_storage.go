@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pluginkit"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
@@ -38,7 +39,7 @@ func (a *TaskAdaptor) preflightSeedanceVideoStorage(ctx context.Context, info *r
 	return nil
 }
 
-func (a *TaskAdaptor) freezeSeedanceVideoStorageResponse(value any, parsed *submitResponse) error {
+func (a *TaskAdaptor) freezeSeedanceVideoStorageResponse(parsed *pluginkit.SubmitResult) error {
 	if a.videoStorageConfigID == 0 {
 		return nil
 	}
@@ -47,21 +48,16 @@ func (a *TaskAdaptor) freezeSeedanceVideoStorageResponse(value any, parsed *subm
 	}
 	state := map[string]any{}
 	if parsed.State != nil {
-		encoded, err := common.Marshal(parsed.State)
-		if err != nil {
-			return err
-		}
-		if err = common.Unmarshal(encoded, &state); err != nil {
+		if err := common.Unmarshal(parsed.State, &state); err != nil {
 			return err
 		}
 	}
 	state["seedance_storage"] = service.SeedanceVideoStorageState{ConfigID: a.videoStorageConfigID}
-	parsed.State = state
-	object, ok := value.(map[string]any)
-	if !ok {
-		return errors.New("invalid generation response")
+	encoded, err := common.Marshal(state)
+	if err != nil {
+		return err
 	}
-	object["state"] = state
+	parsed.State = encoded
 	return nil
 }
 

@@ -51,6 +51,7 @@ export function Pricing() {
     usableGroup,
     endpointMap,
     autoGroups,
+    modelOrder,
     isLoading,
     discountedOnly,
     error,
@@ -86,7 +87,7 @@ export function Pricing() {
     availableTags,
     clearFilters,
     clearSearch,
-  } = useFilters(models || [])
+  } = useFilters(models || [], modelOrder)
 
   const handleModelClick = useCallback((modelName: string) => {
     setSelectedModelName(modelName)

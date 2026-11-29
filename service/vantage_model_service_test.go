@@ -276,6 +276,7 @@ func TestVantageModelServiceClickHouse(t *testing.T) {
 	db := setupVantageTestDB(t)
 	withVantageTestSettings(t)
 	setupModelService(t, db)
+	require.NoError(t, db.AutoMigrate(&model.WalletReminder{}))
 	person, err := VantageProvisionPersonalAccount("clickhouse-person", "Fixture")
 	require.NoError(t, err)
 	priorMaster, priorLogType, priorLogDB := common.IsMasterNode, common.LogDatabaseType(), model.LOG_DB

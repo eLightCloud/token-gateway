@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_visibility"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -65,7 +66,7 @@ func TestModelCatalogVisibility(t *testing.T) {
 		&model.UserSecurityState{}, &model.TwoFA{}, &model.ResellerIdentity{}, &model.ResellerAccount{},
 		&model.ResellerConfigHead{}, &model.ResellerModelConfig{}, &model.RealtimePricingState{}, &model.RealtimePricingHead{},
 		&model.RealtimePricingRule{}, &model.RealtimePricingHistory{}, &model.Organization{}, &model.OrganizationMember{},
-		&model.Channel{}, &model.Ability{}, &model.Model{}, &model.Vendor{},
+		&model.Channel{}, &model.Ability{}, &model.Model{}, &model.Vendor{}, &model.QuotaData{},
 	))
 
 	previousDB, previousLogDB := model.DB, model.LOG_DB
@@ -224,6 +225,11 @@ func TestModelCatalogVisibility(t *testing.T) {
 		require.Contains(t, response.Body.String(), `"success":true`)
 	}
 
+	previousModelSquare := *operation_setting.GetModelSquareSetting()
+	t.Cleanup(func() { *operation_setting.GetModelSquareSetting() = previousModelSquare })
+	saveOption(t, "model_square_setting.sort_mode", operation_setting.ModelSquareSortManual)
+	saveOption(t, "model_square_setting.sort_models", fmt.Sprintf(`[%q,%q,%q,%q]`, internalModel, foreign, domestic, unknown))
+
 	const catalog = "/api/pricing/catalog"
 	const original = "/api/pricing"
 	assertCatalog := func(t *testing.T, token, wantMode string, wantNames ...string) {
@@ -234,7 +240,8 @@ func TestModelCatalogVisibility(t *testing.T) {
 			Success bool
 			Data    []model.Pricing
 			Vendors []model.PricingVendor
-			Mode    string `json:"visibility_filter"`
+			Mode    string                   `json:"visibility_filter"`
+			Order   service.ModelSquareOrder `json:"model_order"`
 		}
 		require.NoError(t, common.Unmarshal(result.Body.Bytes(), &response))
 		require.True(t, response.Success, result.Body.String())
@@ -243,6 +250,13 @@ func TestModelCatalogVisibility(t *testing.T) {
 			names = append(names, item.ModelName)
 		}
 		assert.ElementsMatch(t, wantNames, names)
+		wantOrder := make([]string, 0, len(wantNames))
+		for _, name := range []string{foreign, domestic, unknown} {
+			if slices.Contains(wantNames, name) {
+				wantOrder = append(wantOrder, name)
+			}
+		}
+		assert.Equal(t, wantOrder, response.Order.Recommended)
 		assert.Equal(t, wantMode, response.Mode)
 		assert.Equal(t, "private, no-store", result.Header().Get("Cache-Control"))
 		if wantMode != "" {

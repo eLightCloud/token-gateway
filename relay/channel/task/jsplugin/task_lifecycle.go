@@ -20,7 +20,7 @@ func (a *TaskAdaptor) FetchTaskDelete(baseURL, key string, task *model.Task, pro
 	if err != nil {
 		return nil, err
 	}
-	descriptor, err := a.requestDescriptor(context.Background(), "buildDeleteRequest", ctx)
+	descriptor, err := a.plugin.CallRequestDescriptor(context.Background(), "buildDeleteRequest", ctx)
 	if err != nil {
 		return nil, err
 	}
