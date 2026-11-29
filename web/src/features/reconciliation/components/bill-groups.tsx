@@ -6,6 +6,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 
+import { BillingDiscountTotal } from '@/components/billing/billing-discount'
 import { Button } from '@/components/ui/button'
 import {
   Empty,
@@ -22,7 +23,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { formatNumber } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatBillQuota } from '@/lib/billing-amount'
 import { cn } from '@/lib/utils'
 
 import { BILL_DIMENSIONS } from '../constants'
@@ -82,11 +84,15 @@ export function BillGroupsTable(props: {
   onPageChange: (page: number) => void
   onOpenDetails: (row: BillGroupRow) => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const money = (value: number) => formatBillQuota(value, locale)
   const dimensions = BILL_DIMENSIONS[props.perspective]
   const currentPage = props.page
   const secondHeading = secondaryHeading(props.dimension)
   const thirdHeading = tertiaryHeading(props.dimension)
+  const groupedByUpstream = props.dimension.startsWith('upstream_channel')
+  const groupedByUser = props.dimension.startsWith('user')
   const pageCount = Math.max(
     1,
     Math.ceil((currentPage?.total ?? 0) / (currentPage?.page_size ?? 20))
@@ -94,15 +100,10 @@ export function BillGroupsTable(props: {
 
   return (
     <section>
-      <div className='flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3'>
-        <div>
-          <h2 className='font-semibold'>{t('Usage breakdown')}</h2>
-          <p className='text-muted-foreground mt-0.5 text-xs'>
-            {t('Select a row to inspect the underlying bill records.')}
-          </p>
-        </div>
+      <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b px-3 py-1.5'>
+        <h2 className='font-semibold'>{t('Usage breakdown')}</h2>
         {dimensions.length > 1 ? (
-          <div className='border-border flex rounded-lg border p-0.5'>
+          <div className='border-border flex max-w-full flex-wrap rounded-lg border p-0.5'>
             {dimensions.map((item) => (
               <Button
                 key={item.value}
@@ -148,6 +149,16 @@ export function BillGroupsTable(props: {
             <TableHeader>
               <TableRow>
                 <TableHead>{t(primaryHeading(props.dimension))}</TableHead>
+                <TableHead className='text-right'>
+                  {props.perspective === 'customer'
+                    ? t('Recorded net expense')
+                    : t('Platform recorded consumption')}
+                </TableHead>
+                {props.perspective === 'customer' ? (
+                  <TableHead className='text-right'>
+                    {t('Customer discount')}
+                  </TableHead>
+                ) : null}
                 {secondHeading ? (
                   <TableHead>{t(secondHeading)}</TableHead>
                 ) : null}
@@ -162,105 +173,98 @@ export function BillGroupsTable(props: {
                 <TableHead className='text-right'>
                   {t('Total tokens')}
                 </TableHead>
-                <TableHead className='text-right'>
-                  {props.perspective === 'customer'
-                    ? t('Net billed quota')
-                    : t('Routed billed quota')}
-                </TableHead>
-                <TableHead className='w-32 text-right'>
-                  {t('Details')}
-                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody className='[&>tr]:h-12'>
-              {currentPage.items.map((row) => (
-                <TableRow key={`${props.dimension}:${row.key}`}>
-                  <TableCell>
-                    <span
-                      className={cn(
-                        props.dimension.startsWith('upstream_channel')
-                          ? 'font-mono text-xs'
-                          : 'font-medium'
-                      )}
-                    >
-                      {props.dimension.startsWith('upstream_channel')
-                        ? row.api_address || t('Unknown API address')
-                        : row.label}
-                    </span>
-                    {props.dimension.startsWith('user') && row.user_id ? (
-                      <span className='text-muted-foreground ml-2 text-xs'>
-                        #{row.user_id}
-                      </span>
-                    ) : null}
-                    {!props.dimension.startsWith('user') &&
-                    !props.dimension.startsWith('upstream_channel') &&
-                    row.channel_id ? (
-                      <span className='text-muted-foreground ml-2 text-xs'>
-                        #{row.channel_id}
-                      </span>
-                    ) : null}
-                  </TableCell>
-                  {secondHeading ? (
+              {currentPage.items.map((row) => {
+                const label = groupedByUpstream
+                  ? row.api_address || t('Unknown API address')
+                  : row.label
+                const id = groupedByUser ? row.user_id : row.channel_id
+                return (
+                  <TableRow key={`${props.dimension}:${row.key}`}>
                     <TableCell>
-                      <span
-                        className={cn(
-                          (props.dimension === 'user_model' ||
-                            props.dimension === 'channel_model') &&
-                            'font-mono text-xs'
-                        )}
+                      <Button
+                        type='button'
+                        variant='link'
+                        size='sm'
+                        className='text-foreground decoration-border max-w-[16rem] justify-start px-0 underline hover:decoration-current sm:max-w-[22rem]'
+                        aria-label={`${t('View details')} · ${label}`}
+                        onClick={() => props.onOpenDetails(row)}
                       >
-                        {secondaryLabel(row, props.dimension)}
-                      </span>
-                      {props.dimension !== 'user_model' &&
-                      props.dimension !== 'channel_model' &&
-                      row.channel_id ? (
-                        <span className='text-muted-foreground ml-2 text-xs'>
-                          #{row.channel_id}
+                        <span title={label} className='min-w-0 truncate'>
+                          {label}
                         </span>
-                      ) : null}
+                        {!groupedByUpstream && Boolean(id) && (
+                          <span
+                            data-table-text='secondary'
+                            className='text-muted-foreground'
+                          >
+                            #{id}
+                          </span>
+                        )}
+                        <HugeiconsIcon
+                          icon={ArrowRight02Icon}
+                          strokeWidth={2}
+                          aria-hidden='true'
+                        />
+                      </Button>
                     </TableCell>
-                  ) : null}
-                  {thirdHeading ? (
-                    <TableCell>
-                      <span className='font-mono text-xs'>
-                        {row.model_name || '-'}
-                      </span>
+                    <TableCell className='text-right font-medium tabular-nums'>
+                      {money(row.quota)}
                     </TableCell>
-                  ) : null}
-                  <TableCell className='text-right tabular-nums'>
-                    {numberFormatter.format(row.record_count)}
-                  </TableCell>
-                  <TableCell className='text-right tabular-nums'>
-                    {numberFormatter.format(row.prompt_tokens)}
-                  </TableCell>
-                  <TableCell className='text-right tabular-nums'>
-                    {numberFormatter.format(row.completion_tokens)}
-                  </TableCell>
-                  <TableCell className='text-right tabular-nums'>
-                    {numberFormatter.format(
-                      row.prompt_tokens + row.completion_tokens
-                    )}
-                  </TableCell>
-                  <TableCell className='text-right font-medium tabular-nums'>
-                    {formatNumber(row.quota)}
-                  </TableCell>
-                  <TableCell className='text-right'>
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='sm'
-                      onClick={() => props.onOpenDetails(row)}
-                    >
-                      {t('View details')}
-                      <HugeiconsIcon
-                        icon={ArrowRight02Icon}
-                        strokeWidth={2}
-                        data-icon='inline-end'
-                      />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
+                    {props.perspective === 'customer' ? (
+                      <TableCell className='text-right'>
+                        <BillingDiscountTotal
+                          coverage={row.customer_discount}
+                          format={money}
+                        />
+                      </TableCell>
+                    ) : null}
+                    {secondHeading ? (
+                      <TableCell>
+                        <span
+                          className={cn(
+                            (props.dimension === 'user_model' ||
+                              props.dimension === 'channel_model') &&
+                              'font-mono text-xs'
+                          )}
+                        >
+                          {secondaryLabel(row, props.dimension)}
+                        </span>
+                        {props.dimension !== 'user_model' &&
+                        props.dimension !== 'channel_model' &&
+                        row.channel_id ? (
+                          <span className='text-muted-foreground ml-2 text-xs'>
+                            #{row.channel_id}
+                          </span>
+                        ) : null}
+                      </TableCell>
+                    ) : null}
+                    {thirdHeading ? (
+                      <TableCell>
+                        <span className='font-mono text-xs'>
+                          {row.model_name || '-'}
+                        </span>
+                      </TableCell>
+                    ) : null}
+                    <TableCell className='text-right tabular-nums'>
+                      {numberFormatter.format(row.record_count)}
+                    </TableCell>
+                    <TableCell className='text-right tabular-nums'>
+                      {numberFormatter.format(row.prompt_tokens)}
+                    </TableCell>
+                    <TableCell className='text-right tabular-nums'>
+                      {numberFormatter.format(row.completion_tokens)}
+                    </TableCell>
+                    <TableCell className='text-right tabular-nums'>
+                      {numberFormatter.format(
+                        row.prompt_tokens + row.completion_tokens
+                      )}
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
             </TableBody>
           </Table>
           <div className='border-border flex items-center justify-between gap-3 border-t px-4 py-3'>

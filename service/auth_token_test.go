@@ -245,3 +245,42 @@ func TestSecurityProofBindsAccessTokenSession(t *testing.T) {
 		assert.ErrorIs(t, err, ErrAuthTokenInvalid, sessionID)
 	}
 }
+
+func TestWalletRefundProofBindsTheApprovedOriginalAndTerms(t *testing.T) {
+	user := setupAuthSessionTestDB(t)
+	useTestSessionSecret(t)
+	identity := AuthIdentity{UserID: user.Id, SessionID: "wallet-refund-session", UserAuthVersion: 3, SessionVersion: 2}
+	pat := identity
+	pat.SessionID = model.AccessTokenSessionID(7)
+	assert.ErrorIs(t, requireAccessTokenVerificationScope(pat, VerificationScopePlatformWalletRefund), ErrVerificationForbidden)
+	remaining := 60
+	input := model.PlatformWalletRefundInput{
+		RequestID: "original", Number: "batch-001", EffectiveAt: time.Now().Add(-time.Minute).Unix(),
+		RemainingBase: &remaining, RequestVersion: 4,
+	}
+	bind := func(input model.PlatformWalletRefundInput) VerificationBinding {
+		t.Helper()
+		context, err := common.Marshal(input)
+		require.NoError(t, err)
+		binding, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopePlatformWalletRefund, Context: context})
+		require.NoError(t, err)
+		return binding
+	}
+	binding := bind(input)
+	proof, _, err := IssueSecurityProof(identity, VerificationMethodPassword, binding)
+	require.NoError(t, err)
+	_, err = verifySecurityProof(proof, identity, binding)
+	require.NoError(t, err)
+	for _, change := range []func(*model.PlatformWalletRefundInput){
+		func(changed *model.PlatformWalletRefundInput) { changed.RequestID = "another" },
+		func(changed *model.PlatformWalletRefundInput) { changed.Number = "batch-002" },
+		func(changed *model.PlatformWalletRefundInput) { different := 50; changed.RemainingBase = &different },
+		func(changed *model.PlatformWalletRefundInput) { changed.EffectiveAt-- },
+		func(changed *model.PlatformWalletRefundInput) { changed.RequestVersion++ },
+	} {
+		changed := input
+		change(&changed)
+		_, err := verifySecurityProof(proof, identity, bind(changed))
+		assert.ErrorIs(t, err, ErrProofContext)
+	}
+}

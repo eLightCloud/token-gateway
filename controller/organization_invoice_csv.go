@@ -44,9 +44,14 @@ func writeOrganizationInvoiceCSV(
 	writer *csv.Writer,
 	exportContext *model.OrganizationInvoiceExportContext,
 	invoice *model.OrganizationInvoice,
+	protect ...func(string) string,
 ) error {
+	escape := func(s string) string { return s }
+	if len(protect) > 0 {
+		escape = protect[0]
+	}
 	amountFormatter := organizationInvoiceCSVAmountFormatter{}
-	_ = writer.Write([]string{"组织名称", exportContext.OrganizationName})
+	_ = writer.Write([]string{"组织名称", escape(exportContext.OrganizationName)})
 	_ = writer.Write([]string{"账期", invoice.Period.StartDate + " ~ " + invoice.Period.EndDate})
 	_ = writer.Write([]string{"币种", invoice.Currency})
 	if err := writeOrganizationInvoiceCSVHeaderNotes(writer, invoice); err != nil {
@@ -59,9 +64,9 @@ func writeOrganizationInvoiceCSV(
 	for _, account := range invoice.Accounts {
 		categoryDisplayNameHeader = append(
 			categoryDisplayNameHeader,
-			strings.TrimSpace(exportContext.AccountDisplayNames[account.UserId]),
+			escape(strings.TrimSpace(exportContext.AccountDisplayNames[account.UserId])),
 		)
-		categoryHeader = append(categoryHeader, model.OrganizationBillingUsername(account.Username, account.UserId))
+		categoryHeader = append(categoryHeader, escape(model.OrganizationBillingUsername(account.Username, account.UserId)))
 	}
 	categoryDisplayNameHeader = append(categoryDisplayNameHeader, "")
 	categoryHeader = append(categoryHeader, "消费合计")
@@ -69,7 +74,7 @@ func writeOrganizationInvoiceCSV(
 	_ = writer.Write(categoryDisplayNameHeader)
 	_ = writer.Write(categoryHeader)
 	for _, row := range invoice.CategoryRows {
-		record := []string{row.CategoryName}
+		record := []string{escape(row.CategoryName)}
 		for _, amount := range row.AccountAmounts {
 			record = append(record, amountFormatter.amount(amount.GrossAmountUSD))
 		}
@@ -122,9 +127,9 @@ func writeOrganizationInvoiceCSV(
 	for _, account := range invoice.Accounts {
 		modelDisplayNameHeader = append(
 			modelDisplayNameHeader,
-			strings.TrimSpace(exportContext.AccountDisplayNames[account.UserId]),
+			escape(strings.TrimSpace(exportContext.AccountDisplayNames[account.UserId])),
 		)
-		modelHeader = append(modelHeader, model.OrganizationBillingUsername(account.Username, account.UserId))
+		modelHeader = append(modelHeader, escape(model.OrganizationBillingUsername(account.Username, account.UserId)))
 	}
 	modelDisplayNameHeader = append(modelDisplayNameHeader, "", "")
 	modelHeader = append(modelHeader, "合计", "占比")
@@ -132,7 +137,7 @@ func writeOrganizationInvoiceCSV(
 	_ = writer.Write(modelDisplayNameHeader)
 	_ = writer.Write(modelHeader)
 	for _, row := range invoice.ModelRows {
-		record := []string{row.ModelName}
+		record := []string{escape(row.ModelName)}
 		for _, amount := range row.AccountAmounts {
 			record = append(record, amountFormatter.amount(amount.GrossAmountUSD))
 		}
@@ -153,7 +158,7 @@ func writeOrganizationInvoiceCSV(
 		"100.0%",
 	)
 	_ = writer.Write(modelTotal)
-	if err := writeOrganizationInvoiceReconciliationCSV(writer, invoice); err != nil {
+	if err := writeOrganizationInvoiceReconciliationCSV(writer, invoice, escape); err != nil {
 		return err
 	}
 	return amountFormatter.err

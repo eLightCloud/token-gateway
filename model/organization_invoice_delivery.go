@@ -1,0 +1,52 @@
+package model
+
+import (
+	"crypto/sha256"
+	"fmt"
+
+	"github.com/QuantumNous/new-api/common"
+)
+
+const OrganizationInvoiceLegacyExportFormat = "reconciliation-v1"
+const OrganizationInvoiceExportFormat = "reconciliation-v3"
+const OrganizationInvoiceDiscountExportFormat = "reconciliation-v2"
+
+// Publication identity comes from the payload's revision, independent of any
+// replacement being built in the same cache row.
+type organizationInvoicePublicationReference struct {
+	ID             int64
+	OrganizationID int
+	Revision       int
+}
+
+type OrganizationInvoiceDelivery struct {
+	CustomerDiscount  *BillingDiscountCoverage `json:"customer_discount,omitempty"`
+	Version           string                   `json:"version"`
+	Kind              string                   `json:"kind"`
+	QuotaPerUSD       string                   `json:"quota_per_usd"`
+	BalanceObservedAt int64                    `json:"balance_observed_at"`
+	CanIssue          bool                     `json:"can_issue,omitempty"`
+	IssuanceEnabled   bool                     `json:"issuance_enabled,omitempty"`
+}
+
+func SetOrganizationInvoiceDelivery(invoice *OrganizationInvoice, details *OrganizationInvoiceExportContext) {
+	if invoice.GenerationStatus != OrganizationInvoiceGenerationStatusReady || invoice.publicationToken == "" {
+		return
+	}
+	scale, err := invoice.quotaScaleForDisplay()
+	if err != nil {
+		return
+	}
+	usd := scale.String()
+	manifest, err := common.Marshal([]any{OrganizationInvoiceExportFormat, invoice.publicationToken, usd, details})
+	if err != nil {
+		return
+	}
+	hash := sha256.Sum256(manifest)
+	invoice.Export = &OrganizationInvoiceDelivery{
+		Version: fmt.Sprintf("%x", hash), Kind: "review", QuotaPerUSD: usd,
+		BalanceObservedAt: common.GetTimestamp(), CustomerDiscount: invoice.Discounts.CustomerCoverage(),
+	}
+	invoice.Export.IssuanceEnabled = OrganizationInvoiceIssuanceEnabled()
+	invoice.Export.CanIssue = invoice.Export.IssuanceEnabled && invoice.publicationToken == invoice.RecalculationToken && invoice.EligibleForOfficialIssue(invoice.Export.BalanceObservedAt)
+}

@@ -44,6 +44,7 @@ export function PricingRulesTable(props: {
   candidates: PricingWorkspace['candidates']
   disabled: boolean
   emptyDescription?: string
+  compactEmpty?: boolean
   inlineEdit?: PersonalRuleEdit
   onEdit: (rule: PricingRule) => void
   onDelete: (model: string) => void
@@ -199,6 +200,13 @@ export function PricingRulesTable(props: {
       table={table}
       emptyTitle={t('No models configured')}
       emptyDescription={props.emptyDescription}
+      emptyContent={
+        props.compactEmpty ? (
+          <p className='text-muted-foreground px-3 py-5 text-center text-sm'>
+            {t('No models configured')}
+          </p>
+        ) : undefined
+      }
     />
   )
 }

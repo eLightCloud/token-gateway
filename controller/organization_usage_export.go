@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -76,12 +77,21 @@ func exportOrganizationUsageSnapshot(c *gin.Context, organizationId int, filters
 	buffer.WriteString("\xEF\xBB\xBF")
 	writer := csv.NewWriter(&buffer)
 	_ = writer.Write([]string{"# 快照", strconv.FormatInt(snapshot.Id, 10), "代次", strconv.Itoa(generation), "范围[start,end)", strconv.FormatInt(payload.RangeStart, 10), strconv.FormatInt(payload.RangeEnd, 10), "状态", snapshot.Status})
-	writeOrganizationBillingSections(writer, data)
+	if c.Query("format") == service.BillingDisplayCSVFormat {
+		writeOrganizationUsageDisplaySections(writer, data, showChannels)
+	} else {
+		writeOrganizationBillingSectionsWithText(writer, data, service.BillingCSVText)
+	}
 	if payload.HistoricalAmounts != nil {
 		totals := payload.HistoricalAmounts
 		organizationHistoricalTotals{recorded: int(totals.Recorded), missing: int(totals.Missing), cny: totals.NetCNY()}.write(writer)
 	} else {
 		_ = writer.Write([]string{"历史金额", "不可用，请重新生成用量快照"})
+	}
+	if coverage := payload.HistoricalAmountCoverage; coverage != nil {
+		status := map[string]string{"complete": "完整", "partial": "部分可核实", "unavailable": "不可用"}[coverage.Status]
+		reason := map[string]string{"source_read_failed": "读取原始凭据失败", "different_record_count": "原始凭据笔数与用量不一致", "missing_amount_evidence": "缺少原始金额凭据"}[coverage.Reason]
+		_ = writer.Write([]string{"历史金额覆盖", status, "可核实笔数", strconv.FormatInt(coverage.Verified, 10), "未覆盖笔数", strconv.FormatInt(coverage.Missing, 10), "说明", reason})
 	}
 	writer.Flush()
 	if err := writer.Error(); err != nil {

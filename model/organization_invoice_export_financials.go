@@ -14,6 +14,7 @@ import (
 )
 
 type OrganizationInvoiceAccountFinancials struct {
+	walletBalances                    *organizationInvoiceWalletBalances
 	WalletRefundAmountUSD             string                         `json:"wallet_refund_amount_usd,omitempty"`
 	OpeningBalanceAmountUSD           string                         `json:"opening_balance_amount_usd"`
 	PaymentTopUpAmountUSD             string                         `json:"payment_top_up_amount_usd"`
@@ -251,15 +252,9 @@ func getOrganizationInvoiceAccountFinancialsUncached(
 			return nil
 		}
 		if fact.Type == LogTypeRefund {
-			refundQuota := fact.Quota
-			if refundQuota < 0 {
-				if refundQuota == math.MinInt64 {
-					return NewOrganizationInvoiceDataError(fmt.Errorf(
-						"organization invoice refund quota overflow for user %d",
-						fact.UserId,
-					))
-				}
-				refundQuota = -refundQuota
+			refundQuota, err := organizationInvoiceRefundQuota(fact.UserId, fact.Quota)
+			if err != nil {
+				return err
 			}
 			if err := addOrganizationInvoiceFinancialQuota(refundQuotas, fact.UserId, refundQuota); err != nil {
 				return err
@@ -332,6 +327,7 @@ func getOrganizationInvoiceAccountFinancialsUncached(
 		status := "derived"
 		closing := derivedClosing
 		var difference *string
+		var rawDifference *int64
 		sourceFactsComplete := topUpSourcesComplete[user.Id] && walletSourcesComplete[user.Id] && otherSourcesComplete[user.Id] && deductionSourcesComplete[user.Id]
 		if !openingComplete[user.Id] || !sourceFactsComplete {
 			status = "incomplete"
@@ -344,6 +340,7 @@ func getOrganizationInvoiceAccountFinancialsUncached(
 			}
 			formatted := organizationInvoiceAmountFromQuota(differenceQuota).StringFixed(10)
 			difference = &formatted
+			rawDifference = &differenceQuota
 			if openingComplete[user.Id] && sourceFactsComplete && differenceQuota == 0 {
 				status = "reconciled"
 			} else {
@@ -369,6 +366,7 @@ func getOrganizationInvoiceAccountFinancialsUncached(
 			NetDeltaQuota:                     netDelta,
 			SourceFactsComplete:               sourceFactsComplete,
 			Flow:                              &organizationInvoiceWalletFlow{Refund: refundQuotas[user.Id], Payment: topUpQuotas[user.Id], Increase: increaseQuotas[user.Id], OtherInflow: otherInflowQuotas[user.Id], Consume: walletConsumeQuotas[user.Id], Decrease: decreaseQuotas[user.Id], OtherDeduction: otherDeductionQuotas[user.Id], Complete: sourceFactsComplete},
+			walletBalances:                    &organizationInvoiceWalletBalances{Opening: opening, Closing: closing, Difference: rawDifference},
 		}
 	}
 	return result, nil

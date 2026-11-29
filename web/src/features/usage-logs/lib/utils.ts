@@ -29,6 +29,7 @@ import {
 } from '../api'
 import {
   LOG_TYPES,
+  LOG_TYPE_ENUM,
   DISPLAYABLE_LOG_TYPES,
   TIMING_LOG_TYPES,
 } from '../constants'
@@ -39,6 +40,12 @@ import type {
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
 } from '../types'
+
+import type { UsageLog } from '../data/schema'
+
+export function loggedChargeQuota(log: Pick<UsageLog, 'quota' | 'type'>): number {
+  return log.type === LOG_TYPE_ENUM.REFUND ? -Math.abs(log.quota) : log.quota
+}
 
 export { buildQueryParams } from './query-params'
 

@@ -357,6 +357,7 @@ func migrateDB() error {
 		&OrganizationMember{},
 		&OrganizationBillingSettlementRule{},
 		&OrganizationInvoicePeriodSummary{},
+		&OrganizationInvoiceArchive{},
 		&OrganizationInvoiceBaseline{},
 		&OrganizationInvoiceAccountBaseline{},
 		&OrganizationInvoiceUsageShard{},

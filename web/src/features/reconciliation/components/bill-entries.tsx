@@ -1,3 +1,4 @@
+import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -6,8 +7,6 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 
-import { HistoricalBillAmount } from '@/components/billing/historical-bill-amount'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Empty,
@@ -17,34 +16,17 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import dayjs from '@/lib/dayjs'
+import { Table, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
-import type { BillEntriesPage, BillEntry } from '../types'
-
-const numberFormatter = new Intl.NumberFormat()
-
-function billTypeLabel(type: BillEntry['type']): string {
-  if (type === 'consume') return 'Consumption'
-  return 'Refund'
-}
-
-function billTypeVariant(type: BillEntry['type']): 'secondary' | 'warning' {
-  if (type === 'consume') return 'secondary'
-  return 'warning'
-}
+import type { BillEntriesPage } from '../types'
+import { BillEntryRow } from './bill-entry-row'
 
 function BillEntriesEmpty() {
   const { t } = useTranslation()
   return (
-    <Empty className='min-h-72'>
+    <Empty className='min-h-36'>
       <EmptyHeader>
         <EmptyMedia variant='icon'>
           <HugeiconsIcon icon={File02Icon} strokeWidth={2} aria-hidden='true' />
@@ -60,10 +42,11 @@ function BillEntriesEmpty() {
 
 export function BillEntriesTable(props: {
   page?: BillEntriesPage
+  customer?: boolean
   isLoading: boolean
   onPageChange: (page: number) => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   if (props.isLoading) {
     return (
       <div className='space-y-2 p-4'>
@@ -84,107 +67,46 @@ export function BillEntriesTable(props: {
 
   return (
     <div className='min-h-0'>
-      <div className='border-border border-b px-4 py-3'>
-        <h3 className='font-medium'>{t('Underlying bill records')}</h3>
-        <p className='text-muted-foreground mt-0.5 text-xs'>
-          {t('Every record keeps the selected reconciliation subject.')}
-        </p>
-      </div>
-      <Table className='min-w-[1320px]'>
-        <TableHeader>
-          <TableRow>
-            <TableHead>{t('Time')}</TableHead>
-            <TableHead>{t('Bill type')}</TableHead>
-            <TableHead>Request ID</TableHead>
-            <TableHead>{t('Organization')}</TableHead>
-            <TableHead>{t('User')}</TableHead>
-            <TableHead>{t('Model')}</TableHead>
-            <TableHead>{t('Channel')}</TableHead>
-            <TableHead>{t('API address')}</TableHead>
-            <TableHead className='text-right'>{t('Input tokens')}</TableHead>
-            <TableHead className='text-right'>{t('Output tokens')}</TableHead>
-            <TableHead className='text-right'>{t('Quota')}</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody className='[&>tr]:h-11'>
-          {currentPage.items.map((entry) => (
-            <TableRow key={`${entry.id}:${entry.request_id}`}>
-              <TableCell className='text-muted-foreground'>
-                {dayjs.unix(entry.created_at).format('YYYY-MM-DD HH:mm:ss')}
-              </TableCell>
-              <TableCell>
-                <Badge variant={billTypeVariant(entry.type)}>
-                  {t(billTypeLabel(entry.type))}
-                </Badge>
-              </TableCell>
-              <TableCell className='max-w-56 font-mono text-xs'>
-                <span className='block truncate'>
-                  <span className='text-muted-foreground'>{t('Local')}:</span>{' '}
-                  {entry.request_id || '—'}
-                </span>
-                {entry.upstream_request_id ? (
-                  <span className='block truncate'>
-                    <span className='text-muted-foreground'>
-                      {t('Upstream')}:
-                    </span>{' '}
-                    {entry.upstream_request_id}
-                  </span>
-                ) : null}
-              </TableCell>
-              <TableCell>{entry.organization_name || '—'}</TableCell>
-              <TableCell>
-                <span>
-                  {entry.username || '—'}{' '}
-                  {entry.user_id ? (
-                    <span className='text-muted-foreground text-xs'>
-                      #{entry.user_id}
-                    </span>
-                  ) : null}
-                </span>
-                <span className='text-muted-foreground block text-xs'>
-                  {entry.token_name || t('Token')} · #{entry.token_id || 0}
-                </span>
-              </TableCell>
-              <TableCell>{entry.model_name || '—'}</TableCell>
-              <TableCell>
-                <span>
-                  {entry.channel_name ||
-                    (entry.channel_id ? `#${entry.channel_id}` : '—')}
-                </span>
-                {entry.channel_id && entry.channel_name ? (
-                  <span className='text-muted-foreground block text-xs'>
-                    #{entry.channel_id}
-                  </span>
-                ) : null}
-              </TableCell>
-              <TableCell className='max-w-64 font-mono text-xs'>
-                <span className='block truncate'>
-                  {entry.channel_api_address || t('Unknown API address')}
-                </span>
-              </TableCell>
-              <TableCell className='text-right'>
-                {numberFormatter.format(entry.prompt_tokens)}
-              </TableCell>
-              <TableCell className='text-right'>
-                {numberFormatter.format(entry.completion_tokens)}
-              </TableCell>
-              <TableCell className='text-right font-medium'>
-                <HistoricalBillAmount
-                  quota={entry.quota}
-                  snapshot={entry.money_snapshot}
-                />
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      <div className='border-border flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3'>
-        <p className='text-muted-foreground text-sm'>
+      <div className='text-muted-foreground flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 py-2.5 text-xs sm:px-5'>
+        <p><BillingAmountBasis /></p>
+        <p className='shrink-0 tabular-nums'>
           {t('{{count}} bill records', {
-            count: numberFormatter.format(currentPage.total),
+            count: formatNumber(currentPage.total, toIntlLocale(i18n.language)),
           })}
         </p>
-        <div className='flex items-center gap-2'>
+      </div>
+      <Table
+        withContainer={false}
+        aria-label={t('Bill records')}
+        className='table-fixed border-y'
+      >
+        <TableHeader className='bg-muted/40'>
+          <TableRow>
+            <TableHead className='pl-3 sm:pl-5'>{t('Model')}</TableHead>
+            <TableHead className='w-[34%] text-right md:w-[24%]'>
+              {t('Amount')}
+            </TableHead>
+            <TableHead className='w-21 pr-0 pl-2 whitespace-normal sm:w-40 sm:pl-6'>
+              {t('Time (Beijing time)')}
+            </TableHead>
+            <TableHead className='w-13 text-right sm:w-32 sm:pr-5'>
+              <span className='sr-only'>{t('Details')}</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        {currentPage.items.map((entry) => (
+          <BillEntryRow
+            key={`${entry.id}:${entry.request_id}`}
+            entry={entry}
+            customer={props.customer}
+          />
+        ))}
+      </Table>
+      {pageCount > 1 && (
+        <nav
+          aria-label={t('Page')}
+          className='flex justify-end gap-2 px-3 py-2 sm:px-5'
+        >
           <Button
             type='button'
             variant='outline'
@@ -211,8 +133,8 @@ export function BillEntriesTable(props: {
           >
             <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} />
           </Button>
-        </div>
-      </div>
+        </nav>
+      )}
     </div>
   )
 }

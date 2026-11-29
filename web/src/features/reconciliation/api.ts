@@ -1,3 +1,4 @@
+import { billingDiscountCSVFormat } from '@/components/billing/billing-discount'
 import { api } from '@/lib/api'
 
 import type {
@@ -21,6 +22,7 @@ export const billKeys = {
       filters.perspective,
       filters.billType,
       filters.organizationId,
+      filters.userId,
       filters.modelName,
       filters.channelId,
       filters.apiAddress,
@@ -59,7 +61,7 @@ async function getData<T>(
     skipBusinessError: true,
   })
   if (!response.data.success) {
-    throw new Error(response.data.message || 'Unable to load token bill')
+    throw new Error(response.data.message || 'Unable to load customer bill')
   }
   return response.data.data
 }
@@ -76,26 +78,13 @@ export function getBillGroups(filters: BillFilters) {
   return getData<BillGroupsPage>('/groups', filters, true)
 }
 
-export async function downloadBillCSV(filters: BillFilters): Promise<void> {
-  const response = await api.get(`${base}/export.csv`, {
-    params: queryParams(filters, false),
-    responseType: 'blob',
+export function buildBillExportUrl(filters: BillFilters): string {
+  const params = new URLSearchParams({
+    timezone: 'Asia/Shanghai',
+    format: billingDiscountCSVFormat,
   })
-  const blob = response.data as Blob
-  if (blob.type?.includes('application/json')) {
-    const payload = JSON.parse(await blob.text()) as { message?: string }
-    throw new Error(payload.message || 'Unable to export token bill')
+  for (const [name, value] of Object.entries(queryParams(filters, false))) {
+    if (value !== undefined) params.set(name, String(value))
   }
-  const objectURL = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = objectURL
-  const disposition = response.headers['content-disposition'] as
-    | string
-    | undefined
-  const filename = disposition?.match(/filename="?([^";]+)"?/i)?.[1]
-  link.download = filename || 'token-bill.csv'
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  URL.revokeObjectURL(objectURL)
+  return `${base}/export.csv?${params}`
 }

@@ -29,7 +29,12 @@ export function OrganizationInvoiceFinancialNotes(props: {
     props.invoice.coverage_period
   )
   return (
-    <div className='text-muted-foreground space-y-1 px-4 pb-3 text-sm'>
+    <div className='text-muted-foreground max-w-prose space-y-1 px-4 pb-3 text-sm'>
+      <p>
+        {t(
+          'All billing-period organization accounts, including accounts with no usage, are shown.'
+        )}
+      </p>
       <p>
         {t(
           'Wallet charges cover AI usage, including recorded task precharges and extra charges, before refunds. Deduction totals also include administrator and other deductions.'
@@ -39,9 +44,7 @@ export function OrganizationInvoiceFinancialNotes(props: {
         )}
       </p>
       <p>
-        {t(
-          'Confirmed consumption is the final charge recorded for usage.'
-        )}
+        {t('Confirmed consumption is the final charge recorded for usage.')}
       </p>
       <p>
         {coverage ? (

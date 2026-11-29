@@ -22,12 +22,18 @@ import {
   useQueryClient,
   type QueryKey,
 } from '@tanstack/react-query'
+import { ChevronDown } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StaticDataTable } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { ResellerConfigError } from '@/features/reseller/config-error'
 import {
@@ -260,30 +266,53 @@ function PricingDraft(props: {
     [props.data.candidates, items]
   )
   return (
-    <div className='space-y-4'>
+    <div className='space-y-2'>
       <FormNavigationGuard when={dirty || modalDirty} />
-      <h3 className='font-medium'>{t('Realtime model pricing')}</h3>
-      <p className='text-muted-foreground text-sm'>
-        {t(
-          'A model with an enabled pricing rule can only use the channels selected in that rule.'
-        )}
-        {props.subject === 'user' && (
-          <>
-            {' '}
+      <Collapsible>
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          <h3 className='font-medium'>{t('Realtime model pricing')}</h3>
+          <CollapsibleTrigger
+            render={
+              <Button
+                type='button'
+                variant='ghost'
+                size='sm'
+                className='group'
+              />
+            }
+          >
+            {t('Pricing rules')}
+            <ChevronDown
+              data-icon='inline-end'
+              aria-hidden='true'
+              className='group-aria-expanded:rotate-180'
+            />
+          </CollapsibleTrigger>
+        </div>
+        <CollapsibleContent className='space-y-1 pt-1'>
+          <p className='text-muted-foreground text-xs'>
             {t(
-              'An enabled personal rule sets the channel scope and price for the whole model. Disabling it restores inherited pricing and routing.'
+              'A model with an enabled pricing rule can only use the channels selected in that rule.'
             )}
-          </>
-        )}
-      </p>
-      <p className='text-muted-foreground text-sm'>
-        {t(
-          'Ratios must be greater than 0 and at most 5, with up to two decimal places. Trusted requests retain existing pre-consumption bypass.'
-        )}
-      </p>
+            {props.subject === 'user' && (
+              <>
+                {' '}
+                {t(
+                  'An enabled personal rule sets the channel scope and price for the whole model. Disabling it restores inherited pricing and routing.'
+                )}
+              </>
+            )}
+          </p>
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Ratios must be greater than 0 and at most 5, with up to two decimal places. Trusted requests retain existing pre-consumption bypass.'
+            )}
+          </p>
+        </CollapsibleContent>
+      </Collapsible>
       {blocked && (
-        <div role='status' className='space-y-2 rounded border p-3'>
-          <p>
+        <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-sm'>
+          <p role='status'>
             {t(
               'Realtime pricing is not active. Existing personal ratios remain in effect.'
             )}
@@ -392,6 +421,7 @@ function PricingDraft(props: {
         emptyDescription={
           personal ? t('Type a model name to add it') : undefined
         }
+        compactEmpty={!personal}
         inlineEdit={personal ? personalRule.edit : undefined}
         onEdit={personal ? personalRule.begin : editRule}
         onDelete={setDeleting}

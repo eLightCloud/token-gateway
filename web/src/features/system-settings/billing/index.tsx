@@ -25,6 +25,8 @@ import {
 } from './section-registry.tsx'
 
 const defaultBillingSettings: BillingSettings = {
+  'billing_report_setting.daily_pilot_enabled': false,
+  'billing_report_setting.organization_invoice_issuance_enabled': false,
   QuotaForNewUser: 0,
   QuotaForInviter: 0,
   QuotaForInvitee: 0,

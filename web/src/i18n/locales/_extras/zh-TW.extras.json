@@ -1,0 +1,22 @@
+{
+  "translation.Account columns show gross USD amounts. Settlement factors apply only to category totals.": "帳號欄顯示折前美元金額，結算係數僅套用於類別合計。",
+  "translation.Channel discounts": "頻道折扣",
+  "translation.Configure factors": "設定係數",
+  "translation.Discount history": "折扣歷史",
+  "translation.Discounts saved": "折扣已儲存",
+  "translation.DoubaoVideo": "DoubaoVideo",
+  "translation.Gross amount": "折前金額",
+  "translation.Gross total": "折前合計",
+  "translation.Model category settlement summary": "模型分類結算彙總",
+  "translation.Pass request body directly to upstream": "將請求體直接傳遞給上游",
+  "translation.Single .js file, up to 1 MiB. Its source is shown below before upload.": "單一 .js 檔案，最大 1 MiB。上傳前會在下方顯示其原始碼。",
+  "translation.Plugin source exceeds the 1 MiB limit.": "外掛原始碼超過 1 MiB 上限。",
+  "translation.Selecting a plugin fills its declared models.": "選擇外掛後將自動填入其宣告的模型。",
+  "translation.Settled amount": "結算後金額",
+  "translation.Settlement factor": "結算係數",
+  "translation.Settlement factor settings": "結算係數設定",
+  "translation.Token bill": "Token 帳單",
+  "translation.Token bill exported": "Token 帳單已匯出",
+  "translation.Unable to export token bill": "無法匯出 Token 帳單",
+  "translation.Unable to load token bill": "無法載入 Token 帳單"
+}

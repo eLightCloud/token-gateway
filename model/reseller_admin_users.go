@@ -25,12 +25,10 @@ func QueryResellerAdministrativeUsers(filter ResellerAdminUserFilter, page *comm
 	var total int64
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		query := tx.Unscoped().Model(&User{})
-		if filter.Kind != "" {
-			kind := filter.Kind
-			if kind == "ordinary" {
-				kind = ""
-			}
-			query = query.Where("reseller_kind = ?", kind)
+		if filter.Kind == "ordinary" {
+			query = query.Where("(reseller_kind IS NULL OR reseller_kind = ?)", "")
+		} else if filter.Kind != "" {
+			query = query.Where("reseller_kind = ?", filter.Kind)
 		}
 		if filter.AgentID > 0 {
 			query = query.Where("id IN (?)", tx.Model(&ResellerIdentity{}).Select("user_id").Where("agent_user_id = ? AND kind = ?", filter.AgentID, "agent_customer"))

@@ -2,23 +2,34 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"github.com/QuantumNous/new-api/model"
 )
 
 // Wallet carry dependencies keep advancing in the background. A requested
 // expense snapshot is usable even when an older wallet month needs repair.
-func readReadyOrganizationInvoicePeriods(org int, period model.OrganizationInvoicePeriod, periods []model.OrganizationInvoicePeriod, now int64) (*model.OrganizationInvoice, bool, error) {
+func readReadyOrganizationInvoicePeriods(org int, period model.OrganizationInvoicePeriod, periods []model.OrganizationInvoicePeriod, now int64, scheduled bool) (*model.OrganizationInvoice, bool, error) {
 	invoices := make([]*model.OrganizationInvoice, 0, len(periods))
 	for _, p := range periods {
 		summary, err := model.LookupOrganizationInvoiceSummary(org, p, true)
 		if err != nil {
 			return nil, false, err
 		}
-		if summary == nil || summary.Status != model.OrganizationInvoiceSummaryStatusReady || (!summary.Finalized && now > summary.PeriodEnd) {
+		if summary == nil {
 			return nil, false, nil
 		}
-		invoice, err := readOrganizationInvoicePublication(*summary)
+		preview := scheduled && p.StartTimestamp == model.BillingCalendarDay(time.Unix(now, 0)).Unix() && len(summary.Payload) > 0
+		if !preview && (summary.Status != model.OrganizationInvoiceSummaryStatusReady || (!summary.Finalized && now > summary.PeriodEnd)) {
+			return nil, false, nil
+		}
+		var invoice *model.OrganizationInvoice
+		if preview && summary.Status != model.OrganizationInvoiceSummaryStatusReady {
+			summary.Status = model.OrganizationInvoiceSummaryStatusReady
+			invoice, _ = model.DecodeOrganizationInvoiceSummary(*summary)
+		} else {
+			invoice, err = readOrganizationInvoicePublication(*summary)
+		}
 		if err != nil {
 			return nil, false, err
 		}

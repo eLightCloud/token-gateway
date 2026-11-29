@@ -36,7 +36,7 @@ const (
 	// while the per-month work items live in the summaries table.
 	SystemTaskTypeOrganizationInvoiceBuild = "organization_invoice_build"
 	// SystemTaskTypeOrganizationInvoiceDaily registers fixed-cutoff snapshot
-	// work (month start through yesterday) for the gray-scaled organizations.
+	// work for all organizations with billable periods.
 	SystemTaskTypeOrganizationInvoiceDaily = "organization_invoice_daily"
 	// SystemTaskTypeOrganizationInvoiceModelDiscovery identifies old editor
 	// discovery tasks that may still be present in the queue.

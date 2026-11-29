@@ -1,14 +1,11 @@
-import {
-  Download04Icon,
-  InformationCircleIcon,
-} from '@hugeicons/core-free-icons'
+import { InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
+import { BillingFilterPanel } from '@/components/billing/billing-filter-panel'
 import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -19,11 +16,24 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
-import dayjs from '@/lib/dayjs'
+import { BillingExportButton } from '@/features/billing-export/report-export-button'
+import { BillingDailyPilot } from '@/features/billing-statements/billing-daily-pilot'
+import { BillingStatement } from '@/features/billing-statements/billing-statement'
+import {
+  getBeijingMonthUnixRange,
+  unixTimestampToBeijingDateInput,
+} from '@/features/organizations/beijing-time'
+import { OrganizationReportPeriodControls } from '@/features/organizations/report-period-controls'
+import { getBeijingUsageDefaultRange } from '@/features/organizations/usage-default-range'
+import { useUsageDateRange } from '@/features/organizations/use-usage-date-range'
+import {
+  dateToUnix,
+  unixEndOfDate,
+} from '@/features/organizations/use-usage-filters'
 
-import { billKeys, downloadBillCSV, getBillGroups, getBillSummary } from './api'
+import { billKeys, getBillGroups, getBillSummary } from './api'
 import { BillDetailsDrawer } from './components/bill-details-drawer'
-import { BillFilterBar, BillPeriodControls } from './components/bill-filter-bar'
+import { BillFilterBar } from './components/bill-filter-bar'
 import { BillGroupsTable } from './components/bill-groups'
 import { BillSummaryPanel } from './components/bill-summary'
 import {
@@ -31,6 +41,7 @@ import {
   BILL_DIMENSIONS,
   BILL_PERSPECTIVES,
 } from './constants'
+import { reconciliationExportReport } from './export-report'
 import type {
   BillDimension,
   BillFilters,
@@ -40,14 +51,6 @@ import type {
 } from './types'
 
 const route = getRouteApi('/_authenticated/reconciliation/')
-
-function defaultRange() {
-  const now = dayjs()
-  return {
-    startTimestamp: now.startOf('month').unix(),
-    endTimestamp: now.add(1, 'month').startOf('month').unix(),
-  }
-}
 
 function defaultDimension(perspective: BillPerspective): BillDimension {
   if (perspective === 'customer') return 'user'
@@ -67,7 +70,7 @@ function QueryErrorState(props: { onRetry: () => void }) {
             aria-hidden='true'
           />
         </EmptyMedia>
-        <EmptyTitle>{t('Unable to load token bill')}</EmptyTitle>
+        <EmptyTitle>{t('Unable to load customer bill')}</EmptyTitle>
         <EmptyDescription>
           {t(
             'The billing query failed. No relay or billing operation was affected.'
@@ -85,7 +88,8 @@ export function Reconciliation() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const search = route.useSearch()
-  const range = defaultRange()
+  const currentMonth = getBeijingUsageDefaultRange()
+  const monthBounds = getBeijingMonthUnixRange()
   const perspective = (search.perspective ?? 'customer') as BillPerspective
   const allowedDimensions = BILL_DIMENSIONS[perspective].map(
     (item) => item.value
@@ -96,8 +100,11 @@ export function Reconciliation() {
       ? requestedDimension
       : defaultDimension(perspective)
   const filters: BillFilters = {
-    startTimestamp: search.start ?? range.startTimestamp,
-    endTimestamp: search.end ?? range.endTimestamp,
+    startTimestamp: search.start ?? monthBounds.startTimestamp,
+    endTimestamp:
+      search.end ??
+      unixEndOfDate(currentMonth.endDate) ??
+      monthBounds.endTimestamp + 1,
     perspective,
     dimension,
     billType: (search.billType ?? 'all') as BillType,
@@ -109,16 +116,35 @@ export function Reconciliation() {
     page: search.page ?? 1,
     pageSize: BILL_DEFAULT_PAGE_SIZE,
   }
-  const [isExporting, setIsExporting] = useState(false)
+  const [showConfirmed, setShowConfirmed] = useState(false)
+  const [requestDirty, setRequestDirty] = useState(false)
+  const period = useUsageDateRange({
+    initialRange: {
+      startDate: unixTimestampToBeijingDateInput(filters.startTimestamp),
+      endDate: unixTimestampToBeijingDateInput(filters.endTimestamp - 1),
+    },
+    required: true,
+  })
+  const start = dateToUnix(period.startDate)
+  const end = unixEndOfDate(period.endDate)
+  const datesDirty =
+    start !== filters.startTimestamp || end !== filters.endTimestamp
+  const validPeriod =
+    period.isDateRangeValid &&
+    start !== undefined &&
+    end !== undefined &&
+    end - start <= 92 * 86400
   const [selectedGroup, setSelectedGroup] = useState<BillGroupRow>()
 
   const summaryQuery = useQuery({
     queryKey: billKeys.summary(filters),
     queryFn: () => getBillSummary(filters),
+    enabled: !showConfirmed,
   })
   const groupsQuery = useQuery({
     queryKey: billKeys.groups(filters),
     queryFn: () => getBillGroups(filters),
+    enabled: !showConfirmed,
   })
 
   const updateFilters = (patch: Partial<BillFilters>) => {
@@ -154,94 +180,153 @@ export function Reconciliation() {
     })
   }
 
-  const exportCurrentBill = async () => {
-    setIsExporting(true)
-    try {
-      await downloadBillCSV(filters)
-      toast.success(t('Token bill exported'))
-    } catch {
-      toast.error(t('Unable to export token bill'))
-    } finally {
-      setIsExporting(false)
-    }
-  }
-
   const retry = () => {
     void Promise.all([summaryQuery.refetch(), groupsQuery.refetch()])
   }
 
-  let perspectiveDescription = t(
-    'Usage grouped by each channel current API address'
-  )
   let perspectiveNote = t(
     'API addresses use current channel configuration, not historical snapshots.'
   )
   if (perspective === 'customer') {
-    perspectiveDescription = t('Customer billing and usage from database facts')
     perspectiveNote = t('Refunds reduce the customer net bill.')
   } else if (perspective === 'upstream') {
-    perspectiveDescription = t('Channel and model usage from database facts')
     perspectiveNote = t(
       'Channel usage is recorded consumption, not provider cost.'
+    )
+  }
+  const displayedPeriod = `${unixTimestampToBeijingDateInput(filters.startTimestamp)} – ${unixTimestampToBeijingDateInput(filters.endTimestamp - 1)}`
+  const activeFilterCount = [
+    filters.billType !== 'all',
+    filters.organizationId,
+    filters.modelName,
+    filters.channelId,
+    filters.requestId,
+  ].filter(Boolean).length
+
+  if (showConfirmed) {
+    return (
+      <SectionPageLayout>
+        <SectionPageLayout.Title>{t('Customer bill')}</SectionPageLayout.Title>
+        <SectionPageLayout.Actions>
+          <Button variant='outline' onClick={() => setShowConfirmed(false)}>
+            {t('Recorded log details')}
+          </Button>
+        </SectionPageLayout.Actions>
+        <SectionPageLayout.Content>
+          <div className='space-y-3'>
+            <BillingStatement
+              view='platform'
+              initial={{
+                start: unixTimestampToBeijingDateInput(filters.startTimestamp),
+                end: unixTimestampToBeijingDateInput(filters.endTimestamp - 1),
+                request: filters.requestId ?? '',
+                model: filters.modelName ?? '',
+              }}
+            />
+            <BillingDailyPilot />
+          </div>
+        </SectionPageLayout.Content>
+      </SectionPageLayout>
     )
   }
 
   return (
     <SectionPageLayout fixedContent>
-      <SectionPageLayout.Title>{t('Token bill')}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>{t('Customer bill')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
-        <Button
-          type='button'
-          disabled={isExporting}
-          onClick={() => void exportCurrentBill()}
-        >
-          <HugeiconsIcon
-            icon={Download04Icon}
-            strokeWidth={2}
-            data-icon='inline-start'
-          />
-          {isExporting ? t('Exporting...') : t('Export current bill')}
-        </Button>
+        {perspective === 'customer' ? (
+          <Button variant='outline' onClick={() => setShowConfirmed(true)}>
+            {t('Confirmed billing statement')}
+          </Button>
+        ) : null}
+        <BillingExportButton
+          report={reconciliationExportReport(
+            t,
+            filters,
+            retry,
+            summaryQuery.data?.filter_options
+          )}
+          disabled={
+            datesDirty ||
+            requestDirty ||
+            summaryQuery.isFetching ||
+            groupsQuery.isFetching ||
+            summaryQuery.isError ||
+            groupsQuery.isError
+          }
+        />
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='flex h-full min-h-0 flex-col gap-3'>
-          <div className='flex flex-wrap items-end justify-between gap-3'>
-            <div>
-              <p className='text-muted-foreground text-sm'>
-                {perspectiveDescription}
-              </p>
-              <p className='text-muted-foreground mt-1 text-xs'>
-                {t(
-                  'This page is read-only and does not contact upstream providers.'
-                )}
-              </p>
-            </div>
-            <BillPeriodControls filters={filters} onChange={updateFilters} />
+        <div className='h-full min-h-0 overflow-auto'>
+          <div className='pb-2'>
+            <BillingFilterPanel
+              dateRange={displayedPeriod}
+              activeCount={activeFilterCount}
+              leading={
+                <div className='border-border flex max-w-full flex-wrap rounded-lg border p-0.5'>
+                  {BILL_PERSPECTIVES.map((item) => (
+                    <Button
+                      key={item.value}
+                      type='button'
+                      size='sm'
+                      variant={
+                        perspective === item.value ? 'secondary' : 'ghost'
+                      }
+                      aria-pressed={perspective === item.value}
+                      onClick={() => changePerspective(item.value)}
+                    >
+                      {t(item.labelKey)}
+                    </Button>
+                  ))}
+                </div>
+              }
+              actions={
+                <Button
+                  variant='outline'
+                  size='sm'
+                  disabled={!validPeriod || !datesDirty}
+                  onClick={() => {
+                    setSelectedGroup(undefined)
+                    updateFilters({
+                      startTimestamp: start,
+                      endTimestamp: end,
+                      page: 1,
+                    })
+                  }}
+                >
+                  {t('Query')}
+                </Button>
+              }
+              status={
+                datesDirty || requestDirty ? (
+                  <p
+                    role='status'
+                    className='text-muted-foreground mt-1 text-xs'
+                  >
+                    {datesDirty && !validPeriod
+                      ? t('The date range cannot exceed 92 days.')
+                      : t('Apply filters before exporting')}
+                  </p>
+                ) : null
+              }
+            >
+              <OrganizationReportPeriodControls
+                range={period}
+                currentMonth={currentMonth}
+                compact
+              />
+              <div className='mt-2 border-t pt-2'>
+                <BillFilterBar
+                  filters={filters}
+                  options={summaryQuery.data?.filter_options}
+                  onChange={updateFilters}
+                  onDraftChange={setRequestDirty}
+                />
+              </div>
+            </BillingFilterPanel>
           </div>
 
-          <div className='bg-background min-h-0 flex-1 overflow-auto rounded-xl border'>
-            <div className='border-border flex flex-wrap items-center justify-between gap-3 border-b p-3'>
-              <div className='border-border flex rounded-lg border p-0.5'>
-                {BILL_PERSPECTIVES.map((item) => (
-                  <Button
-                    key={item.value}
-                    type='button'
-                    size='sm'
-                    variant={perspective === item.value ? 'secondary' : 'ghost'}
-                    aria-pressed={perspective === item.value}
-                    onClick={() => changePerspective(item.value)}
-                  >
-                    {t(item.labelKey)}
-                  </Button>
-                ))}
-              </div>
-              <p className='text-muted-foreground text-xs'>{perspectiveNote}</p>
-            </div>
-            <BillFilterBar
-              filters={filters}
-              options={summaryQuery.data?.filter_options}
-              onChange={updateFilters}
-            />
+          <div className='bg-background min-w-0 overflow-hidden rounded-xl border'>
             {summaryQuery.data && !summaryQuery.data.consume_logging_enabled ? (
               <Alert variant='destructive' className='m-3 w-auto'>
                 <AlertDescription>
@@ -258,6 +343,7 @@ export function Reconciliation() {
                 <BillSummaryPanel
                   summary={summaryQuery.data}
                   isLoading={summaryQuery.isLoading}
+                  note={perspectiveNote}
                 />
                 <BillGroupsTable
                   perspective={perspective}

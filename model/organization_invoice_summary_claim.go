@@ -310,8 +310,8 @@ func ClaimNextOrganizationInvoiceBuild(ctx context.Context, skipOrganizationId i
 				candidate, err = reclaimOrganizationInvoiceSummary(tx, candidate, common.GetTimestamp())
 				return err
 			})
-		case candidate.Status == OrganizationInvoiceSummaryStatusInvalidated:
-			candidate, claimErr = reclaimOrganizationInvoiceSummary(DB, candidate, common.GetTimestamp())
+		case candidate.Status == OrganizationInvoiceSummaryStatusInvalidated || (!candidate.Finalized && common.GetTimestamp() > candidate.PeriodEnd):
+			candidate, claimErr = reclaimOrganizationInvoiceSummary(DB.WithContext(ctx), candidate, common.GetTimestamp())
 		case candidate.Status == OrganizationInvoiceSummaryStatusFailed:
 			candidate, claimErr = resumeOrganizationInvoiceSummary(candidate, common.GetTimestamp())
 		}
@@ -335,6 +335,9 @@ func ClaimNextOrganizationInvoiceBuild(ctx context.Context, skipOrganizationId i
 	}
 	summaries = claimable
 	for index := range summaries {
+		if index > 0 && summaries[0].Priority >= organizationInvoiceRecentPriority && summaries[index].Priority < summaries[0].Priority {
+			break
+		}
 		if summaries[index].OrganizationId == skipOrganizationId {
 			continue
 		}

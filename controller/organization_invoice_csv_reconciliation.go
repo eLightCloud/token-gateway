@@ -10,7 +10,7 @@ import (
 
 // Reconciliation metadata belongs to the exported snapshot as well as the UI.
 // Only unresolved evidence is listed; normal replay and refunds are not errors.
-func writeOrganizationInvoiceReconciliationCSV(writer *csv.Writer, invoice *model.OrganizationInvoice) error {
+func writeOrganizationInvoiceReconciliationCSV(writer *csv.Writer, invoice *model.OrganizationInvoice, escape func(string) string) error {
 	review := organizationInvoiceCSVReviewFor(invoice)
 	names := make(map[int]string, len(invoice.Accounts))
 	differences := make(map[int]string, len(invoice.Accounts))
@@ -57,7 +57,7 @@ func writeOrganizationInvoiceReconciliationCSV(writer *csv.Writer, invoice *mode
 				}
 				reason = fmt.Sprintf("%s；已有核对差额：%s", reason, formatted)
 			}
-			if err := writer.Write([]string{name, issue.TaskId, reason}); err != nil {
+			if err := writer.Write([]string{escape(name), escape(issue.TaskId), reason}); err != nil {
 				return err
 			}
 		}

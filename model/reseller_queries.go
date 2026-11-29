@@ -148,6 +148,7 @@ func SetResellerEnabled(operatorID, userID int, admin, enabled bool) error {
 }
 
 type ResellerBillingFilter struct {
+	DiscountSummary     bool
 	RequestID           string
 	IncludeReservations bool
 	ProjectionRevision  *int64
@@ -161,32 +162,37 @@ type ResellerBillingFilter struct {
 	Limit               int
 }
 type ResellerBillingRow struct {
-	Usage               map[string]float64 `json:"usage"`
-	CustomerRatio       string             `json:"customer_ratio"`
-	AgentRatio          string             `json:"agent_ratio"`
-	ID                  int64              `json:"id"`
-	RequestID           string             `json:"request_id"`
-	CustomerID          int                `json:"customer_id"`
-	Model               string             `json:"model"`
-	ChannelID           int                `json:"channel_id"`
-	Kind                string             `json:"kind"`
-	BaseQuota           int64              `json:"base_quota"`
-	CustomerDelta       int64              `json:"customer_delta"`
-	CustomerTarget      *int64             `json:"customer_target"`
-	AgentTarget         *int64             `json:"agent_target"`
-	Margin              *int64             `json:"margin"`
-	ReserveDelta        int64              `json:"reserve_delta"`
-	SpendDelta          int64              `json:"spend_delta"`
-	OccurredAt          int64              `json:"occurred_at"`
-	ProcessedAt         int64              `json:"processed_at"`
-	OriginalOperationID string             `json:"original_operation_id"`
+	Pricing             *BillingStatementPricing `json:"pricing,omitempty"`
+	ProcurementPricing  *BillingStatementPricing `json:"procurement_pricing,omitempty"`
+	PricingStatus       string                   `json:"pricing_status,omitempty"`
+	Usage               map[string]float64       `json:"usage"`
+	CustomerRatio       string                   `json:"customer_ratio"`
+	AgentRatio          string                   `json:"agent_ratio"`
+	ID                  int64                    `json:"id"`
+	RequestID           string                   `json:"request_id"`
+	CustomerID          int                      `json:"customer_id"`
+	Model               string                   `json:"model"`
+	ChannelID           int                      `json:"channel_id"`
+	Kind                string                   `json:"kind"`
+	ActivityKind        string                   `json:"activity_kind"`
+	BaseQuota           int64                    `json:"base_quota"`
+	CustomerDelta       int64                    `json:"customer_delta"`
+	CustomerTarget      *int64                   `json:"customer_target"`
+	AgentTarget         *int64                   `json:"agent_target"`
+	Margin              *int64                   `json:"margin"`
+	ReserveDelta        int64                    `json:"reserve_delta"`
+	SpendDelta          int64                    `json:"spend_delta"`
+	OccurredAt          int64                    `json:"occurred_at"`
+	ProcessedAt         int64                    `json:"processed_at"`
+	OriginalOperationID string                   `json:"original_operation_id"`
 }
 type ResellerBillingPage struct {
-	ProjectionRevision int64                `json:"projection_revision"`
-	Items              []ResellerBillingRow `json:"items"`
-	NextCursor         int64                `json:"next_cursor"`
-	Until              int64                `json:"until"`
-	Account            ResellerAccount      `json:"account"`
+	DiscountSummary    *BillingStatementTotal `json:"discount_summary,omitempty"`
+	ProjectionRevision int64                  `json:"projection_revision"`
+	Items              []ResellerBillingRow   `json:"items"`
+	NextCursor         int64                  `json:"next_cursor"`
+	Until              int64                  `json:"until"`
+	Account            ResellerAccount        `json:"account"`
 }
 
 func QueryResellerBilling(tx *gorm.DB, operatorID int, filter ResellerBillingFilter) (*ResellerBillingPage, error) {
@@ -219,7 +225,7 @@ func QueryResellerBilling(tx *gorm.DB, operatorID int, filter ResellerBillingFil
 			return nil, err
 		}
 	}
-	query := tx.Where("agent_user_id = ? AND id > ? AND occurred_at >= ? AND occurred_at < ?", operatorID, filter.After, filter.From, filter.Until)
+	query := tx.Model(&ResellerEvent{}).Where("agent_user_id = ? AND occurred_at >= ? AND occurred_at < ?", operatorID, filter.From, filter.Until)
 	latest := tx.Model(&ResellerEvent{}).Select("MAX(id)").Where("agent_user_id = ? AND occurred_at < ?", operatorID, filter.Until).Group("request_id")
 	if !filter.IncludeReservations {
 		query = query.Where("kind <> ? OR id IN (?)", "reserve", latest)
@@ -245,8 +251,18 @@ func QueryResellerBilling(tx *gorm.DB, operatorID int, filter ResellerBillingFil
 	if filter.Kind != "" {
 		query = query.Where("kind = ?", filter.Kind)
 	}
+	if filter.DiscountSummary {
+		summary, err := readResellerActivityDiscounts(query, filter.IncludeReservations)
+		if err != nil {
+			summary = &BillingStatementTotal{CustomerDiscount: BillingDiscountCoverage{UnknownScope: true}}
+			if filter.IncludeReservations {
+				summary.ProcurementDiscount = &BillingDiscountCoverage{UnknownScope: true}
+			}
+		}
+		result.DiscountSummary = summary
+	}
 	var events []ResellerEvent
-	if err := query.Order("id").Limit(filter.Limit + 1).Find(&events).Error; err != nil {
+	if err := query.Where("id > ?", filter.After).Order("id").Limit(filter.Limit + 1).Find(&events).Error; err != nil {
 		return nil, err
 	}
 	if len(events) > filter.Limit {
@@ -256,12 +272,23 @@ func QueryResellerBilling(tx *gorm.DB, operatorID int, filter ResellerBillingFil
 	for _, event := range events {
 		var fact types.PersonalBillingFact
 		if err := common.UnmarshalJsonStr(event.Snapshot, &fact); err != nil {
-			return nil, err
+			fact = types.PersonalBillingFact{}
 		}
 		if event.ProcessedRevision == 0 || event.ProcessedRevision > result.ProjectionRevision {
 			event.ProcessedAt = 0
 		}
 		row := ResellerBillingRow{Usage: fact.Usage, CustomerRatio: formatPersonalRatio(fact.CustomerRatio), AgentRatio: formatPersonalRatio(fact.AgentRatio), CustomerDelta: event.CustomerDelta, ID: event.ID, RequestID: event.RequestID, CustomerID: event.CustomerUserID, Model: event.Model, ChannelID: event.ChannelID, Kind: event.Kind, BaseQuota: event.BaseQuota, ReserveDelta: event.ReserveDelta, SpendDelta: event.SpendDelta, OccurredAt: event.OccurredAt, ProcessedAt: event.ProcessedAt, OriginalOperationID: event.OriginalOperationID}
+		row.ActivityKind = event.Kind
+		if originalResellerPriceFact(event, fact) {
+			price := BillingStatementRow{Quota: &event.CustomerDelta}
+			price.attachResellerDiscounts(event, fact, true)
+			row.Pricing, row.ProcurementPricing = price.Pricing, price.ProcurementPricing
+		} else if event.Kind == "settle" && event.OriginalOperationID != "" && event.OriginalOperationID != event.OperationID {
+			row.PricingStatus = "not_applicable"
+		}
+		if row.ActivityKind == "refund" && event.OriginalOperationID == "" {
+			row.ActivityKind = "release"
+		}
 		if event.Kind != "reserve" {
 			customer, agent, margin := event.CustomerTarget, event.AgentTarget, event.CustomerDelta-event.SpendDelta
 			row.CustomerTarget = &customer

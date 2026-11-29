@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
 )
 
 func validateOrganizationInvoiceQuotaUnit() error {
@@ -25,9 +26,11 @@ func RefreshOrganizationInvoiceCurrentBalances(
 	if invoice == nil {
 		return errors.New("organization invoice is nil")
 	}
-	if err := validateOrganizationInvoiceQuotaUnit(); err != nil {
+	scale, err := invoice.quotaScaleForDisplay()
+	if err != nil {
 		return err
 	}
+	invoice.presentationQuotaPerUSD = scale.String()
 	if len(invoice.Accounts) == 0 {
 		return nil
 	}
@@ -53,9 +56,7 @@ func RefreshOrganizationInvoiceCurrentBalances(
 		quotas[user.Id] = user.Quota
 	}
 	for index := range invoice.Accounts {
-		invoice.Accounts[index].Financials.CurrentBalanceAmountUSD = organizationInvoiceAmountFromQuota(
-			quotas[invoice.Accounts[index].UserId],
-		).StringFixed(10)
+		invoice.Accounts[index].Financials.CurrentBalanceAmountUSD = decimal.NewFromInt(quotas[invoice.Accounts[index].UserId]).DivRound(scale, 10).StringFixed(10)
 	}
 	return nil
 }

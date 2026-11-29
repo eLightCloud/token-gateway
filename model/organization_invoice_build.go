@@ -49,6 +49,9 @@ type OrganizationInvoiceCoverageMetrics struct {
 func RunOrganizationInvoiceMonthlyBuild(ctx context.Context, item *OrganizationInvoiceBuildItem) error {
 	ctx, finish := observeOrganizationStatsBuild(ctx, "invoice", item.Summary.Id)
 	defer finish()
+	if err := organizationStatsCheckBoundary(ctx); err != nil {
+		return err
+	}
 	summary := item.Summary
 	organizationId := summary.OrganizationId
 	dataPeriod := organizationInvoiceEffectiveDataPeriod(summary, item.Period)
@@ -79,7 +82,13 @@ func RunOrganizationInvoiceMonthlyBuild(ctx context.Context, item *OrganizationI
 	metrics.SourceMillis = time.Since(sourceStarted).Milliseconds()
 	baselineStarted := time.Now()
 	baselineWarning := ""
-	if _, err := ensureOrganizationInvoiceBuildBaseline(ctx, organizationId, dataPeriod); err != nil {
+	baselinePending, err := organizationInvoiceEarlierBaselineRequired(ctx, summary)
+	if err != nil {
+		return failOrganizationInvoiceBuild(summary, err)
+	}
+	if baselinePending {
+		baselineWarning = "organization invoice wallet opening evidence is pending"
+	} else if _, err := ensureOrganizationInvoiceBuildBaseline(ctx, organizationId, dataPeriod); err != nil {
 		if IsOrganizationStatsYield(err) {
 			return err
 		}
@@ -169,6 +178,17 @@ func RunOrganizationInvoiceMonthlyBuild(ctx context.Context, item *OrganizationI
 		}
 	}
 
+	discounts, discountErr := buildOrganizationInvoiceDiscounts(ctx, organizationId, dataPeriod, invoice)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if IsOrganizationStatsYield(discountErr) {
+		return discountErr
+	}
+	if discountErr != nil {
+		common.SysError("organization invoice discount evidence unavailable: " + discountErr.Error())
+	}
+	invoice.Discounts = discounts
 	metricsText, err := common.Marshal(metrics)
 	if err != nil {
 		return failOrganizationInvoiceBuild(summary, err)
@@ -177,7 +197,7 @@ func RunOrganizationInvoiceMonthlyBuild(ctx context.Context, item *OrganizationI
 	if dependencyErr != nil {
 		invoice.WalletWarning = dependencyErr.Error()
 	}
-	walletPending := dependency != nil
+	walletPending := baselinePending || dependency != nil
 	if err := DB.Model(&OrganizationInvoicePeriodSummary{}).Where("id = ? AND revision = ? AND status = ?", summary.Id, summary.Revision, OrganizationInvoiceSummaryStatusBuilding).Update("wallet_dependency_pending", walletPending).Error; err != nil {
 		return failOrganizationInvoiceBuild(summary, err)
 	}
@@ -187,6 +207,9 @@ func RunOrganizationInvoiceMonthlyBuild(ctx context.Context, item *OrganizationI
 	invoice.Revision = summary.Revision
 	invoice.Period = item.Period
 	invoice.CoveragePeriod = dataPeriod
+	if err := organizationStatsCheckBoundary(ctx); err != nil {
+		return err
+	}
 	if err := publishOrganizationInvoiceSnapshot(ctx, summary, invoice, string(metricsText)); err != nil {
 		// A superseded generation (invalidated or re-claimed meanwhile) is not
 		// a failure: the newer generation owns the row now.

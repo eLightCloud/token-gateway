@@ -30,7 +30,7 @@ type OrganizationInvoiceScope = {
   authenticatedUserId?: number
 }
 
-function organizationInvoiceBasePath(organizationId?: number): string {
+export function organizationInvoiceBasePath(organizationId?: number): string {
   if (organizationId) {
     return `/api/admin/organizations/${organizationId}/invoice`
   }
@@ -77,7 +77,13 @@ export async function getOrganizationInvoice(
 
 export function buildOrganizationInvoiceExportUrl(
   params: OrganizationInvoiceParams,
-  organizationId?: number
+  organizationId?: number,
+  version?: string
 ): string {
-  return `${organizationInvoiceBasePath(organizationId)}/export?${organizationInvoiceQuery(params)}`
+  const query = new URLSearchParams(params)
+  if (version) {
+    query.set('format', 'reconciliation-v3')
+    query.set('version', version)
+  }
+  return `${organizationInvoiceBasePath(organizationId)}/export?${query}`
 }

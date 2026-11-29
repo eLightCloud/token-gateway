@@ -422,6 +422,22 @@ it('keeps the inline edit when a concurrent save returns a revision conflict', a
   ).toBeVisible()
 })
 
+it('keeps pricing guidance behind a disclosure and migration status visible', async () => {
+  mountWorkspace('organization', { phase: 'legacy' })
+  const rules = await screen.findByRole('button', { name: 'Pricing rules' })
+  expect(rules).toHaveAttribute('aria-expanded', 'false')
+  expect(
+    screen.queryByText(/^A model with an enabled pricing rule/)
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Freeze legacy consumption pricing' })
+  ).toBeVisible()
+  await userEvent.click(rules)
+  expect(
+    screen.getByText(/^A model with an enabled pricing rule/)
+  ).toBeVisible()
+})
+
 it('shows organization defaults without requesting a member', async () => {
   const { post } = mountWorkspace('organization')
   expect(

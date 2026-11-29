@@ -107,6 +107,18 @@ func prepareOrganizationInvoiceLogCleanup(ctx context.Context, before int64) (bo
 // disjoint prefix checkpoint while preserving valid suffix associations.
 func registerOrganizationInvoiceSourceCoverage(ctx context.Context, org int, ids []int, from, through int64) error {
 	for _, uid := range ids {
+		if err := organizationStatsCheckBoundary(ctx); err != nil {
+			return err
+		}
+		var covered []int
+		if err := DB.WithContext(ctx).Model(&OrganizationInvoiceSourceCursor{}).
+			Where("organization_id = ? AND user_id = ? AND version = ? AND from_at > 0 AND from_at <= ? AND covered_through >= ?", org, uid, OrganizationInvoiceSummaryCalculationVersion, from, through).
+			Limit(1).Pluck("user_id", &covered).Error; err != nil {
+			return err
+		}
+		if len(covered) != 0 {
+			continue
+		}
 		if err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			row := OrganizationInvoiceSourceCursor{OrganizationId: org, UserId: uid, Version: OrganizationInvoiceSummaryCalculationVersion, FromAt: from, CoveredThrough: through}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
@@ -175,7 +187,7 @@ func advanceOrganizationInvoiceSourceCursor(tx *gorm.DB, cursor OrganizationInvo
 // serving facts that silently changed, so the touched periods are invalidated
 // and a late low-id task delivery rewinds only the affected association
 // suffix. Installations without the invoice tables pay one cached map lookup.
-func acknowledgeOrganizationInvoiceLog(log *Log) error {
+func acknowledgeOrganizationInvoiceLog(log *Log, transaction ...*gorm.DB) error {
 	if log == nil || log.UserId <= 0 {
 		return nil
 	}
@@ -185,8 +197,12 @@ func acknowledgeOrganizationInvoiceLog(log *Log) error {
 	if !organizationInvoiceSourceTablesAvailable() {
 		return nil
 	}
+	database := DB
+	if len(transaction) > 0 {
+		database = transaction[0]
+	}
 	clickHouse := common.UsingLogDatabase(common.DatabaseTypeClickHouse)
-	cursorQuery := DB.Where("user_id = ? AND version = ?", log.UserId, OrganizationInvoiceSummaryCalculationVersion)
+	cursorQuery := database.Where("user_id = ? AND version = ?", log.UserId, OrganizationInvoiceSummaryCalculationVersion)
 	if log.Id > 0 && !clickHouse {
 		cursorQuery = cursorQuery.Where("read_head >= ? OR covered_through >= ?", log.Id, log.CreatedAt)
 	} else {
@@ -201,7 +217,7 @@ func acknowledgeOrganizationInvoiceLog(log *Log) error {
 	if len(cursors) == 0 {
 		return nil
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	return database.Transaction(func(tx *gorm.DB) error {
 		origin := log.CreatedAt
 		taskCandidate := strings.Contains(log.Other, `"task_id"`) || strings.Contains(log.Other, `"is_task"`) || strings.HasPrefix(log.ModelName, "mj_") || log.ModelName == "swap_face"
 		// A task adjustment belongs to its original evidence day, which may sit
@@ -241,7 +257,7 @@ func acknowledgeOrganizationInvoiceLog(log *Log) error {
 			// No status filter: an in-flight build must be superseded by this
 			// delivery through its own conditional updates, so stale facts can
 			// never publish as ready.
-			if err := tx.Model(&OrganizationInvoicePeriodSummary{}).Where("organization_id = ? AND period_end >= ? AND (source_as_of >= ? OR source_as_of = 0)", cursor.OrganizationId, origin, origin).Updates(map[string]any{"status": OrganizationInvoiceSummaryStatusInvalidated, "payload": nil, "wallet_payload": nil, "error": "log delivery changed covered evidence", "updated_at": common.GetTimestamp()}).Error; err != nil {
+			if err := tx.Model(&OrganizationInvoicePeriodSummary{}).Where("organization_id = ? AND period_end >= ? AND (source_as_of >= ? OR source_as_of = 0)", cursor.OrganizationId, origin, origin).Scopes(excludeOpenDailyInvoicePreview).Updates(map[string]any{"status": OrganizationInvoiceSummaryStatusInvalidated, "payload": nil, "wallet_payload": nil, "error": "log delivery changed covered evidence", "updated_at": common.GetTimestamp()}).Error; err != nil {
 				return err
 			}
 			if err := tx.Model(&OrganizationInvoiceDayCache{}).Where("organization_id = ? AND scope_hash NOT LIKE ? AND ((start_at <= ? AND end_at > ?) OR (start_at <= ? AND end_at > ?))", cursor.OrganizationId, organizationInvoiceTaskAssociationScope+":%", origin, origin, log.CreatedAt, log.CreatedAt).Updates(map[string]any{"usage": nil, "wallet_log_facts": nil, "wallet": nil, "coverage": nil}).Error; err != nil {

@@ -251,7 +251,11 @@ func TestOrganizationUsageDatabaseMatrix(t *testing.T) {
 			require.NoError(t, EnsureOrganizationUsageTables())
 			t.Run("global_page_and_fences", TestOrganizationUsageGlobalPageAndCachedFences)
 			t.Run("log_pages", TestOrganizationUsageLogPage)
+			t.Run("refund_signs", TestTokenBillRefundSignsMatchSummaryGroupsAndEntries)
 			t.Run("published_totals", TestOrganizationUsageBuildPublishesConservedRollup)
+			t.Run("invoice_archive", TestOrganizationInvoiceArchiveLifecycle)
+			t.Run("invoice_currency", TestOrganizationInvoiceDeliveryUsesOneQuotaBasis)
+			t.Run("invoice_refund_evidence", TestOrganizationInvoiceRefundSignsAndHistoricalAmountEvidence)
 			t.Run("recalculation", TestOrganizationUsageRecalculationRetainsPublicationAndScope)
 			t.Run("readonly_status", TestOrganizationUsageSnapshotIdentityReadPreservesFailure)
 			t.Run("coarse_then_buckets", TestOrganizationUsageClosedThenOpenPublishesEachLogOnce)
@@ -433,6 +437,9 @@ func TestOrganizationUsageBuildPublishesConservedRollup(t *testing.T) {
 	assert.Equal(t, "0.00226", payload.HistoricalAmounts.NetCNY().String())
 	assert.EqualValues(t, 2, payload.HistoricalAmounts.Recorded)
 	assert.EqualValues(t, 1, payload.HistoricalAmounts.Missing)
+	assert.Equal(t, &OrganizationUsageHistoricalCoverage{
+		Status: "partial", Reason: "missing_amount_evidence", Verified: 2, Missing: 1,
+	}, payload.HistoricalAmountCoverage)
 	assert.Equal(t, int64(350), payload.TotalQuota)
 	assert.EqualValues(t, 3, payload.RequestCount)
 	assert.EqualValues(t, 70, payload.PromptTokens)
@@ -484,6 +491,27 @@ func TestOrganizationUsageBuildPublishesConservedRollup(t *testing.T) {
 	assert.Equal(t, int64(50), channelQuota[2])
 	assert.False(t, payload.ModelsTruncated)
 	assert.False(t, payload.ChannelsTruncated)
+}
+
+func TestOrganizationUsageHistoricalCoverageRejectsUnverifiableTotals(t *testing.T) {
+	for _, tc := range []struct {
+		label, reason string
+		amounts       *HistoricalBillTotals
+		err           error
+	}{
+		{"source failure", "source_read_failed", nil, errors.New("source read failed")},
+		{"different row count", "different_record_count", &HistoricalBillTotals{Recorded: 4}, nil},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			payload := OrganizationUsageSummaryPayload{RequestCount: 3, TotalQuota: 350}
+			payload.setHistoricalAmounts(tc.amounts, tc.err)
+			assert.Nil(t, payload.HistoricalAmounts)
+			assert.Equal(t, &OrganizationUsageHistoricalCoverage{
+				Status: "unavailable", Reason: tc.reason, Missing: 3,
+			}, payload.HistoricalAmountCoverage)
+			assert.EqualValues(t, 350, payload.TotalQuota)
+		})
+	}
 }
 
 func TestOrganizationUsageLogDeliveryInvalidates(t *testing.T) {
@@ -656,6 +684,41 @@ func TestOrganizationUsageBuildRefusesClearedHistory(t *testing.T) {
 	require.Equal(t, OrganizationUsageStatusReady, later.Status)
 }
 
+func TestOrganizationUsageClickHousePreviewUsesMemberWindowWithoutCursor(t *testing.T) {
+	setupOrganizationUsageTest(t)
+	const org, member = 748, 848
+	day := organizationUsageTestMonthStart(2026, 10)
+	seedOrganizationUsageMember(t, org, member, day+10, 0)
+	for _, at := range []int64{day + 9, day + 11, day + 12} {
+		seedOrganizationUsageLog(t, member, "preview-model", 1, 10, 1, 1, at)
+	}
+	seedOrganizationUsageLog(t, member+1, "unrelated", 1, 99, 1, 1, day+20)
+	main, logs := common.MainDatabaseType(), common.LogDatabaseType()
+	common.SetDatabaseTypes(main, common.DatabaseTypeClickHouse)
+	t.Cleanup(func() { common.SetDatabaseTypes(main, logs) })
+
+	query := OrganizationUsageLogPageQuery{
+		OrganizationId: org, RangeStart: day, RangeEnd: day + 86400, Limit: 1,
+	}
+	page, err := GetOrganizationUsageLogPage(t.Context(), query)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "preview-model", page.Items[0].ModelName)
+	assert.EqualValues(t, day+12, page.Items[0].CreatedAt)
+	assert.True(t, page.PreviewTruncated)
+	assert.False(t, page.HasMore)
+	assert.Empty(t, page.NextCursor)
+
+	query.Limit = 3
+	complete, err := GetOrganizationUsageLogPage(t.Context(), query)
+	require.NoError(t, err)
+	assert.Len(t, complete.Items, 2)
+	assert.False(t, complete.PreviewTruncated)
+	query.CursorCreatedAt, query.CursorId = day+12, 1
+	_, err = GetOrganizationUsageLogPage(t.Context(), query)
+	require.ErrorIs(t, err, errOrganizationUsageLogClickHouseUnsupported)
+}
+
 func TestOrganizationUsageLogPage(t *testing.T) {
 	setupOrganizationUsageTest(t)
 	organizationId := 706
@@ -673,7 +736,12 @@ func TestOrganizationUsageLogPage(t *testing.T) {
 	seedOrganizationUsageLog(t, 852, "gpt-4", 1, 40, 4, 4, monthStart+3*86400)
 	seedOrganizationUsageLog(t, 851, "gpt-4", 1, 50, 5, 5, monthStart+4*86400)
 	require.NoError(t, LOG_DB.Model(&Log{}).Where("user_id = ? AND created_at = ?", 851, monthStart+4*86400).
-		Update("other", `{"money_snapshot":{"exchange_rate":"7.3","quota_per_unit":"500000","amount":"0.00073000"}}`).Error)
+		Updates(map[string]any{
+			"request_id":           "org-discount-log-page",
+			"username":             "account-at-time-of-request",
+			"billing_operation_id": "settle:org-discount-log-page",
+			"other":                `{"base_quota":100,"personal_ratio":0.5,"pricing_source":"organization","pricing_version":2,"money_snapshot":{"exchange_rate":"7.3","quota_per_unit":"500000","amount":"0.00073000"}}`,
+		}).Error)
 	// Outside the requested range and outside the membership window.
 	seedOrganizationUsageLog(t, 851, "gpt-4", 1, 99, 9, 9, monthStart+6*86400)
 	seedOrganizationUsageLog(t, 852, "gpt-4", 1, 98, 8, 8, monthStart)
@@ -693,9 +761,12 @@ func TestOrganizationUsageLogPage(t *testing.T) {
 		for _, item := range page.Items {
 			pagedIds = append(pagedIds, item.Id)
 			if item.CreatedAt == monthStart+4*86400 {
+				assert.Equal(t, "account-at-time-of-request", item.Username)
 				require.NotNil(t, item.MoneySnapshot)
 				assert.Equal(t, "7.3", item.MoneySnapshot.ExchangeRate)
 				assert.Equal(t, "0.00073000", item.MoneySnapshot.Amount)
+				require.NotNil(t, item.Pricing)
+				assert.EqualValues(t, 50, item.Pricing.Discount)
 			} else {
 				assert.Nil(t, item.MoneySnapshot)
 			}

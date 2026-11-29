@@ -88,7 +88,7 @@ export function ResellerProcurementRatioTable(props: {
         },
         {
           id: 'ratio',
-          header: t('Procurement ratio'),
+          header: t('Settlement rate'),
           cell: (row) =>
             hasProcurementRatio(row)
               ? `×${formatPersonalRatio(row.ratio, locale)}`

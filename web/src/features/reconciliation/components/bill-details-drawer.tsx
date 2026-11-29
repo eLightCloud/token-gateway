@@ -2,13 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
-} from '@/components/ui/empty'
+import { ErrorState } from '@/components/error-state'
 import {
   Sheet,
   SheetContent,
@@ -16,8 +10,12 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { BillingExportButton } from '@/features/billing-export/report-export-button'
+import { organizationReportRange } from '@/features/organizations/billing-export-reports'
 
 import { billKeys, getBillEntries, getBillGroups } from '../api'
+import { reconciliationExportReport } from '../export-report'
 import { billDetailBreakdownDimension, filtersForBillGroup } from '../grouping'
 import type { BillDimension, BillFilters, BillGroupRow } from '../types'
 import { BillDetailBreakdown } from './bill-detail-breakdown'
@@ -73,59 +71,87 @@ export function BillDetailsDrawer(props: {
     selectedLabel = `${props.selected?.api_address || t('Unknown API address')} / ${props.selected?.channel_name || '-'} / ${props.selected?.model_name || '-'}`
   }
 
+  const entries = detailsQuery.isError ? (
+    <ErrorState
+      title={t('Unable to load customer bill')}
+      onRetry={() => void detailsQuery.refetch()}
+    />
+  ) : (
+    <BillEntriesTable
+      page={detailsQuery.data}
+      customer={props.filters.perspective === 'customer'}
+      isLoading={detailsQuery.isLoading}
+      onPageChange={setPage}
+    />
+  )
+
   return (
     <Sheet open={Boolean(props.selected)} onOpenChange={props.onOpenChange}>
-      <SheetContent className='w-[96vw] sm:max-w-6xl'>
-        <SheetHeader className='border-border border-b pr-12'>
-          <SheetTitle>
-            {t('Bill details')}: {selectedLabel}
-          </SheetTitle>
-          <SheetDescription>
-            {t(
-              'These records use the same period, perspective, and filters as the overview.'
+      <SheetContent className='w-full gap-0 sm:w-[96vw] sm:max-w-4xl'>
+        <SheetHeader className='border-border gap-1 border-b px-3 py-3 pr-12 sm:px-5 sm:pr-12'>
+          <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1'>
+            <SheetTitle className='min-w-0 wrap-anywhere'>
+              {t('Bill details')}: {selectedLabel}
+            </SheetTitle>
+            <BillingExportButton
+              report={
+                props.selected
+                  ? reconciliationExportReport(
+                      t,
+                      selectedFilters,
+                      () => {
+                        void detailsQuery.refetch()
+                      },
+                      undefined,
+                      selectedLabel
+                    )
+                  : undefined
+              }
+              disabled={detailsQuery.isFetching || detailsQuery.isError}
+            />
+          </div>
+          <SheetDescription className='text-xs tabular-nums'>
+            {t('Billing period (Beijing time)')}{' '}
+            {organizationReportRange(
+              selectedFilters.startTimestamp,
+              selectedFilters.endTimestamp
             )}
           </SheetDescription>
         </SheetHeader>
         <div className='min-h-0 flex-1 overflow-auto'>
-          {detailsQuery.isError || breakdownQuery.isError ? (
-            <Empty className='min-h-72'>
-              <EmptyHeader>
-                <EmptyTitle>{t('Unable to load token bill')}</EmptyTitle>
-                <EmptyDescription>
-                  {t(
-                    'The billing query failed. No relay or billing operation was affected.'
-                  )}
-                </EmptyDescription>
-              </EmptyHeader>
-              <Button
-                type='button'
-                variant='outline'
-                onClick={() =>
-                  void Promise.all([
-                    detailsQuery.refetch(),
-                    breakdownQuery.refetch(),
-                  ])
-                }
-              >
-                {t('Retry')}
-              </Button>
-            </Empty>
+          {breakdownDimension ? (
+            <Tabs
+              key={props.selected?.key}
+              defaultValue='records'
+              className='gap-0'
+            >
+              <TabsList className='mx-3 mt-3 mb-1 h-auto max-w-[calc(100%-1.5rem)] flex-wrap justify-start sm:mx-5'>
+                <TabsTrigger value='records'>{t('Bill records')}</TabsTrigger>
+                <TabsTrigger value='breakdown'>
+                  {breakdownDimension === 'user_channel'
+                    ? t('By channel')
+                    : t('By model')}
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value='records'>{entries}</TabsContent>
+              <TabsContent value='breakdown'>
+                {breakdownQuery.isError ? (
+                  <ErrorState
+                    title={t('Unable to load customer bill')}
+                    onRetry={() => void breakdownQuery.refetch()}
+                  />
+                ) : (
+                  <BillDetailBreakdown
+                    dimension={breakdownDimension}
+                    page={breakdownQuery.data}
+                    isLoading={breakdownQuery.isLoading}
+                    onPageChange={setBreakdownPage}
+                  />
+                )}
+              </TabsContent>
+            </Tabs>
           ) : (
-            <>
-              {breakdownDimension ? (
-                <BillDetailBreakdown
-                  dimension={breakdownDimension}
-                  page={breakdownQuery.data}
-                  isLoading={breakdownQuery.isLoading}
-                  onPageChange={setBreakdownPage}
-                />
-              ) : null}
-              <BillEntriesTable
-                page={detailsQuery.data}
-                isLoading={detailsQuery.isLoading}
-                onPageChange={setPage}
-              />
-            </>
+            entries
           )}
         </div>
       </SheetContent>

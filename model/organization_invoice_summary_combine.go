@@ -53,9 +53,21 @@ func CombineOrganizationInvoiceSummaries(
 		Period:             period,
 		Currency:           "USD",
 	}
+	scale, err := result.quotaScaleForDisplay()
+	if err != nil {
+		return nil, err
+	}
+	result.presentationQuotaPerUSD = scale.String()
+	var publishedOrg int
+	publications := make([]OrganizationInvoicePeriodSummary, 0, len(invoices))
 	for _, invoice := range invoices {
 		if invoice == nil || invoice.GenerationStatus != OrganizationInvoiceGenerationStatusReady {
 			return nil, errors.New("organization invoice monthly summary is not ready")
+		}
+		ref := invoice.publicationReference
+		if ref.ID > 0 {
+			publishedOrg = ref.OrganizationID
+			publications = append(publications, OrganizationInvoicePeriodSummary{Id: ref.ID, Revision: ref.Revision, Status: OrganizationInvoiceSummaryStatusReady})
 		}
 		if err := mergeOrganizationInvoiceExpenseCoverage(&result.ExpenseCoverage, invoice.ExpenseCoverage); err != nil {
 			return nil, err
@@ -91,7 +103,14 @@ func CombineOrganizationInvoiceSummaries(
 			if err := addOrganizationInvoiceQuota(&item.account.GrossQuota, account.GrossQuota); err != nil {
 				return nil, err
 			}
-			if err := addOrganizationInvoiceFinancials(&item.financial, account.Financials); err != nil {
+			wallet := account.Financials
+			if wallet.ReconciliationStatus != "unavailable" && (wallet.Flow == nil || wallet.walletBalances == nil) {
+				result.WalletWarning = "wallet quota evidence unavailable; recalculate the period"
+			}
+			if err := wallet.applyWalletUSD(account.UserId, scale); err != nil {
+				return nil, err
+			}
+			if err := addOrganizationInvoiceFinancials(&item.financial, wallet); err != nil {
 				return nil, err
 			}
 		}
@@ -150,7 +169,6 @@ func CombineOrganizationInvoiceSummaries(
 
 	result.Accounts = make([]OrganizationInvoiceAccount, 0, len(accounts))
 	for _, item := range accounts {
-		item.account.GrossAmountUSD = organizationInvoiceAmountString(item.account.GrossQuota)
 		item.account.Financials = item.financial
 		result.Accounts = append(result.Accounts, item.account)
 	}
@@ -172,7 +190,6 @@ func CombineOrganizationInvoiceSummaries(
 		}
 		sort.Strings(item.row.Models)
 		item.row.AccountAmounts = buildOrganizationInvoiceAccountAmounts(item.accountQuotas, result.Accounts)
-		item.row.GrossAmountUSD = organizationInvoiceAmountString(item.row.GrossQuota)
 		result.CategoryRows = append(result.CategoryRows, item.row)
 	}
 	sort.Slice(result.CategoryRows, func(i, j int) bool {
@@ -193,7 +210,19 @@ func CombineOrganizationInvoiceSummaries(
 		result.CoveragePeriod.Timezone = period.Timezone
 		result.CoveragePeriod.EndDate = time.Unix(result.CoveragePeriod.EndTimestamp, 0).In(organizationInvoiceLocation).Format("2006-01-02")
 	}
-	result.GrossTotalAmountUSD = organizationInvoiceAmountString(result.GrossTotalQuota)
+	discounts, err := combineOrganizationInvoiceDiscounts(invoices)
+	if err != nil {
+		return nil, err
+	}
+	result.Discounts = discounts
+	result.applyConsumptionUSD(scale)
+	if len(publications) == len(invoices) {
+		periods, err := SplitOrganizationInvoicePeriod(period)
+		if err != nil {
+			return nil, err
+		}
+		result.publicationToken = organizationInvoiceRecalculationToken(publishedOrg, periods, publications)
+	}
 	return result, nil
 }
 

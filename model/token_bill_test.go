@@ -1,7 +1,10 @@
 package model
 
 import (
+	"context"
 	"testing"
+
+	"github.com/QuantumNous/new-api/common"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -161,11 +164,13 @@ func TestTokenBillCompositeGroupsPreserveCustomerAndChannelSubjects(t *testing.T
 	require.NoError(t, err)
 	assert.EqualValues(t, int64(4), customerModels.Total)
 	assert.Contains(t, customerModels.Items, TokenBillGroupRow{
-		Key: "11\x1fgpt-test", Label: "alice", UserId: 11, Username: "alice", ModelName: "gpt-test",
+		CustomerDiscount: &BillingDiscountCoverage{Eligible: 1, UnknownScope: !common.LogConsumeEnabled},
+		Key:              "11\x1fgpt-test", Label: "alice", UserId: 11, Username: "alice", ModelName: "gpt-test",
 		RecordCount: 1, PromptTokens: 10, CompletionTokens: 20, Quota: 100,
 	})
 	assert.Contains(t, customerModels.Items, TokenBillGroupRow{
-		Key: "12\x1fgpt-test", Label: "bob", UserId: 12, Username: "bob", ModelName: "gpt-test",
+		CustomerDiscount: &BillingDiscountCoverage{Eligible: 2, UnknownScope: !common.LogConsumeEnabled},
+		Key:              "12\x1fgpt-test", Label: "bob", UserId: 12, Username: "bob", ModelName: "gpt-test",
 		RecordCount: 2, Quota: 65,
 	})
 
@@ -267,6 +272,30 @@ func TestTokenBillSummaryUsesOnlyExistingBillingFacts(t *testing.T) {
 	}, summary.FilterOptions.Channels)
 }
 
+func TestTokenBillRefundSignsMatchSummaryGroupsAndEntries(t *testing.T) {
+	setupOrganizationUsageTest(t)
+	filter := TokenBillFilters{StartTimestamp: 100, EndTimestamp: 200, Perspective: TokenBillPerspectiveCustomer, BillType: TokenBillTypeAll}
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{UserId: 11, CreatedAt: 110, Type: LogTypeConsume, Quota: 100, RequestId: "consume"},
+		{UserId: 11, CreatedAt: 120, Type: LogTypeRefund, Quota: 30, RequestId: "positive-refund"},
+		{UserId: 11, CreatedAt: 125, Type: LogTypeRefund, Quota: -20, RequestId: "negative-refund"},
+	}).Error)
+	summary, err := GetTokenBillSummary(filter)
+	require.NoError(t, err)
+	assert.EqualValues(t, -50, summary.RefundQuota)
+	assert.EqualValues(t, 50, summary.NetQuota)
+	groups, err := GetTokenBillGroups(filter, TokenBillDimensionUser, 1, 20)
+	require.NoError(t, err)
+	require.Len(t, groups.Items, 1)
+	assert.EqualValues(t, summary.NetQuota, groups.Items[0].Quota)
+	entries, err := GetTokenBillEntries(filter, 1, 20)
+	require.NoError(t, err)
+	require.Len(t, entries.Items, 3)
+	assert.EqualValues(t, -20, entries.Items[0].Quota)
+	assert.EqualValues(t, -30, entries.Items[1].Quota)
+	assert.EqualValues(t, summary.NetQuota, entries.Items[0].Quota+entries.Items[1].Quota+entries.Items[2].Quota)
+}
+
 func TestTokenBillOrganizationFilterUsesMembershipTime(t *testing.T) {
 	filters := createTokenBillTestFixture(t)
 	filters.OrganizationId = 201
@@ -312,4 +341,90 @@ func TestTokenBillEntryPaginationIsStable(t *testing.T) {
 	assert.EqualValues(t, "req-other", first.Items[0].RequestId)
 	assert.EqualValues(t, "req-refund", first.Items[1].RequestId)
 	assert.EqualValues(t, "req-consume", second.Items[0].RequestId)
+}
+
+func TestTokenBillExportScansAllSameSecondRowsExactlyOnce(t *testing.T) {
+	filters := createTokenBillTestFixture(t)
+	filters.RequestId = "bulk"
+	filters.OrganizationId = 201
+	rows := make([]Log, 2201)
+	for index := range rows {
+		rows[index] = Log{Id: index + 11, UserId: 11, CreatedAt: 150, Type: LogTypeConsume, RequestId: "bulk", Quota: index + 1, ChannelId: 7}
+	}
+	rows[len(rows)-1].Type = LogTypeRefund
+	require.NoError(t, LOG_DB.CreateInBatches(rows, 100).Error)
+	var entries []TokenBillEntry
+	err := ScanTokenBillExport(context.Background(), filters, func(batch []TokenBillEntry) error {
+		entries = append(entries, batch...)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Len(t, entries, len(rows))
+	assert.Equal(t, -2201, entries[0].Quota)
+	for index, entry := range entries {
+		require.Equal(t, rows[len(rows)-1-index].Id, entry.Id)
+		assert.Equal(t, "Manual Audit Org", entry.OrganizationName)
+	}
+}
+
+func TestOrganizationDisplayExportAppliesAllMemberWindowsAndCancellation(t *testing.T) {
+	createTokenBillTestFixture(t)
+	require.NoError(t, DB.Create(&OrganizationMember{OrganizationId: 201, UserId: 12, Role: OrganizationRoleMember, JoinedAt: 149, LeftAt: 152}).Error)
+	members := make([]OrganizationMember, 1001)
+	for i := range members {
+		members[i] = OrganizationMember{OrganizationId: 201, UserId: 10000 + i, Role: OrganizationRoleMember, JoinedAt: 100}
+	}
+	// The number of membership windows may be large even if few logs match.
+	require.NoError(t, DB.CreateInBatches(members, 100).Error)
+	filters := OrganizationBillingFilters{StartTimestamp: 100, EndTimestamp: 199}
+	rows, err := ReadOrganizationBillingDisplayExport(t.Context(), 201, filters)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "req-other", rows[0].RequestId)
+	assert.Equal(t, "req-consume", rows[1].RequestId)
+	filters.ModelName = "gpt-test"
+	rows, err = ReadOrganizationBillingDisplayExport(t.Context(), 201, filters)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "req-consume", rows[0].RequestId)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = ReadOrganizationBillingDisplayExport(ctx, 201, filters)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestTokenBillDiscountEvidenceKeepsHistoricalCharges(t *testing.T) {
+	filters := createTokenBillTestFixture(t)
+	previous := common.LogConsumeEnabled
+	t.Cleanup(func() { common.LogConsumeEnabled = previous })
+	common.LogConsumeEnabled = true
+	require.NoError(t, LOG_DB.Model(&Log{}).Where("id = ?", 1).Updates(map[string]any{
+		"billing_operation_id": "settle:req-consume",
+		"other":                `{"base_quota":125,"personal_ratio":0.8,"pricing_source":"user","pricing_version":2,"money_snapshot":{"exchange_rate":"2","quota_per_unit":"10","amount":"99.00000000"}}`,
+	}).Error)
+	summary, err := GetTokenBillSummary(filters)
+	require.NoError(t, err)
+	require.NotNil(t, summary.CustomerDiscount)
+	assert.Equal(t, "partial", summary.CustomerDiscount.Status())
+	assert.EqualValues(t, 25, summary.CustomerDiscount.Discount)
+	assert.EqualValues(t, 150, summary.ConsumeQuota)
+	assert.EqualValues(t, 120, summary.NetQuota)
+	assert.Zero(t, summary.HistoricalAmounts.Recorded)
+	entries, err := GetTokenBillEntries(filters, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, entries.Items, 3)
+	assert.Nil(t, entries.Items[0].Pricing)
+	assert.Nil(t, entries.Items[1].Pricing)
+	require.NotNil(t, entries.Items[2].Pricing)
+	assert.EqualValues(t, 25, entries.Items[2].Pricing.Discount)
+	assert.Nil(t, entries.Items[2].MoneySnapshot)
+	filters.Perspective = TokenBillPerspectiveUpstream
+	summary, err = GetTokenBillSummary(filters)
+	require.NoError(t, err)
+	assert.Nil(t, summary.CustomerDiscount)
+	entries, err = GetTokenBillEntries(filters, 1, 10)
+	require.NoError(t, err)
+	for _, entry := range entries.Items {
+		assert.Nil(t, entry.Pricing)
+	}
 }

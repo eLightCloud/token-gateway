@@ -284,9 +284,8 @@ func assembleOrganizationUsagePayloadResult(ctx context.Context, snapshot *Organ
 	}
 	if err != nil {
 		common.SysLog(common.LogText("organization usage historical amounts unavailable: %v", err))
-	} else if historical.Recorded+historical.Missing == totals.RequestCount {
-		payload.HistoricalAmounts = historical
 	}
+	payload.setHistoricalAmounts(historical, err)
 	payload.MemberCount = allUsers.Len()
 	payload.ActiveMemberCount = int(totals.Users)
 	trend, err := organizationUsageTrend(ctx, snapshot, scope, cover)

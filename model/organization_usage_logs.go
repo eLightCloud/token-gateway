@@ -30,17 +30,22 @@ const organizationUsageLogPageSizeMax = 100
 // OrganizationUsageLogItem is the page projection: only the columns the log
 // table renders. The raw metadata is only used to extract the money snapshot.
 type OrganizationUsageLogItem struct {
-	Id               int                   `json:"id"`
-	UserId           int                   `json:"user_id"`
-	CreatedAt        int64                 `json:"created_at"`
-	Type             int                   `json:"type"`
-	ModelName        string                `json:"model_name"`
-	ChannelId        int                   `json:"channel_id"`
-	Quota            int                   `json:"quota"`
-	PromptTokens     int                   `json:"prompt_tokens"`
-	CompletionTokens int                   `json:"completion_tokens"`
-	MoneySnapshot    *BillingMoneySnapshot `json:"money_snapshot,omitempty" gorm:"-"`
-	Other            string                `json:"-"`
+	PricingStatus      string                   `json:"pricing_status,omitempty" gorm:"-"`
+	Pricing            *BillingStatementPricing `json:"pricing,omitempty" gorm:"-"`
+	RequestId          string                   `json:"-"`
+	BillingOperationId *string                  `json:"-"`
+	Id                 int                      `json:"id"`
+	UserId             int                      `json:"user_id"`
+	Username           string                   `json:"username,omitempty"`
+	CreatedAt          int64                    `json:"created_at"`
+	Type               int                      `json:"type"`
+	ModelName          string                   `json:"model_name"`
+	ChannelId          int                      `json:"channel_id"`
+	Quota              int                      `json:"quota"`
+	PromptTokens       int                      `json:"prompt_tokens"`
+	CompletionTokens   int                      `json:"completion_tokens"`
+	MoneySnapshot      *BillingMoneySnapshot    `json:"money_snapshot,omitempty" gorm:"-"`
+	Other              string                   `json:"-"`
 }
 
 // OrganizationUsageLogPageQuery carries one page request. The cursor is the
@@ -57,23 +62,24 @@ type OrganizationUsageLogPageQuery struct {
 	Limit           int
 }
 
-// OrganizationUsageLogPage is one bounded result. NextCursor is empty when
-// the scan reached the range start; it is opaque and filter-bound.
+// OrganizationUsageLogPage is one bounded result. NextCursor is opaque and
+// filter-bound. ClickHouse previews never provide a continuation.
 type OrganizationUsageLogPage struct {
-	Items      []OrganizationUsageLogItem `json:"items"`
-	NextCursor string                     `json:"next_cursor,omitempty"`
-	HasMore    bool                       `json:"has_more"`
-	RangeStart int64                      `json:"range_start"`
-	RangeEnd   int64                      `json:"range_end"`
+	Items            []OrganizationUsageLogItem `json:"items"`
+	NextCursor       string                     `json:"next_cursor,omitempty"`
+	HasMore          bool                       `json:"has_more"`
+	PreviewTruncated bool                       `json:"preview_truncated,omitempty"`
+	RangeStart       int64                      `json:"range_start"`
+	RangeEnd         int64                      `json:"range_end"`
 }
 
-// GetOrganizationUsageLogPage reads one descending (created_at, id) keyset
-// page. Equal effective windows are combined before one global top-N read.
-// Large organizations use bounded window batches and an exact global merge.
+// GetOrganizationUsageLogPage reads a bounded, descending log page. The
+// relational keyset uses (created_at, id) and merges bounded window batches.
 func GetOrganizationUsageLogPage(ctx context.Context, query OrganizationUsageLogPageQuery) (*OrganizationUsageLogPage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+	clickhouse := common.UsingLogDatabase(common.DatabaseTypeClickHouse)
+	if clickhouse && (query.CursorIssuedAt > 0 || query.CursorCreatedAt > 0 || query.CursorId > 0) {
 		return nil, errOrganizationUsageLogClickHouseUnsupported
 	}
 	if query.Limit <= 0 {
@@ -96,6 +102,12 @@ func GetOrganizationUsageLogPage(ctx context.Context, query OrganizationUsageLog
 	windows := organizationUsageMemberWindows(members, organizationUsageTile{start: query.RangeStart, end: query.RangeEnd})
 	page := &OrganizationUsageLogPage{Items: []OrganizationUsageLogItem{}, RangeStart: query.RangeStart, RangeEnd: query.RangeEnd}
 	if len(windows) == 0 {
+		return page, nil
+	}
+	if clickhouse {
+		if err := readOrganizationUsageClickHousePreview(ctx, windows, query, page); err != nil {
+			return nil, err
+		}
 		return page, nil
 	}
 	candidates := make([][]OrganizationUsageLogItem, 0, len(windows)/organizationUsageLogWindowBatchSize+1)
@@ -142,10 +154,7 @@ func GetOrganizationUsageLogPage(ctx context.Context, query OrganizationUsageLog
 		merged = merged[:query.Limit]
 		page.HasMore = true
 	}
-	for i := range merged {
-		merged[i].MoneySnapshot = LogMoneySnapshot(merged[i].Other)
-		merged[i].Other = ""
-	}
+	projectOrganizationUsageBillingEvidence(ctx, merged)
 	page.Items = merged
 	// Only a page with a continuation carries a cursor: an exhausted scan has
 	// no next position, matching the OrganizationUsageLogPage contract.
@@ -160,7 +169,7 @@ func GetOrganizationUsageLogPage(ctx context.Context, query OrganizationUsageLog
 // under the shared descending cursor predicate.
 func scanOrganizationUsageLogBatch(tx *gorm.DB, batch []OrganizationMember, query OrganizationUsageLogPageQuery, items *[]OrganizationUsageLogItem) error {
 	logQuery := tx.Model(&Log{}).
-		Select("id, user_id, created_at, type, model_name, channel_id, quota, prompt_tokens, completion_tokens, other").
+		Select("id, user_id, username, created_at, type, model_name, channel_id, quota, prompt_tokens, completion_tokens, other, request_id, billing_operation_id").
 		Where("type = ?", LogTypeConsume)
 	logQuery = applyOrganizationUsageMemberWindows(logQuery, batch, organizationUsageTile{start: query.RangeStart, end: query.RangeEnd})
 	if query.Scope.ChannelId > 0 {
@@ -175,7 +184,7 @@ func scanOrganizationUsageLogBatch(tx *gorm.DB, batch []OrganizationMember, quer
 	}
 	logQuery = applyOrganizationLogKeyset(logQuery, query.CursorCreatedAt, query.CursorId, true)
 	return logQuery.
-		Order("created_at desc, id desc").
+		Order(organizationLogOrder()).
 		Limit(query.Limit + 1).
 		Scan(items).Error
 }

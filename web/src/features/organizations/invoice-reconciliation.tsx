@@ -16,16 +16,31 @@ export function OrganizationInvoiceReconciliation(props: {
   invoice?: OrganizationInvoice
 }) {
   const { t, i18n } = useTranslation()
-  if (!props.invoice || props.invoice.generation_status === 'generating') {
+  const invoice = props.invoice
+  if (
+    !invoice ||
+    (invoice.generation_status === 'generating' &&
+      !invoice.previous_publication)
+  ) {
     return null
   }
-  const invoice = props.invoice
   const review = getOrganizationInvoiceReview(invoice)
+  const range = formatOrganizationInvoiceCoverage(invoice.coverage_period)
+  const coverageMatchesPeriod =
+    range &&
+    range.start === invoice.period?.start_date &&
+    range.end === invoice.period?.end_date
+  if (
+    coverageMatchesPeriod &&
+    !review.expenseNeedsReview &&
+    review.walletIssues.length === 0
+  ) {
+    return null
+  }
   const coverage = invoice.expense_coverage
   const pendingTasks = coverage?.pending_tasks ?? 0
   const unknownRows = coverage?.unknown_rows ?? 0
   const pendingSourceRows = coverage?.pending_source_rows ?? 0
-  const range = formatOrganizationInvoiceCoverage(invoice.coverage_period)
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const accounts = new Map(
     invoice.accounts.map((account) => [account.user_id, account])
@@ -55,11 +70,13 @@ export function OrganizationInvoiceReconciliation(props: {
   }
   return (
     <div className='space-y-3'>
-      <p className='text-muted-foreground text-sm'>
-        {range
-          ? t('Actual coverage (Beijing time): {{start}} to {{end}}', range)
-          : t('Actual coverage evidence is unavailable')}
-      </p>
+      {!coverageMatchesPeriod ? (
+        <p className='text-muted-foreground text-sm'>
+          {range
+            ? t('Actual coverage (Beijing time): {{start}} to {{end}}', range)
+            : t('Actual coverage evidence is unavailable')}
+        </p>
+      ) : null}
       {review.expenseNeedsReview ? (
         <Alert>
           <AlertTitle>{t('Expenses awaiting confirmation')}</AlertTitle>

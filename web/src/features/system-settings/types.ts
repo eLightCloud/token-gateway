@@ -273,6 +273,8 @@ export type ModelSettings = {
 }
 
 export type BillingSettings = {
+  'billing_report_setting.daily_pilot_enabled': boolean
+  'billing_report_setting.organization_invoice_issuance_enabled': boolean
   QuotaForNewUser: number
   QuotaForInviter: number
   QuotaForInvitee: number

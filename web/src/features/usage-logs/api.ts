@@ -117,29 +117,46 @@ export async function exportLogs(
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let seen = 0
   let result: { success?: unknown; data?: { count?: number } } | null = null
-  for (;;) {
-    const { done, value } = await reader.read()
-    buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = done ? '' : (lines.pop() ?? '')
-    for (const line of lines) {
-      if (!line.trim()) continue
-      let parsed
-      try {
-        parsed = JSON.parse(line)
-      } catch {
-        throw createServerError(null)
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      buffer += done
+        ? decoder.decode()
+        : decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = done ? '' : (lines.pop() ?? '')
+      for (const line of lines) {
+        if (!line.trim()) continue
+        let parsed
+        try {
+          parsed = JSON.parse(line)
+        } catch {
+          throw createServerError(null)
+        }
+        if (result !== null) throw createServerError(null)
+        if (typeof parsed?.success === 'boolean') {
+          result = parsed
+        } else if (parsed && typeof parsed === 'object') {
+          options.onLog(parsed as UsageLog)
+          seen++
+        } else {
+          throw createServerError(null)
+        }
       }
-      if (typeof parsed.success === 'boolean') result = parsed
-      else options.onLog(parsed as UsageLog)
+      if (done) break
     }
-    if (done) break
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
   }
-  if (result?.success !== true) {
+  if (result?.success !== true || result.data?.count !== seen) {
     throw createServerError(result)
   }
-  return result.data?.count ?? 0
+  return seen
 }
 
 export async function getUserInfo(

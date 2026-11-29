@@ -21,20 +21,21 @@ func (totals HistoricalBillTotals) NetCNY() decimal.Decimal {
 }
 
 func (totals *HistoricalBillTotals) readLogs(query *gorm.DB) error {
-	rows, err := query.Select("type, other").Rows()
+	rows, err := query.Select("type, quota, other").Rows()
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var kind int
+		var quota int64
 		var other *string
-		if err := rows.Scan(&kind, &other); err != nil {
+		if err := rows.Scan(&kind, &quota, &other); err != nil {
 			return err
 		}
 		var snapshot *BillingMoneySnapshot
 		if other != nil {
-			snapshot = LogMoneySnapshot(*other)
+			snapshot = VerifiedBillingLogMoneySnapshot(kind, quota, *other)
 		}
 		if snapshot == nil {
 			totals.Missing++

@@ -21,6 +21,7 @@ import { useRef, useState } from 'react'
 
 import { getOrganizationInvoice, organizationInvoiceKeys } from './invoice-api'
 import type { OrganizationInvoiceParams } from './invoice-types'
+import { organizationInvoiceProgressOptions } from './organization-invoice-progress-options'
 import {
   recalculateOrganizationInvoice,
   useOrganizationRecalculation,
@@ -54,11 +55,9 @@ export function useOrganizationInvoiceQuery(props: {
   }
   const invoiceQuery = useQuery({
     ...queryOptions,
-    enabled: (query) =>
-      props.enabled !== false &&
-      Boolean(props.authenticatedUserId) &&
-      query.state.status === 'pending',
-    refetchInterval: false,
+    ...organizationInvoiceProgressOptions(
+      props.enabled !== false && Boolean(props.authenticatedUserId)
+    ),
   })
   const submitting = useRef(false)
   const refreshMutation = useMutation({

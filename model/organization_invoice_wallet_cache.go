@@ -48,7 +48,7 @@ func organizationInvoiceWalletSourceHash(ctx context.Context, scopes []organizat
 					rows = append(rows, row)
 				}
 			}
-		} else if err := organizationStatsDB(ctx, DB).Model(s.model).Select(s.columns).Where(s.user+" IN ? AND "+s.time+" >= ? AND "+s.time+" < ?", ids, day.start, day.endExclusive).Order("id").Find(&rows).Error; err != nil {
+		} else if err := s.query(organizationStatsDB(ctx, DB), ids, day).Find(&rows).Error; err != nil {
 			return "", err
 		}
 
@@ -135,6 +135,7 @@ func getOrganizationInvoiceAccountFinancials(ctx context.Context, org int, scope
 		// A cached historical cutoff has no independent balance observation.
 		// Never compare yesterday's replay with today's mutable wallet.
 		result[u.Id] = OrganizationInvoiceAccountFinancials{
+			walletBalances:        &organizationInvoiceWalletBalances{Opening: opening[u.Id], Closing: closing},
 			WalletRefundAmountUSD: organizationInvoiceAmountString(f.Refund), OpeningBalanceAmountUSD: organizationInvoiceAmountString(opening[u.Id]), PaymentTopUpAmountUSD: organizationInvoiceAmountString(f.Payment), AdminIncreaseAmountUSD: organizationInvoiceAmountString(f.Increase), OtherIdentifiedInflowAmountUSD: organizationInvoiceAmountString(f.OtherInflow), TotalInflowAmountUSD: organizationInvoiceAmountString(inflow), AIWalletDeductionAmountUSD: organizationInvoiceAmountString(f.Consume), AdminDecreaseAmountUSD: organizationInvoiceAmountString(f.Decrease), OtherDeductionAmountUSD: organizationInvoiceAmountString(f.OtherDeduction), TotalDeductionAmountUSD: organizationInvoiceAmountString(deduction), ClosingBalanceAmountUSD: organizationInvoiceAmountString(closing), CurrentBalanceAmountUSD: organizationInvoiceAmountString(u.Quota), ReconciliationStatus: status, CalculationVersion: OrganizationInvoiceSummaryCalculationVersion, NetDeltaQuota: net, SourceFactsComplete: f.Complete, Flow: &f,
 		}
 		if !complete[u.Id] {

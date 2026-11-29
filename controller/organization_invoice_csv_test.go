@@ -229,3 +229,26 @@ func TestWriteOrganizationInvoiceCSVRefundBreakdownAndProblemDeduplication(t *te
 	assert.NotContains(t, out, "bob,按流水")
 	assert.Less(t, strings.Index(out, "其中退款"), strings.Index(out, "# AI 模型消费汇总"))
 }
+
+func TestOrganizationReviewKeepsIndependentSectionsWhenDiscountsFail(t *testing.T) {
+	invoice := &model.OrganizationInvoice{
+		Period:          model.OrganizationInvoicePeriod{StartDate: "2026-07-01", EndDate: "2026-07-31"},
+		Export:          &model.OrganizationInvoiceDelivery{QuotaPerUSD: "500000"},
+		ExpenseCoverage: model.OrganizationInvoiceExpenseCoverage{TotalRows: 4},
+		Discounts: &model.OrganizationInvoiceDiscounts{
+			Status: "unavailable", Reason: "source_read_failed", RawRows: 4, RefundsAvailable: true,
+			Refunds:                []model.OrganizationInvoiceRefundRow{{RequestID: "refund-proof", Kind: "settled", Quota: -5}},
+			FundingBridgeAvailable: true,
+			FundingBridge:          []model.OrganizationInvoiceFundingBridgeRow{{Reference: "funding-proof", Kind: "topup", Quota: 10}},
+		},
+	}
+	var buf bytes.Buffer
+	writer := csv.NewWriter(&buf)
+	require.NoError(t, writeOrganizationInvoiceDeliveryControls(writer, invoice, func(int64) string { return "0.000000" }, nil))
+	writer.Flush()
+	require.NoError(t, writer.Error())
+	assert.Contains(t, buf.String(), "优惠覆盖,不可用")
+	assert.Contains(t, buf.String(), "优惠覆盖说明,证据读取失败")
+	assert.Contains(t, buf.String(), "refund-proof")
+	assert.Contains(t, buf.String(), "funding-proof")
+}

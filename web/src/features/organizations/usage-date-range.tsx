@@ -34,6 +34,7 @@ export function UsageDateRangeFields(props: {
   range: ReturnType<typeof useUsageDateRange>
   onChange?: () => void
   className?: string
+  compact?: boolean
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -50,18 +51,39 @@ export function UsageDateRangeFields(props: {
     props.range.endDate && props.range.endDate < props.range.latestDate
       ? props.range.endDate
       : props.range.latestDate
+  const orientation = props.compact ? 'horizontal' : 'vertical'
+  const fieldClassName = cn(
+    'gap-1',
+    props.compact &&
+      'min-w-0 max-sm:flex-col max-sm:items-start sm:w-auto sm:gap-2'
+  )
+  const labelClassName = cn(
+    'text-muted-foreground text-xs',
+    props.compact && 'whitespace-nowrap'
+  )
+  const inputClassName = props.compact ? 'sm:w-36 sm:shrink-0' : undefined
+  const timezone = props.compact ? '' : ` (${t('Beijing Time')})`
 
   return (
-    <FieldGroup className={cn('contents', props.className)}>
-      <Field className='gap-1' data-invalid={!props.range.isDateRangeValid}>
-        <FieldLabel
-          htmlFor={`${id}-start`}
-          className='text-muted-foreground text-xs'
-        >
-          {t('Start date')} ({t('Beijing Time')})
+    <FieldGroup
+      className={cn(
+        'contents',
+        props.compact && '[container-type:normal]',
+        props.className
+      )}
+    >
+      <Field
+        orientation={orientation}
+        className={fieldClassName}
+        data-invalid={!props.range.isDateRangeValid}
+      >
+        <FieldLabel htmlFor={`${id}-start`} className={labelClassName}>
+          {t('Start date')}
+          {timezone}
         </FieldLabel>
         <Input
           id={`${id}-start`}
+          className={inputClassName}
           type='date'
           value={props.range.startDate}
           max={startMax}
@@ -73,15 +95,18 @@ export function UsageDateRangeFields(props: {
           }}
         />
       </Field>
-      <Field className='gap-1' data-invalid={!props.range.isDateRangeValid}>
-        <FieldLabel
-          htmlFor={`${id}-end`}
-          className='text-muted-foreground text-xs'
-        >
-          {t('End date')} ({t('Beijing Time')})
+      <Field
+        orientation={orientation}
+        className={fieldClassName}
+        data-invalid={!props.range.isDateRangeValid}
+      >
+        <FieldLabel htmlFor={`${id}-end`} className={labelClassName}>
+          {t('End date')}
+          {timezone}
         </FieldLabel>
         <Input
           id={`${id}-end`}
+          className={inputClassName}
           type='date'
           value={props.range.endDate}
           min={props.range.startDate || undefined}

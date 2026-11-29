@@ -2382,6 +2382,54 @@ func TestPersonalFundingCorrectness(t *testing.T) {
 			require.NoError(t, connection.Close())
 		})
 	}
+	for _, tc := range []struct {
+		name    string
+		base    int
+		delta   int
+		recover bool
+	}{
+		{name: "additional charge", base: 150, delta: 45},
+		{name: "reservation return after log recovery", base: 60, delta: -36, recover: true},
+	} {
+		t.Run(tc.name+" is visible by original request ID", func(t *testing.T) {
+			ctx, info := personalFundingFixture(t)
+			ctx.Set(common.RequestIdKey, info.RequestId)
+			task := &model.Task{TaskID: "funding-adjustment", UserId: info.UserId, ChannelId: info.ChannelId, Status: model.TaskStatusSubmitted, Quota: 100, PrivateData: model.TaskPrivateData{BillingSource: BillingSourceWallet, TokenId: info.TokenId, BillingContext: SnapshotTaskBillingContext(info)}}
+			require.NoError(t, model.DB.Create(task).Error)
+			require.NoError(t, SettleOrganizationInvoiceTaskSubmission(ctx, info, task, 100, false))
+			reason := common.NewMessage("completion")
+			if tc.recover {
+				logDB := model.LOG_DB
+				unavailable, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+				require.NoError(t, err)
+				model.LOG_DB = unavailable
+				applied := RecalculateTaskQuota(ctx, task, tc.base, reason)
+				model.LOG_DB = logDB
+				connection, err := unavailable.DB()
+				require.NoError(t, err)
+				require.NoError(t, connection.Close())
+				require.False(t, applied)
+			}
+			for range 2 {
+				require.True(t, RecalculateTaskQuota(ctx, task, tc.base, reason))
+			}
+			now := common.GetTimestamp()
+			bill, err := model.GetTokenBillEntries(model.TokenBillFilters{
+				StartTimestamp: now - 60, EndTimestamp: now + 60, Perspective: model.TokenBillPerspectiveCustomer,
+				UserId: info.UserId, RequestId: info.RequestId,
+			}, 1, 20)
+			require.NoError(t, err)
+			var adjustments int
+			for _, entry := range bill.Items {
+				if entry.Quota == tc.delta {
+					assert.Equal(t, info.RequestId, entry.RequestId)
+					adjustments++
+				}
+			}
+			assert.Equal(t, 1, adjustments, "one adjustment is visible after replay")
+			assert.EqualValues(t, 910-tc.delta, getUserQuota(t, info.UserId))
+		})
+	}
 	t.Run("oversized procurement reservations are rejected without exposing the charge", func(t *testing.T) {
 		ctx, info := personalFundingFixture(t)
 		const base = 500_000_000

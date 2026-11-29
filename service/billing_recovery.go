@@ -138,6 +138,12 @@ func completeTaskSettlementJournalLog(journal *model.TaskSettlementJournal, fini
 		source = BillingSourceWallet
 	}
 	params.Other.SetPublic("billing_source", source)
+	if handled, err := model.DeliverPlatformWalletRefundClickHouseLog(params); handled {
+		if err == nil {
+			journal.LogDone = true
+		}
+		return err
+	}
 	if err := model.RecordTaskBillingLog(params); err != nil {
 		return err
 	}

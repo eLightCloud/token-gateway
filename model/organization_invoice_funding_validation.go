@@ -22,7 +22,7 @@ func readOrganizationInvoiceFundingHashes(tx *gorm.DB, ids []int, part organizat
 	bytes := 0
 	for _, source := range organizationInvoiceFundingSources {
 		var rows []map[string]any
-		if err := tx.Model(source.model).Select(source.columns).Where(source.user+" IN ? AND "+source.time+" >= ? AND "+source.time+" < ?", ids, part.start, part.endExclusive).Order("id").Limit(10001).Find(&rows).Error; err != nil {
+		if err := source.query(tx, ids, part).Limit(10001).Find(&rows).Error; err != nil {
 			return nil, err
 		}
 		if len(rows) > 10000 {
@@ -60,11 +60,14 @@ func validateOrganizationInvoiceFunding(ctx context.Context) error {
 	proofs, _ := ctx.Value(organizationInvoiceFundingProofKey{}).(organizationInvoiceFundingProofs)
 	ctx, finish := observeOrganizationStatsPhase(ctx, "funding_validation")
 	defer finish()
-	var options *sql.TxOptions
+	options := &sql.TxOptions{ReadOnly: true}
 	if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		options = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+		options.Isolation = sql.LevelRepeatableRead
 	}
 	for part, proof := range proofs {
+		if err := organizationStatsCheckBoundary(ctx); err != nil {
+			return err
+		}
 		if err := organizationStatsDB(ctx, DB).Transaction(func(tx *gorm.DB) error {
 			rows, err := readOrganizationInvoiceFundingHashes(tx, proof.ids, part)
 			if err == errOrganizationInvoiceFundingBatchLarge {

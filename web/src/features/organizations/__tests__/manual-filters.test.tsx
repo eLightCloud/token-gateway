@@ -76,8 +76,20 @@ function deferredOrganizationResponse() {
   }
 }
 
-async function renderPage(page: string, initialUsage?: 'building') {
-  let initialUsagePending = Boolean(initialUsage)
+function openCustomPeriod() {
+  const filters = screen.getByRole('button', { name: /^Filters/ })
+  if (filters.getAttribute('aria-expanded') === 'false') {
+    fireEvent.click(filters)
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+}
+
+async function renderPage(
+  page: string,
+  initialResponse?: 'building' | 'invoice generating' | 'truncated log preview'
+) {
+  let initialUsagePending = initialResponse === 'building'
+  let invoiceRequests = 0
   const requests: URL[] = []
   const get = vi.spyOn(api, 'get').mockImplementation(async (path) => {
     const url = new URL(path, 'http://localhost')
@@ -106,14 +118,31 @@ async function renderPage(page: string, initialUsage?: 'building') {
     } else if (url.pathname.includes('/billing/logs/')) {
       data = {
         items: [],
-        has_more: true,
-        next_cursor: 'page-2',
+        has_more: initialResponse !== 'truncated log preview',
+        next_cursor:
+          initialResponse === 'truncated log preview' ? undefined : 'page-2',
+        preview_truncated: initialResponse === 'truncated log preview',
         range_start: 1790784000,
         range_end: 1792252800,
       }
     } else if (url.pathname.endsWith('/invoice')) {
+      invoiceRequests += 1
+      const generating =
+        initialResponse === 'invoice generating' && invoiceRequests <= 2
       data = {
-        generation_status: 'ready',
+        generation_status: generating ? 'generating' : 'ready',
+        export: generating
+          ? undefined
+          : {
+              version: 'fixture-version',
+              kind: 'review',
+              quota_per_usd: '500000',
+              balance_observed_at: 1790000000,
+            },
+        build: generating
+          ? { stage: invoiceRequests === 1 ? 'pending' : 'usage', progress: 25 }
+          : undefined,
+        gross_total_amount_usd: '0.0577',
         recalculation_token: 'observed-invoice-generation',
         period: {
           start_date: url.searchParams.get('start_date'),
@@ -158,7 +187,7 @@ async function renderPage(page: string, initialUsage?: 'building') {
       })
     )
   }
-  await screen.findByLabelText(/^Start date/)
+  fireEvent.click(await screen.findByRole('button', { name: /^Filters/ }))
   await waitFor(() => expect(client.isFetching()).toBe(0))
   return { requests, get, client, i18n, ...view }
 }
@@ -178,6 +207,19 @@ describe('manually submitted organization filters', () => {
     onlineManager.setOnline(true)
   })
 
+  test.each(['admin logs', 'current logs'])(
+    '%s labels a truncated preview and still offers export',
+    async (page) => {
+      await renderPage(page, 'truncated log preview')
+      expect(
+        screen.getByText(
+          'Only the latest records are shown. Export the selected range for more.'
+        )
+      ).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled()
+    }
+  )
+
   test.each([
     ['admin billing', '2026-10-18T16:30:00Z', '2026-10-01', '2026-10-19'],
     ['current billing', '2026-10-18T16:30:00Z', '2026-10-01', '2026-10-19'],
@@ -187,6 +229,7 @@ describe('manually submitted organization filters', () => {
     async (page, now, startDate, endDate) => {
       vi.mocked(Date.now).mockReturnValue(Date.parse(now))
       const view = await renderPage(page)
+      openCustomPeriod()
       expect(screen.getByLabelText(/^Start date/)).toHaveValue(startDate)
       expect(screen.getByLabelText(/^End date/)).toHaveValue(endDate)
       expect(view.requests).toHaveLength(1)
@@ -352,6 +395,7 @@ describe('manually submitted organization filters', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Query' }))
       await waitFor(() => expect(view.client.isFetching()).toBe(0))
       view.requests.length = 0
+      openCustomPeriod()
       fireEvent.change(screen.getByLabelText(/^Start date/), {
         target: { value: '2026-10-10' },
       })
@@ -461,6 +505,7 @@ describe('manually submitted organization filters', () => {
     async (page) => {
       const view = await renderPage(page)
       view.requests.length = 0
+      openCustomPeriod()
       fireEvent.change(screen.getByLabelText(/^Start date/), {
         target: { value: '2026-10-10' },
       })
@@ -505,6 +550,7 @@ describe('manually submitted organization filters', () => {
       const view = await renderPage(page)
       if (page.endsWith('billing')) expect(view.requests).toHaveLength(1)
       view.requests.length = 0
+      openCustomPeriod()
       fireEvent.change(screen.getByLabelText(/^Start date/), {
         target: { value: '2026-10-10' },
       })
@@ -555,12 +601,17 @@ describe('manually submitted organization filters', () => {
     '%s presets wait for Query and there is one submit button',
     async (page) => {
       const view = await renderPage(page)
-      expect(screen.getByRole('button', { name: 'Export CSV' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled()
+      const publishedRange = screen.getByText('2026-10-01 – 2026-10-17')
       view.requests.length = 0
       fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
       await act(async () => {})
       expect(view.requests).toEqual([])
-      expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled()
+      expect(publishedRange).toBeVisible()
+      expect(
+        screen.getByText('Filters changed. Click Query to apply.')
+      ).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled()
       expect(
         screen.queryByRole('button', { name: 'Apply' })
       ).not.toBeInTheDocument()
@@ -660,6 +711,7 @@ describe('manually submitted organization filters', () => {
     const pending = deferredOrganizationResponse()
     view.get.mockImplementationOnce(() => pending.promise)
     view.requests.length = 0
+    openCustomPeriod()
     const start = screen.getByLabelText(/^Start date/)
     fireEvent.change(start, { target: { value: '2026-10-10' } })
     fireEvent.click(screen.getByRole('button', { name: 'Query' }))
@@ -711,12 +763,14 @@ describe('manually submitted organization filters', () => {
 
   test('billing and log tabs keep independent drafts without querying on tab return', async () => {
     const view = await renderPage('admin billing')
+    openCustomPeriod()
     fireEvent.change(screen.getByLabelText(/^Start date/), {
       target: { value: '2026-10-10' },
     })
     view.requests.length = 0
     fireEvent.click(screen.getByRole('tab', { name: 'Logs' }))
     await waitFor(() => expect(view.client.isFetching()).toBe(0))
+    openCustomPeriod()
     expect(screen.getByLabelText(/^Start date/)).toHaveValue('')
     expect(view.requests).toHaveLength(2)
     expect(
@@ -725,6 +779,7 @@ describe('manually submitted organization filters', () => {
     view.requests.length = 0
     fireEvent.click(screen.getByRole('tab', { name: 'Billing' }))
     await act(async () => {})
+    openCustomPeriod()
     expect(screen.getByLabelText(/^Start date/)).toHaveValue('2026-10-10')
     expect(view.requests).toEqual([])
     view.unmount()
@@ -735,6 +790,7 @@ describe('manually submitted organization filters', () => {
     const view = await renderPage('admin billing')
     const pending = deferredOrganizationResponse()
     view.get.mockImplementationOnce(() => pending.promise)
+    openCustomPeriod()
     fireEvent.change(screen.getByLabelText(/^Start date/), {
       target: { value: '2026-10-10' },
     })
@@ -748,6 +804,7 @@ describe('manually submitted organization filters', () => {
       </I18nextProvider>
     )
     fireEvent.click(await screen.findByRole('tab', { name: 'Billing' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Filters/ }))
     await screen.findByRole('combobox', { name: 'Model' })
     await act(async () =>
       pending.resolve({
@@ -770,6 +827,7 @@ describe('manually submitted organization filters', () => {
       })
     )
     await waitFor(() => expect(view.client.isFetching()).toBe(0))
+    openCustomPeriod()
     expect(screen.getByLabelText(/^Start date/)).toHaveValue('2026-10-01')
     expect(screen.getByLabelText(/^End date/)).toHaveValue('2026-10-18')
     expect(
@@ -840,6 +898,7 @@ describe('manually submitted organization filters', () => {
       await vi.advanceTimersByTimeAsync(60000)
     })
     expect(screen.queryByText('old-tracking-member')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
     expect(screen.getByRole('combobox', { name: 'Model' })).toBeEnabled()
     view.unmount()
     view.client.clear()
@@ -869,6 +928,7 @@ describe('manually submitted organization filters', () => {
           },
         },
       })
+      openCustomPeriod()
       fireEvent.change(screen.getByLabelText(/^Start date/), {
         target: { value: '2026-09-02' },
       })
@@ -1194,36 +1254,39 @@ describe('manually submitted organization filters', () => {
   })
 
   test.each(['invoice current', 'invoice admin'])(
-    '%s reads generation progress only on Query without restarting the build',
+    '%s automatically shows the first published invoice, then stops polling',
     async (page) => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-      const view = await renderPage(page)
-      view.get.mockResolvedValueOnce({
-        data: {
-          success: true,
-          data: {
-            generation_status: 'generating',
-            period: { start_date: '2026-10-01', end_date: '2026-10-17' },
-          },
-        },
+      const view = await renderPage(page, 'invoice generating')
+      expect(await screen.findByText('Generating...')).toBeVisible()
+      expect(screen.queryByText('$0.0577')).not.toBeInTheDocument()
+      expect(view.requests).toHaveLength(1)
+      openCustomPeriod()
+      fireEvent.change(screen.getByLabelText(/^Start date/), {
+        target: { value: '2026-10-10' },
       })
-      fireEvent.click(screen.getByRole('button', { name: 'Query' }))
-      await screen.findByText('Generating...')
-      await waitFor(() => expect(view.client.isFetching()).toBe(0))
-      view.requests.length = 0
-      fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+      expect(view.requests).toHaveLength(2)
+      expect(view.requests[1].href).toBe(view.requests[0].href)
+      expect(
+        await screen.findByText('Aggregating model usage · 25%')
+      ).toBeVisible()
+      expect(screen.queryByText('$0.0577')).not.toBeInTheDocument()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+      expect(view.requests).toHaveLength(3)
+      expect(view.requests[2].href).toBe(view.requests[0].href)
+      expect(view.requests[2].searchParams.has('refresh')).toBe(false)
+      expect(await screen.findByText('$0.0577')).toBeVisible()
+      expect(screen.queryByText('Generating...')).not.toBeInTheDocument()
+      expect(screen.getByLabelText(/^Start date/)).toHaveValue('2026-10-10')
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60000)
       })
-      expect(view.requests).toEqual([])
-      fireEvent.click(screen.getByRole('button', { name: 'Current month' }))
-      fireEvent.click(screen.getByRole('button', { name: 'Query' }))
-      await waitFor(() =>
-        expect(screen.queryByText('Generating...')).not.toBeInTheDocument()
-      )
-      expect(view.requests).toHaveLength(1)
-      expect(view.requests[0].searchParams.get('start_date')).toBe('2026-10-01')
-      expect(view.requests[0].searchParams.has('refresh')).toBe(false)
+      expect(view.requests).toHaveLength(3)
       view.unmount()
       view.client.clear()
     }
@@ -1233,9 +1296,11 @@ describe('manually submitted organization filters', () => {
     const view = await renderPage('admin billing')
     fireEvent.click(screen.getByRole('tab', { name: 'Invoice' }))
     await waitFor(() => expect(view.client.isFetching()).toBe(0))
+    fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
     fireEvent.click(screen.getByRole('button', { name: 'Query' }))
     await waitFor(() => expect(view.client.isFetching()).toBe(0))
+    openCustomPeriod()
     fireEvent.change(screen.getByLabelText(/^Start date/), {
       target: { value: '2026-09-10' },
     })
@@ -1245,7 +1310,7 @@ describe('manually submitted organization filters', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Invoice' }))
     await act(async () => {})
     expect(screen.getByLabelText(/^Start date/)).toHaveValue('2026-09-10')
-    expect(screen.getByText('2026-09-01 — 2026-09-30')).toBeVisible()
+    expect(screen.getByText('2026-09-01 – 2026-09-30')).toBeVisible()
     expect(view.requests).toEqual([])
     view.unmount()
     view.client.clear()
@@ -1291,6 +1356,7 @@ describe('manually submitted organization filters', () => {
     const directory = deferredOrganizationResponse()
     view.get.mockRejectedValueOnce(new Error('statistics unavailable'))
     view.get.mockImplementationOnce(() => directory.promise)
+    openCustomPeriod()
     fireEvent.change(screen.getByLabelText(/^Start date/), {
       target: { value: '2026-10-10' },
     })

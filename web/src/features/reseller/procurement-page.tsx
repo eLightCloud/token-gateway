@@ -20,13 +20,17 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
+import { billingDiscountCSVFormat } from '@/components/billing/billing-discount'
 import { StaticDataTable } from '@/components/data-table'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { BillingExportButton } from '@/features/billing-export/report-export-button'
+import { BillingStatement } from '@/features/billing-statements/billing-statement'
+import { formatTimestampInBeijingTime } from '@/features/organizations/beijing-time'
 import { toIntlLocale } from '@/i18n/languages'
-import { api } from '@/lib/api'
-import { formatQuotaWithCurrency } from '@/lib/currency'
+import { formatBillQuota } from '@/lib/billing-amount'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -39,7 +43,6 @@ import { ResellerBillingTable } from './billing-page'
 import {
   ProcurementSummary,
   ResellerQueryStatus,
-  ResellerTimestamp,
 } from './shared'
 
 function ProcurementAdjustments() {
@@ -48,7 +51,6 @@ function ProcurementAdjustments() {
   const userID = useAuthStore((s) => s.auth.user?.id)
   const [after, setAfter] = useState(0)
   const [until, setUntil] = useState(() => Math.floor(Date.now() / 1000) + 1)
-  const [exportError, setExportError] = useState(false)
   const query = useQuery({
     meta: { errorToast: false },
     queryKey: resellerKey(userID, 'procurement-adjustments', after, until),
@@ -61,9 +63,12 @@ function ProcurementAdjustments() {
       }>(`/api/reseller/self/procurement?after=${after}&until=${until}`),
   })
   return (
-    <div className='space-y-4'>
-      {query.data && <ProcurementSummary account={query.data.account} />}
-      <div className='flex gap-2'>
+    <div className='space-y-2'>
+      {query.data && (
+        <ProcurementSummary account={query.data.account} compact />
+      )}
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <p className='text-muted-foreground text-xs'><BillingAmountBasis /></p>
         <Button
           variant='outline'
           onClick={() => {
@@ -74,30 +79,23 @@ function ProcurementAdjustments() {
         >
           {t('Refresh')}
         </Button>
-        <Button
-          variant='outline'
-          onClick={async () => {
-            setExportError(false)
-            try {
-              const response = await api.get(
-                `/api/reseller/self/procurement/export?until=${until}`,
-                { responseType: 'blob' }
-              )
-              const url = URL.createObjectURL(response.data as Blob)
-              const link = document.createElement('a')
-              link.href = url
-              link.download = 'reseller-procurement.csv'
-              link.click()
-              URL.revokeObjectURL(url)
-            } catch {
-              setExportError(true)
-            }
-          }}
-        >
-          {t('Export CSV')}
-        </Button>
+        <BillingExportButton
+          report={
+            query.data
+              ? {
+                  title: t('Export transaction details'),
+                  file: t('Quota adjustments'),
+                  range: t('All activity through {{cutoff}}', {
+                    cutoff: formatTimestampInBeijingTime(query.data.until - 1),
+                  }),
+                  cutoff: formatTimestampInBeijingTime(query.data.until - 1),
+                  url: `/api/reseller/self/procurement/export?until=${query.data.until}&format=${billingDiscountCSVFormat}`,
+                }
+              : undefined
+          }
+          disabled={query.isPending || query.isError}
+        />
       </div>
-      {exportError && <p role='alert'>{t('Export failed')}</p>}
       <ResellerQueryStatus
         pending={query.isPending}
         error={query.isError}
@@ -116,29 +114,34 @@ function ProcurementAdjustments() {
             },
             {
               id: 'mode',
-              header: t('Type'),
-              cell: (row) => (row.mode === 'add' ? t('Add') : t('Subtract')),
+              header: t('Transaction type'),
+              cell: (row) => (row.mode === 'add' ? t('Credit quota') : t('Debit quota')),
             },
             {
               id: 'amount',
-              header: t('Amount'),
-              cell: (row) => formatQuotaWithCurrency(row.quota, { locale }),
+              header: t('Adjustment amount'),
+              cell: (row) => formatBillQuota(row.quota, locale),
             },
             {
               id: 'before',
-              header: t('Before'),
-              cell: (row) => formatQuotaWithCurrency(row.before, { locale }),
+              header: t('Balance before adjustment'),
+              cell: (row) => formatBillQuota(row.before, locale),
             },
             {
               id: 'after',
-              header: t('After'),
-              cell: (row) => formatQuotaWithCurrency(row.after, { locale }),
+              header: t('Balance after adjustment'),
+              cell: (row) => formatBillQuota(row.after, locale),
             },
             { id: 'reason', header: t('Reason'), cell: (row) => row.reason },
             {
               id: 'time',
-              header: t('Business time'),
-              cell: (row) => <ResellerTimestamp value={row.occurred_at} />,
+              header: t('Business time (Beijing time)'),
+              cell: (row) => formatTimestampInBeijingTime(row.occurred_at),
+            },
+            {
+              id: 'operator',
+              header: t('Operator ID'),
+              cell: (row) => row.operator_id,
             },
           ]}
         />
@@ -164,20 +167,26 @@ export function ResellerProcurementPage() {
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>
-        {t('Procurement ledger')}
+        {t('Agent statement')}
       </SectionPageLayout.Title>
       <SectionPageLayout.Content>
         <Tabs defaultValue='events'>
-          <TabsList>
+          <TabsList className='h-auto max-w-full flex-wrap justify-start'>
             <TabsTrigger value='events'>
               {t('Consumption and reservations')}
             </TabsTrigger>
             <TabsTrigger value='adjustments'>
               {t('Quota adjustments')}
             </TabsTrigger>
+            <TabsTrigger value='statement'>
+              {t('Settlement reconciliation')}
+            </TabsTrigger>
           </TabsList>
           <TabsContent value='events'>
             <ResellerBillingTable procurement />
+          </TabsContent>
+          <TabsContent value='statement'>
+            <BillingStatement view='procurement' />
           </TabsContent>
           <TabsContent value='adjustments'>
             <ProcurementAdjustments />

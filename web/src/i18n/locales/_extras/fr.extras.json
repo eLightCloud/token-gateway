@@ -1,0 +1,22 @@
+{
+  "translation.Account columns show gross USD amounts. Settlement factors apply only to category totals.": "Les colonnes de comptes affichent les montants bruts en USD. Les facteurs ne concernent que les totaux par catégorie.",
+  "translation.Channel discounts": "Remises par canal",
+  "translation.Configure factors": "Configurer les facteurs",
+  "translation.Discount history": "Historique des remises",
+  "translation.Discounts saved": "Remises enregistrées",
+  "translation.DoubaoVideo": "DoubaoVideo",
+  "translation.Gross amount": "Montant brut",
+  "translation.Gross total": "Total brut",
+  "translation.Model category settlement summary": "Synthèse du règlement par catégorie de modèle",
+  "translation.Pass request body directly to upstream": "Transmettre le corps de la requête directement à l'upstream",
+  "translation.Single .js file, up to 1 MiB. Its source is shown below before upload.": "Un seul fichier .js, jusqu’à 1 Mio. Sa source est affichée ci-dessous avant l’envoi.",
+  "translation.Plugin source exceeds the 1 MiB limit.": "Le code du plugin dépasse la limite de 1 Mio.",
+  "translation.Selecting a plugin fills its declared models.": "La sélection remplit les modèles déclarés.",
+  "translation.Settled amount": "Montant réglé",
+  "translation.Settlement factor": "Facteur de règlement",
+  "translation.Settlement factor settings": "Paramètres des facteurs de règlement",
+  "translation.Token bill": "Facture Token",
+  "translation.Token bill exported": "Facture Token exportée",
+  "translation.Unable to export token bill": "Impossible d’exporter la facture Token",
+  "translation.Unable to load token bill": "Impossible de charger la facture Token"
+}

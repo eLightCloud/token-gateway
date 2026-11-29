@@ -8,6 +8,7 @@ import { buildQuery } from './api'
 import type {
   ApiResponse,
   OrganizationDimensionRow,
+  OrganizationSummary,
   OrganizationUsageParams,
 } from './types'
 
@@ -35,6 +36,7 @@ export interface OrganizationUsageTrendPoint {
 
 export interface OrganizationUsagePayload {
   historical_amounts?: HistoricalAmounts
+  historical_amount_coverage?: OrganizationSummary['historical_amount_coverage']
   total_quota: number
   request_count: number
   prompt_tokens: number
@@ -110,6 +112,9 @@ export async function getCurrentOrganizationBillingUsageSnapshot(
 }
 
 export interface OrganizationUsageLogItem {
+  username?: string
+  pricing?: import('@/components/billing/billing-discount').BillingPricing
+  pricing_status?: string
   money_snapshot?: BillMoneySnapshot
   id: number
   user_id: number
@@ -126,6 +131,7 @@ export interface OrganizationUsageLogCursorPage {
   items: OrganizationUsageLogItem[]
   next_cursor?: string
   has_more: boolean
+  preview_truncated?: boolean
   range_start: number
   range_end: number
 }
@@ -171,5 +177,5 @@ export function buildUsageSnapshotExportUrl(
     end_timestamp: snapshot.payload.range_end,
     snapshot_id: snapshot.payload_snapshot_id ?? snapshot.snapshot_id,
     generation: snapshot.payload_generation,
-  })}`
+  })}&format=billing-v2`
 }

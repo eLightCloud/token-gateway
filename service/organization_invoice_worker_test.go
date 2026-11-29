@@ -265,10 +265,13 @@ func mustOrganizationInvoicePeriod(t *testing.T, startDate string, endDate strin
 
 func startInvoiceTestRunner(t *testing.T) {
 	t.Helper()
-	withSystemTaskRegistry(t, organizationInvoiceBuildHandler{}, organizationInvoiceDailyHandler{})
+	withSystemTaskRegistry(t, organizationInvoiceBuildHandler{})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	go func() { defer close(stopped); RunSystemTaskRunner(ctx) }()
+	go func() {
+		defer close(stopped)
+		RunSystemTaskRunner(model.WithOrganizationStatsAdmission(ctx, func() bool { return true }))
+	}()
 	t.Cleanup(func() { cancel(); <-stopped })
 }
 
@@ -338,6 +341,8 @@ func TestOrganizationInvoiceWorkerDatabaseMatrix(t *testing.T) {
 				{"statistics_optimization", TestOrganizationStatsWorkerOptimizationContracts},
 				{"retired_model_discovery", TestRetiredOrganizationInvoiceModelDiscoveryDrainsQueuedTask},
 				{"invalid_publication_recovery", TestGetOrganizationInvoiceRebuildsInconsistentPublication},
+				{"all_organizations", TestOrganizationInvoiceScheduleCoversAllOrganizations},
+				{"resource_recovery_and_published_version", TestOrganizationInvoiceResourcesRecoverAndPublishedPreviewKeepsItsVersion},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					require.NoError(t, model.LOG_DB.Exec("DELETE FROM logs").Error)
@@ -368,7 +373,7 @@ func TestOrganizationStatsWorkerOptimizationContracts(t *testing.T) {
 			}
 		}))
 		t.Cleanup(func() { model.DB.Callback().Query().Remove(callback) })
-		runClaimedOrganizationInvoiceBuildTask(ctx, running, "query-error-owner")
+		runClaimedOrganizationInvoiceBuildTask(ctx, running, "query-error-owner", func() bool { return true })
 		require.NoError(t, model.DB.Callback().Query().Remove(callback))
 		finished, err := model.GetSystemTaskByTaskID(task.TaskID)
 		require.NoError(t, err)
@@ -540,4 +545,172 @@ func TestOrganizationInvoiceWorkerReconcilesNumericHistoryForLiveMonth(t *testin
 	assert.Equal(t, "derived", invoice.Accounts[0].Financials.ReconciliationStatus)
 	assert.Nil(t, invoice.Accounts[0].Financials.ReconciliationDifferenceAmountUSD)
 
+}
+
+func TestOrganizationInvoiceScheduleCoversAllOrganizations(t *testing.T) {
+	truncate(t)
+	now := time.Now()
+	today := model.BillingCalendarDay(now)
+	month := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, today.Location())
+	previous := invoiceCalendarPeriod(month.AddDate(0, -1, 0), month.AddDate(0, 0, -1))
+	period := invoiceCalendarPeriod(today, today)
+	for idx := range 18 {
+		orgID := 9401 + idx
+		status := model.OrganizationStatusEnabled
+		if idx == 17 {
+			status = model.OrganizationStatusDisabled
+		}
+		require.NoError(t, model.DB.Create(&model.Organization{Id: orgID, Name: fmt.Sprintf("scheduled-%d", orgID), Status: status}).Error)
+		require.NoError(t, model.DB.Create(&model.OrganizationMember{OrganizationId: orgID, UserId: 9600 + idx, BillingStartAt: previous.StartTimestamp, JoinedAt: previous.StartTimestamp}).Error)
+	}
+	require.NoError(t, model.DB.Create(&model.Organization{Id: 9419, Name: "scheduled-empty", CreatedAt: today.Unix()}).Error)
+	legacy := model.OrganizationInvoicePeriodSummary{OrganizationId: 9401, PeriodStart: previous.StartTimestamp, PeriodEnd: previous.EndTimestamp,
+		CalculationVersion: model.OrganizationInvoiceSummaryCalculationVersion, Revision: 4, Status: model.OrganizationInvoiceSummaryStatusReady,
+		Finalized: true, SourceAsOf: previous.EndTimestamp}
+	require.NoError(t, model.DB.Create(&legacy).Error)
+	before, err := GetOrganizationInvoice(9401, period, false)
+	require.NoError(t, err)
+	assert.Equal(t, model.OrganizationInvoiceGenerationStatusGenerating, before.GenerationStatus)
+	var pending int64
+	require.NoError(t, model.DB.Model(&model.OrganizationInvoicePeriodSummary{}).Where("period_start = ?", period.StartTimestamp).Count(&pending).Error)
+	assert.Zero(t, pending, "refresh only reads scheduled periods")
+	cursor, queued, err := registerOrganizationInvoiceSchedule(t.Context(), now, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 9416, cursor)
+	assert.Equal(t, 16, queued)
+	cursor, queued, err = registerOrganizationInvoiceSchedule(t.Context(), now, cursor)
+	require.NoError(t, err)
+	assert.Zero(t, cursor)
+	assert.Equal(t, 3, queued)
+	require.NoError(t, model.DB.Model(&model.OrganizationInvoicePeriodSummary{}).Where("organization_id BETWEEN ? AND ? AND period_start = ? AND status = ?", 9401, 9418, previous.StartTimestamp, model.OrganizationInvoiceSummaryStatusBuilding).Count(&pending).Error)
+	assert.EqualValues(t, 18, pending)
+	rebuilding, err := model.LookupOrganizationInvoiceSummary(9401, previous, false)
+	require.NoError(t, err)
+	require.NotNil(t, rebuilding)
+	assert.Equal(t, 5, rebuilding.Revision)
+	assert.Equal(t, model.OrganizationInvoiceSummaryStatusBuilding, rebuilding.Status)
+	for _, day := range []time.Time{today, today.AddDate(0, 0, -1)} {
+		recent, err := model.LookupOrganizationInvoiceSummary(9401, invoiceCalendarPeriod(day, day), false)
+		require.NoError(t, err)
+		require.NotNil(t, recent, "historical wallet backfill must not delay recent registration")
+		require.Greater(t, recent.Priority, rebuilding.Priority)
+	}
+	item, err := model.ClaimNextOrganizationInvoiceBuild(t.Context(), 0)
+	require.NoError(t, err)
+	require.NotNil(t, item)
+	assert.GreaterOrEqual(t, item.Period.StartTimestamp, today.AddDate(0, 0, -1).Unix())
+	empty, err := model.LookupOrganizationInvoiceSummary(9419, period, false)
+	require.NoError(t, err)
+	require.NotNil(t, empty)
+	assert.Equal(t, model.OrganizationInvoiceSummaryStatusBuilding, empty.Status)
+}
+
+func TestBillingReportAdmissionRequiresCurrentCPUAndMemory(t *testing.T) {
+	monitor := common.GetPerformanceMonitorConfig()
+	t.Cleanup(func() { common.SetPerformanceMonitorConfig(monitor) })
+	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{Enabled: true})
+	now := time.Now()
+	status := common.SystemStatus{CPUUsage: 60, MemoryUsage: 60, SampledAt: now, CPUAvailable: true, MemoryAvailable: true}
+	assert.True(t, billingReportResourcesAvailable(status, now))
+	assert.False(t, billingReportResourcesAvailable(status, now.Add(time.Minute)))
+	status.MemoryUsage = 60.1
+	assert.False(t, billingReportResourcesAvailable(status, now))
+	status.MemoryUsage, status.CPUUsage = 13, 60.1
+	assert.False(t, billingReportResourcesAvailable(status, now))
+	status.CPUUsage, status.CPUAvailable = 0, false
+	assert.False(t, billingReportResourcesAvailable(status, now))
+}
+
+func TestOrganizationInvoiceResourcesRecoverAndPublishedPreviewKeepsItsVersion(t *testing.T) {
+	truncate(t)
+	day := model.BillingCalendarDay(time.Now())
+	period := invoiceCalendarPeriod(day, day)
+	const org, user = 9840, 9841
+	require.NoError(t, model.DB.Create(&model.Organization{Id: org, Name: "review-preview", CreatedAt: day.Unix()}).Error)
+	require.NoError(t, model.DB.Create(&model.User{Id: user, Username: "review-preview", Status: common.UserStatusEnabled, CreatedAt: day.Unix()}).Error)
+	require.NoError(t, model.DB.Create(&model.OrganizationMember{OrganizationId: org, UserId: user, JoinedAt: day.Unix()}).Error)
+	yesterday := day.AddDate(0, 0, -1)
+	outside, err := GetOrganizationInvoice(org, invoiceCalendarPeriod(yesterday, yesterday), false)
+	require.NoError(t, err)
+	assert.Equal(t, model.OrganizationInvoiceGenerationStatusOutOfScope, outside.GenerationStatus)
+	now := day.Add(20 * time.Minute)
+	row, queued, err := model.ScheduleOrganizationInvoicePeriod(t.Context(), org, period, now, day.Unix())
+	require.NoError(t, err)
+	require.True(t, queued)
+
+	run := func(admit func() bool) {
+		task, _, err := EnqueueSystemTask(model.SystemTaskTypeOrganizationInvoiceBuild, nil)
+		require.NoError(t, err)
+		running, ok, err := model.ClaimSystemTask(task.ID, task.Type, "resource-test", common.GetTimestamp()+60)
+		require.NoError(t, err)
+		require.True(t, ok)
+		runClaimedOrganizationInvoiceBuildTask(t.Context(), running, "resource-test", admit)
+	}
+	for range 8 {
+		calls := 0
+		run(func() bool {
+			calls++
+			return calls == 1 // Pressure arrives after claiming the item.
+		})
+		current, err := model.LookupOrganizationInvoiceSummary(org, period, false)
+		require.NoError(t, err)
+		require.False(t, current.StatsRetryBlocked)
+		require.Zero(t, current.StatsNoProgress)
+		require.Positive(t, current.StatsRetryAt)
+		require.NoError(t, model.DB.Model(&model.OrganizationInvoicePeriodSummary{}).Where("id = ?", row.Id).UpdateColumn("stats_retry_at", 0).Error)
+	}
+	publication := model.OrganizationInvoice{
+		GenerationStatus: model.OrganizationInvoiceGenerationStatusReady,
+		Revision:         row.Revision, Period: period, CoveragePeriod: period, SourceAsOf: now.Unix(),
+		Accounts:     []model.OrganizationInvoiceAccount{},
+		CategoryRows: []model.OrganizationInvoiceCategoryRow{},
+		ModelRows:    []model.OrganizationInvoiceModelRow{},
+	}
+	payload, err := common.Marshal(publication)
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(&model.OrganizationInvoicePeriodSummary{}).Where("id = ?", row.Id).Updates(map[string]any{
+		"status": model.OrganizationInvoiceSummaryStatusReady, "payload": payload, "wallet_build_version": model.OrganizationInvoiceWalletBuildVersion,
+	}).Error)
+	before, err := GetOrganizationInvoice(org, period, false)
+	require.NoError(t, err)
+	model.SetOrganizationInvoiceDelivery(before, nil)
+	require.NotNil(t, before.Export)
+
+	task := model.Task{UserId: user, TaskInvoiceExpense: model.TaskInvoiceExpense{InvoiceOriginAt: now.Unix()}}
+	require.NoError(t, model.DB.Create(&task).Error)
+	require.NoError(t, model.ConfirmTaskInvoiceExpense(model.TaskSettlementEntityTask, task.ID, 100, "preview-task"))
+	_, queued, err = model.ScheduleOrganizationInvoicePeriod(t.Context(), org, period, now.Add(time.Minute), day.Unix())
+	require.NoError(t, err)
+	require.False(t, queued, "ordinary settlement must not bypass the two-hour window")
+	next := day.Add(2*time.Hour + time.Minute)
+	_, queued, err = model.ScheduleOrganizationInvoicePeriod(t.Context(), org, period, next, day.Add(2*time.Hour).Unix())
+	require.NoError(t, err)
+	require.True(t, queued)
+	rest, err := GetOrganizationInvoice(org, period, false)
+	require.NoError(t, err)
+	model.SetOrganizationInvoiceDelivery(rest, nil)
+	require.NotNil(t, rest.Export)
+	assert.Equal(t, before.Export.Version, rest.Export.Version)
+	assert.Equal(t, before.SourceAsOf, rest.SourceAsOf)
+	assert.NotEqual(t, before.RecalculationToken, rest.RecalculationToken)
+	run(func() bool { return true })
+	done, err := model.LookupOrganizationInvoiceSummary(org, period, true)
+	require.NoError(t, err)
+	require.Equal(t, model.OrganizationInvoiceSummaryStatusReady, done.Status)
+	assert.Equal(t, row.Revision+1, done.Revision)
+	assert.Equal(t, next.Unix(), done.SourceAsOf)
+	after, err := GetOrganizationInvoice(org, period, false)
+	require.NoError(t, err)
+	model.SetOrganizationInvoiceDelivery(after, nil)
+	require.NotNil(t, after.Export)
+	assert.NotEqual(t, before.Export.Version, after.Export.Version)
+
+	require.NoError(t, model.DB.Model(&model.OrganizationInvoicePeriodSummary{}).Where("id = ?", row.Id).UpdateColumn("payload", []byte("{}")).Error)
+	corrupted, err := GetOrganizationInvoice(org, period, false)
+	require.NoError(t, err)
+	assert.Equal(t, model.OrganizationInvoiceGenerationStatusGenerating, corrupted.GenerationStatus)
+	run(func() bool { return true })
+	recovered, err := GetOrganizationInvoice(org, period, false)
+	require.NoError(t, err)
+	assert.Equal(t, model.OrganizationInvoiceGenerationStatusReady, recovered.GenerationStatus)
 }

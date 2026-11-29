@@ -55,6 +55,10 @@ func organizationInvoiceRecalculationToken(organizationId int, periods []Organiz
 // source-validated day caches. Only the requested derived generations change.
 // Existing builders, stale tokens and concurrent submissions are adopted.
 func RecalculateOrganizationInvoicePeriods(ctx context.Context, organizationId int, periods []OrganizationInvoicePeriod, expectedToken string) error {
+	return recalculateOrganizationInvoicePeriods(ctx, organizationId, periods, expectedToken, common.GetTimestamp())
+}
+
+func recalculateOrganizationInvoicePeriods(ctx context.Context, organizationId int, periods []OrganizationInvoicePeriod, expectedToken string, now int64) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var rows []OrganizationInvoicePeriodSummary
 		if err := organizationInvoiceRecalculationRows(lockForUpdate(tx), organizationId, periods).Find(&rows).Error; err != nil {
@@ -63,7 +67,6 @@ func RecalculateOrganizationInvoicePeriods(ctx context.Context, organizationId i
 		if expectedToken == "" || expectedToken != organizationInvoiceRecalculationToken(organizationId, periods, rows) {
 			return nil
 		}
-		now := common.GetTimestamp()
 		for _, row := range rows {
 			if row.Status == OrganizationInvoiceSummaryStatusBuilding {
 				continue

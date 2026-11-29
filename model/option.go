@@ -315,6 +315,9 @@ func validateOptionValue(key string, value string) error {
 	if key == operation_setting.SystemTaskRetentionDaysOptionKey {
 		return operation_setting.ValidateSystemTaskRetentionDays(value)
 	}
+	if (key == operation_setting.BillingDailyPilotOptionKey || key == operation_setting.OrganizationInvoiceIssuanceOptionKey) && value != "true" && value != "false" {
+		return fmt.Errorf("%s must be true or false", key)
+	}
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
 	}

@@ -160,7 +160,9 @@ it('blocks a range longer than the configured limit before any request', async (
     'The time range cannot exceed 7 days'
   )
   expect(
-    within(screen.getByRole('dialog')).getByRole('button', { name: 'Export' })
+    within(screen.getByRole('dialog')).getByRole('button', {
+      name: 'Start export',
+    })
   ).toBeDisabled()
   expect(fetchSpy).not.toHaveBeenCalled()
 })
@@ -198,7 +200,9 @@ it('downloads the streamed logs of the current filters as CSV', async () => {
 
   await user.click(await screen.findByRole('button', { name: 'Export' }))
   await user.click(
-    within(screen.getByRole('dialog')).getByRole('button', { name: 'Export' })
+    within(screen.getByRole('dialog')).getByRole('button', {
+      name: 'Start export',
+    })
   )
 
   await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1))
@@ -217,7 +221,7 @@ it('downloads the streamed logs of the current filters as CSV', async () => {
   expect(rows).toHaveLength(3)
   expect(rows[1]).toContain('"req-2"')
   expect(rows[2]).toContain('"req-1"')
-  expect(success).toHaveBeenCalledWith('Exported 2 logs')
+  expect(success).toHaveBeenCalledWith('Download started')
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
@@ -230,20 +234,20 @@ it('reports a server refusal and keeps the dialog open without a download', asyn
         'Another log export is running. Try again after it finishes.',
     },
   ])
-  const error = vi.spyOn(toast, 'error')
   const user = userEvent.setup()
   renderExport({ role: ROLE.ADMIN, search: recentRange() })
 
   await user.click(await screen.findByRole('button', { name: 'Export' }))
   await user.click(
-    within(screen.getByRole('dialog')).getByRole('button', { name: 'Export' })
+    within(screen.getByRole('dialog')).getByRole('button', {
+      name: 'Start export',
+    })
   )
 
-  await waitFor(() =>
-    expect(error).toHaveBeenCalledWith(
-      'Another log export is running. Try again after it finishes.'
-    )
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Another log export is running. Try again after it finishes.'
   )
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
   expect(createObjectURL).not.toHaveBeenCalled()
   expect(screen.getByRole('dialog')).toBeVisible()
 })
@@ -261,17 +265,18 @@ it('treats a stream that ends without the success line as a failed export', asyn
       other: '',
     },
   ])
-  const error = vi.spyOn(toast, 'error')
   const user = userEvent.setup()
   renderExport({ role: ROLE.ADMIN, search: recentRange() })
 
   await user.click(await screen.findByRole('button', { name: 'Export' }))
   await user.click(
-    within(screen.getByRole('dialog')).getByRole('button', { name: 'Export' })
+    within(screen.getByRole('dialog')).getByRole('button', {
+      name: 'Start export',
+    })
   )
 
-  await waitFor(() =>
-    expect(error).toHaveBeenCalledWith('Failed to export logs')
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Unable to generate the export. Please try again.'
   )
   expect(createObjectURL).not.toHaveBeenCalled()
 })

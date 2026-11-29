@@ -1,0 +1,22 @@
+{
+  "translation.Account columns show gross USD amounts. Settlement factors apply only to category totals.": "Các cột tài khoản hiển thị số tiền USD trước điều chỉnh. Hệ số chỉ áp dụng cho tổng danh mục.",
+  "translation.Channel discounts": "Giảm giá theo kênh",
+  "translation.Configure factors": "Cấu hình hệ số",
+  "translation.Discount history": "Lịch sử giảm giá",
+  "translation.Discounts saved": "Đã lưu giảm giá",
+  "translation.DoubaoVideo": "DoubaoVideo",
+  "translation.Gross amount": "Số tiền gốc",
+  "translation.Gross total": "Tổng tiền gốc",
+  "translation.Model category settlement summary": "Tổng hợp quyết toán theo danh mục mô hình",
+  "translation.Pass request body directly to upstream": "Truyền phần thân yêu cầu trực tiếp lên upstream",
+  "translation.Single .js file, up to 1 MiB. Its source is shown below before upload.": "Một tệp .js duy nhất, tối đa 1 MiB. Mã nguồn được hiển thị bên dưới trước khi tải lên.",
+  "translation.Plugin source exceeds the 1 MiB limit.": "Mã nguồn plugin vượt giới hạn 1 MiB.",
+  "translation.Selecting a plugin fills its declared models.": "Chọn plugin sẽ điền các model đã khai báo.",
+  "translation.Settled amount": "Số tiền quyết toán",
+  "translation.Settlement factor": "Hệ số quyết toán",
+  "translation.Settlement factor settings": "Cài đặt hệ số quyết toán",
+  "translation.Token bill": "Hóa đơn Token",
+  "translation.Token bill exported": "Đã xuất hóa đơn Token",
+  "translation.Unable to export token bill": "Không thể xuất hóa đơn Token",
+  "translation.Unable to load token bill": "Không thể tải hóa đơn Token"
+}

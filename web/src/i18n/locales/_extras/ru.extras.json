@@ -1,0 +1,22 @@
+{
+  "translation.Account columns show gross USD amounts. Settlement factors apply only to category totals.": "В столбцах аккаунтов указаны суммы до корректировки в USD. Коэффициенты применяются только к итогам категорий.",
+  "translation.Channel discounts": "Скидки по каналам",
+  "translation.Configure factors": "Настроить коэффициенты",
+  "translation.Discount history": "История скидок",
+  "translation.Discounts saved": "Скидки сохранены",
+  "translation.DoubaoVideo": "DoubaoVideo",
+  "translation.Gross amount": "Сумма до расчёта",
+  "translation.Gross total": "Итого до расчёта",
+  "translation.Model category settlement summary": "Расчёт по категориям моделей",
+  "translation.Pass request body directly to upstream": "Передать тело запроса напрямую вышестоящему серверу",
+  "translation.Single .js file, up to 1 MiB. Its source is shown below before upload.": "Один файл .js размером до 1 МиБ. Его исходный код показан ниже перед загрузкой.",
+  "translation.Plugin source exceeds the 1 MiB limit.": "Код плагина превышает лимит 1 МиБ.",
+  "translation.Selecting a plugin fills its declared models.": "Выбор плагина заполняет заявленные модели.",
+  "translation.Settled amount": "Расчётная сумма",
+  "translation.Settlement factor": "Расчётный коэффициент",
+  "translation.Settlement factor settings": "Настройки расчётных коэффициентов",
+  "translation.Token bill": "Счёт Token",
+  "translation.Token bill exported": "Счёт Token экспортирован",
+  "translation.Unable to export token bill": "Не удалось экспортировать счёт Token",
+  "translation.Unable to load token bill": "Не удалось загрузить счёт Token"
+}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
 )
 
 type organizationInvoiceFundingSnapshotKey struct{}
@@ -49,9 +50,9 @@ func loadOrganizationInvoiceFunding(ctx context.Context, userIds []int, period O
 		return facts, nil
 	}
 	facts := &organizationInvoiceFundingSnapshot{start: period.StartTimestamp, end: period.EndTimestamp + 1}
-	var txOptions *sql.TxOptions
+	txOptions := &sql.TxOptions{ReadOnly: true}
 	if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		txOptions = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+		txOptions.Isolation = sql.LevelRepeatableRead
 	}
 	mainDB := organizationStatsDB(ctx, DB).Begin(txOptions)
 	if mainDB.Error != nil {
@@ -113,10 +114,9 @@ func loadOrganizationInvoiceFunding(ctx context.Context, userIds []int, period O
 		Find(&facts.checkins).Error; err != nil {
 		return nil, err
 	}
-	if err := mainDB.Model(&Redemption{}).
+	if err := organizationInvoiceUsedRedemptions(mainDB).
 		Select("used_user_id", "quota", "redeemed_time").
 		Where("used_user_id IN ?", userIds).
-		Where("status = ?", common.RedemptionCodeStatusUsed).
 		Where("redeemed_time >= ? AND redeemed_time < ?", period.StartTimestamp, endExclusive).
 		Find(&facts.redemptions).Error; err != nil {
 		return nil, err
@@ -164,10 +164,25 @@ func loadOrganizationInvoiceFunding(ctx context.Context, userIds []int, period O
 	return facts, nil
 }
 
-var organizationInvoiceFundingSources = []struct {
+func organizationInvoiceUsedRedemptions(tx *gorm.DB) *gorm.DB {
+	return tx.Unscoped().Model(&Redemption{}).Where("status = ?", common.RedemptionCodeStatusUsed)
+}
+
+type organizationInvoiceFundingSource struct {
 	model               any
 	user, time, columns string
-}{
+}
+
+func (s organizationInvoiceFundingSource) query(tx *gorm.DB, ids []int, part organizationInvoiceTimeSlice) *gorm.DB {
+	if _, redemption := s.model.(*Redemption); redemption {
+		tx = organizationInvoiceUsedRedemptions(tx)
+	} else {
+		tx = tx.Model(s.model)
+	}
+	return tx.Select(s.columns).Where(s.user+" IN ? AND "+s.time+" >= ? AND "+s.time+" < ?", ids, part.start, part.endExclusive).Order("id")
+}
+
+var organizationInvoiceFundingSources = []organizationInvoiceFundingSource{
 	{&TopUp{}, "user_id", "complete_time", "id,user_id,amount,credited_quota,money,trade_no,payment_provider,status,complete_time"},
 	{&UserQuotaAdjustment{}, "user_id", "created_at", "id,user_id,delta_quota,created_at"},
 	{&UserQuotaAdjustmentLegacyFact{}, "user_id", "created_at", "id,user_id,delta_quota,created_at"},

@@ -257,8 +257,10 @@ export interface TopupRecord {
   id: number
   /** User ID */
   user_id: number
-  /** Topup amount (quota) */
+  /** Original order amount */
   amount: number
+  /** Persisted quota credited when payment cleared */
+  credited_quota?: number
   /** Payment amount (actual money paid) */
   money: number
   /** Trade/order number */

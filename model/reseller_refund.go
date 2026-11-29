@@ -58,6 +58,7 @@ func ApplyPersonalRefundToBase(requestID, operationID string, remainingBase int)
 			fact.Saturated = clamp != nil
 		}
 		fact.Saturated = fact.Saturated || customerClamp != nil
+		fact.PlatformRefundAt = 0
 		fact.Kind, fact.OperationID, fact.ExpectedState = "refund", key, ""
 		fact.BaseQuota, fact.CustomerTarget, fact.AgentTarget = int64(remainingBase), int64(customer), int64(agent)
 		encoded, err := common.Marshal(fact)

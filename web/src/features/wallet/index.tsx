@@ -21,6 +21,8 @@ import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
+import { BillingStatement } from '@/features/billing-statements/billing-statement'
+import { PersonalPricingHistory } from '@/features/reseller/personal'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
@@ -63,6 +65,7 @@ interface WalletProps {
 
 export function Wallet(props: WalletProps) {
   const { t } = useTranslation()
+  const [statementView, setStatementView] = useState<'self' | 'wallet'>()
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)
   const [topupAmount, setTopupAmount] = useState(0)
@@ -292,8 +295,40 @@ export function Wallet(props: WalletProps) {
     <>
       <SectionPageLayout>
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
+        <SectionPageLayout.Actions>
+          <Button
+            variant='outline'
+            aria-pressed={statementView === 'self'}
+            onClick={() =>
+              setStatementView(statementView === 'self' ? undefined : 'self')
+            }
+          >
+            {t('Confirmed billing statement')}
+          </Button>
+          <Button
+            variant='outline'
+            aria-pressed={statementView === 'wallet'}
+            onClick={() =>
+              setStatementView(
+                statementView === 'wallet' ? undefined : 'wallet'
+              )
+            }
+          >
+            {t('Wallet activity')}
+          </Button>
+        </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
+          {statementView ? (
+            <BillingStatement key={statementView} view={statementView} />
+          ) : null}
+          <div
+            hidden={Boolean(statementView)}
+            className={
+              statementView
+                ? 'hidden'
+                : 'mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'
+            }
+          >
             <WalletStatsCard user={user} loading={userLoading} />
 
             {props.managedFunding ? (
@@ -367,6 +402,7 @@ export function Wallet(props: WalletProps) {
                 />
               </>
             )}
+            <PersonalPricingHistory />
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>

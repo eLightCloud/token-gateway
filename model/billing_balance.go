@@ -70,7 +70,7 @@ func PreConsumeBillingBalances(params BillingBalancePreConsumeParams) (*Subscrip
 		if err := recordPersonalFundingTx(tx, params, subscription); err != nil {
 			return err
 		}
-		return applyPersonalBillingFactTx(tx, params.PersonalFact)
+		return applyPersonalBillingFactTx(tx, params.PersonalFact, personalWalletDelta(params.BillingSource, -params.Amount), "")
 	})
 	if err != nil {
 		return nil, err
@@ -133,7 +133,7 @@ func ReserveBillingBalances(params BillingBalanceReserveParams, transaction ...*
 		if err := preConsumeTokenBalanceTx(tx, params.TokenId, params.Amount, params.ApplyToken, params.TokenUnlimited); err != nil {
 			return err
 		}
-		return applyPersonalBillingFactTx(tx, params.PersonalFact)
+		return applyPersonalBillingFactTx(tx, params.PersonalFact, personalWalletDelta(params.BillingSource, -params.Amount), "")
 	})
 	if err != nil {
 		return err
@@ -142,6 +142,13 @@ func ReserveBillingBalances(params BillingBalanceReserveParams, transaction ...*
 		invalidateBillingBalanceCaches(params.UserId, params.TokenId, params.BillingSource, params.ApplyToken)
 	}
 	return nil
+}
+
+func personalWalletDelta(source string, delta int64) *int64 {
+	if source != "wallet" {
+		return nil
+	}
+	return &delta
 }
 
 func preConsumeTokenBalanceTx(tx *gorm.DB, tokenId int, amount int64, apply bool, unlimited bool) error {

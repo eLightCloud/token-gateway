@@ -89,6 +89,9 @@ export type UserPage = {
   account?: ResellerAccount
 }
 export type BillingRow = {
+  pricing?: import('@/components/billing/billing-discount').BillingPricing
+  procurement_pricing?: import('@/components/billing/billing-discount').BillingPricing
+  pricing_status?: string
   id: number
   request_id: string
   original_operation_id: string
@@ -99,6 +102,7 @@ export type BillingRow = {
   model: string
   channel_id: number
   kind: 'reserve' | 'settle' | 'refund'
+  activity_kind: BillingRow['kind'] | 'release'
   customer_delta: number
   customer_target: number | null
   agent_target: number | null
@@ -109,6 +113,16 @@ export type BillingRow = {
   processed_at: number
 }
 export type BillingPage = {
+  discount_summary?: {
+    customer_discount: import('@/components/billing/billing-discount').BillingDiscountCoverage
+    procurement_discount?: import('@/components/billing/billing-discount').BillingDiscountCoverage
+    confirmed: number
+    refund: number
+    net: number
+    procurement: number
+    procurement_spend?: number
+    procurement_return?: number
+  }
   projection_revision: number
   items: BillingRow[]
   next_cursor: number
@@ -117,6 +131,7 @@ export type BillingPage = {
 }
 export type Adjustment = {
   id: number
+  operator_id?: number
   operation_id: string
   mode: string
   quota: number

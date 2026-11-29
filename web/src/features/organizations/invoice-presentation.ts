@@ -36,7 +36,13 @@ export type OrganizationInvoiceReviewIssue = {
 export function organizationInvoiceNeedsExpenseReview(
   invoice?: OrganizationInvoice
 ): boolean {
-  if (!invoice || invoice.generation_status === 'generating') return false
+  if (
+    !invoice ||
+    (invoice.generation_status === 'generating' &&
+      !invoice.previous_publication)
+  ) {
+    return false
+  }
   const coverage = invoice.expense_coverage
   return (
     !coverage ||

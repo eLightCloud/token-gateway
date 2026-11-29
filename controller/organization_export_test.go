@@ -194,6 +194,7 @@ func TestWriteOrganizationBillingDisplayLogsCsvMatchesTableView(t *testing.T) {
 		logs,
 		time.FixedZone("UTC+8", 8*60*60),
 		amountFormatter,
+		nil,
 	)
 	writer.Flush()
 	require.NoError(t, writer.Error())

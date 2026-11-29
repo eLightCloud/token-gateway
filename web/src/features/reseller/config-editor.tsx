@@ -240,7 +240,7 @@ export function ResellerConfigEditor({
             id: 'ratio',
             className: consumptionEditable ? undefined : 'hidden',
             cellClassName: consumptionEditable ? undefined : 'hidden',
-            header: procurement ? t('Procurement ratio') : t('Personal ratio'),
+            header: procurement ? t('Settlement rate') : t('Personal ratio'),
             cell: (row) => (
               <ResellerRatioField
                 item={row}

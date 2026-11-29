@@ -342,6 +342,9 @@ func AddOrganizationMember(organizationId int, userId int, role string) (*Organi
 	if user.Role >= common.RoleAdminUser {
 		return nil, errors.New("system administrators cannot be added to organizations")
 	}
+	if user.ResellerKind != "" {
+		return nil, common.NewMessage("Agents and agent customers cannot be added to organizations")
+	}
 	now := common.GetTimestamp()
 	member := OrganizationMember{
 		OrganizationId: organizationId,

@@ -30,6 +30,7 @@ const (
 )
 
 type TokenBillFilters struct {
+	DiscountExport bool
 	StartTimestamp int64
 	EndTimestamp   int64
 	Perspective    string
@@ -57,31 +58,33 @@ type TokenBillFilterOptions struct {
 }
 
 type TokenBillSummary struct {
-	HistoricalAmounts     HistoricalBillTotals   `json:"historical_amounts"`
-	Perspective           string                 `json:"perspective"`
-	ConsumeLoggingEnabled bool                   `json:"consume_logging_enabled"`
-	NetQuota              int64                  `json:"net_quota"`
-	ConsumeQuota          int64                  `json:"consume_quota"`
-	RefundQuota           int64                  `json:"refund_quota"`
-	RecordCount           int64                  `json:"record_count"`
-	PromptTokens          int64                  `json:"prompt_tokens"`
-	CompletionTokens      int64                  `json:"completion_tokens"`
-	FilterOptions         TokenBillFilterOptions `json:"filter_options"`
+	CustomerDiscount      *BillingDiscountCoverage `json:"customer_discount,omitempty"`
+	HistoricalAmounts     HistoricalBillTotals     `json:"historical_amounts"`
+	Perspective           string                   `json:"perspective"`
+	ConsumeLoggingEnabled bool                     `json:"consume_logging_enabled"`
+	NetQuota              int64                    `json:"net_quota"`
+	ConsumeQuota          int64                    `json:"consume_quota"`
+	RefundQuota           int64                    `json:"refund_quota"`
+	RecordCount           int64                    `json:"record_count"`
+	PromptTokens          int64                    `json:"prompt_tokens"`
+	CompletionTokens      int64                    `json:"completion_tokens"`
+	FilterOptions         TokenBillFilterOptions   `json:"filter_options"`
 }
 
 type TokenBillGroupRow struct {
-	Key              string `json:"key"`
-	Label            string `json:"label"`
-	UserId           int    `json:"user_id,omitempty"`
-	Username         string `json:"username,omitempty"`
-	ChannelId        int    `json:"channel_id,omitempty"`
-	ChannelName      string `json:"channel_name,omitempty"`
-	ModelName        string `json:"model_name,omitempty"`
-	APIAddress       string `json:"api_address,omitempty"`
-	RecordCount      int64  `json:"record_count"`
-	PromptTokens     int64  `json:"prompt_tokens"`
-	CompletionTokens int64  `json:"completion_tokens"`
-	Quota            int64  `json:"quota"`
+	CustomerDiscount *BillingDiscountCoverage `json:"customer_discount,omitempty"`
+	Key              string                   `json:"key"`
+	Label            string                   `json:"label"`
+	UserId           int                      `json:"user_id,omitempty"`
+	Username         string                   `json:"username,omitempty"`
+	ChannelId        int                      `json:"channel_id,omitempty"`
+	ChannelName      string                   `json:"channel_name,omitempty"`
+	ModelName        string                   `json:"model_name,omitempty"`
+	APIAddress       string                   `json:"api_address,omitempty"`
+	RecordCount      int64                    `json:"record_count"`
+	PromptTokens     int64                    `json:"prompt_tokens"`
+	CompletionTokens int64                    `json:"completion_tokens"`
+	Quota            int64                    `json:"quota"`
 }
 
 type TokenBillGroupsPage struct {
@@ -93,24 +96,26 @@ type TokenBillGroupsPage struct {
 }
 
 type TokenBillEntry struct {
-	Id                int                   `json:"id"`
-	UserId            int                   `json:"user_id"`
-	TokenId           int                   `json:"token_id"`
-	ChannelId         int                   `json:"channel_id"`
-	CreatedAt         int64                 `json:"created_at"`
-	Type              string                `json:"type"`
-	RequestId         string                `json:"request_id"`
-	UpstreamRequestId string                `json:"upstream_request_id"`
-	OrganizationName  string                `json:"organization_name"`
-	Username          string                `json:"username"`
-	TokenName         string                `json:"token_name"`
-	ModelName         string                `json:"model_name"`
-	ChannelName       string                `json:"channel_name"`
-	ChannelAPIAddress string                `json:"channel_api_address"`
-	PromptTokens      int                   `json:"prompt_tokens"`
-	CompletionTokens  int                   `json:"completion_tokens"`
-	Quota             int                   `json:"quota"`
-	MoneySnapshot     *BillingMoneySnapshot `json:"money_snapshot,omitempty"`
+	PricingStatus     string                   `json:"pricing_status,omitempty"`
+	Pricing           *BillingStatementPricing `json:"pricing,omitempty"`
+	Id                int                      `json:"id"`
+	UserId            int                      `json:"user_id"`
+	TokenId           int                      `json:"token_id"`
+	ChannelId         int                      `json:"channel_id"`
+	CreatedAt         int64                    `json:"created_at"`
+	Type              string                   `json:"type"`
+	RequestId         string                   `json:"request_id"`
+	UpstreamRequestId string                   `json:"upstream_request_id"`
+	OrganizationName  string                   `json:"organization_name"`
+	Username          string                   `json:"username"`
+	TokenName         string                   `json:"token_name"`
+	ModelName         string                   `json:"model_name"`
+	ChannelName       string                   `json:"channel_name"`
+	ChannelAPIAddress string                   `json:"channel_api_address"`
+	PromptTokens      int                      `json:"prompt_tokens"`
+	CompletionTokens  int                      `json:"completion_tokens"`
+	Quota             int                      `json:"quota"`
+	MoneySnapshot     *BillingMoneySnapshot    `json:"money_snapshot,omitempty"`
 }
 
 type TokenBillEntriesPage struct {
@@ -150,10 +155,10 @@ func tokenBillType(logType int) string {
 	}
 }
 
-// tokenBillQuota converts the stored positive refund amount into its signed
-// effect on the customer bill. The database fact remains unchanged.
+// tokenBillQuota normalizes historical positive and already signed refunds
+// to their signed effect on the customer bill.
 func tokenBillQuota(logType int, quota int64) int64 {
-	if logType == LogTypeRefund {
+	if logType == LogTypeRefund && quota > 0 {
 		return -quota
 	}
 	return quota
@@ -184,9 +189,13 @@ func applyTokenBillFilters(tx *gorm.DB, filters TokenBillFilters) *gorm.DB {
 }
 
 func tokenBillQuery(filters TokenBillFilters) (*gorm.DB, error) {
-	query := applyTokenBillFilters(LOG_DB.Model(&Log{}), filters)
+	return tokenBillQueryOn(DB, LOG_DB, filters)
+}
+
+func tokenBillQueryOn(mainDB, logDB *gorm.DB, filters TokenBillFilters) (*gorm.DB, error) {
+	query := applyTokenBillFilters(logDB.Model(&Log{}), filters)
 	if filters.APIAddressSet {
-		channels, err := getTokenBillChannels()
+		channels, err := tokenBillChannelsOn(mainDB)
 		if err != nil {
 			return nil, err
 		}
@@ -216,8 +225,8 @@ func tokenBillQuery(filters TokenBillFilters) (*gorm.DB, error) {
 		return query, nil
 	}
 
-	members, err := activeAndHistoricalOrganizationMembers(filters.OrganizationId, 0)
-	if err != nil {
+	var members []OrganizationMember
+	if err := mainDB.Where("organization_id = ?", filters.OrganizationId).Order("joined_at asc, id asc").Find(&members).Error; err != nil {
 		return nil, err
 	}
 	segments := make([]string, 0, len(members))
@@ -244,8 +253,12 @@ func tokenBillQuery(filters TokenBillFilters) (*gorm.DB, error) {
 }
 
 func getTokenBillChannels() ([]Channel, error) {
+	return tokenBillChannelsOn(DB)
+}
+
+func tokenBillChannelsOn(db *gorm.DB) ([]Channel, error) {
 	channels := make([]Channel, 0)
-	if err := DB.Select("id", "name", "type", "base_url").Find(&channels).Error; err != nil {
+	if err := db.Select("id", "name", "type", "base_url").Find(&channels).Error; err != nil {
 		return nil, err
 	}
 	return channels, nil
@@ -263,6 +276,8 @@ func tokenBillChannelAPIAddress(channel Channel) string {
 	return normalizeTokenBillAPIAddress(channel.GetBaseURL())
 }
 
+const tokenBillSignedQuotaSum = "COALESCE(sum(CASE WHEN type = ? AND quota > 0 THEN -quota ELSE quota END), 0)"
+
 func GetTokenBillSummary(filters TokenBillFilters) (*TokenBillSummary, error) {
 	query, err := tokenBillQuery(filters)
 	if err != nil {
@@ -273,7 +288,7 @@ func GetTokenBillSummary(filters TokenBillFilters) (*TokenBillSummary, error) {
 		LogTypeRefund:  {Type: LogTypeRefund},
 	}
 	var rows []tokenBillAggregate
-	if err := query.Session(&gorm.Session{}).Select("type, count(*) AS record_count, COALESCE(sum(prompt_tokens), 0) AS prompt_tokens, COALESCE(sum(completion_tokens), 0) AS completion_tokens, COALESCE(sum(quota), 0) AS quota").Group("type").Scan(&rows).Error; err != nil {
+	if err := query.Session(&gorm.Session{}).Select("type, count(*) AS record_count, COALESCE(sum(prompt_tokens), 0) AS prompt_tokens, COALESCE(sum(completion_tokens), 0) AS completion_tokens, "+tokenBillSignedQuotaSum+" AS quota", LogTypeRefund).Group("type").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
@@ -284,7 +299,7 @@ func GetTokenBillSummary(filters TokenBillFilters) (*TokenBillSummary, error) {
 		aggregate.RecordCount += row.RecordCount
 		aggregate.PromptTokens += row.PromptTokens
 		aggregate.CompletionTokens += row.CompletionTokens
-		aggregate.Quota += tokenBillQuota(row.Type, row.Quota)
+		aggregate.Quota += row.Quota
 	}
 
 	summary := &TokenBillSummary{
@@ -299,6 +314,12 @@ func GetTokenBillSummary(filters TokenBillFilters) (*TokenBillSummary, error) {
 	summary.CompletionTokens = aggregates[LogTypeConsume].CompletionTokens + aggregates[LogTypeRefund].CompletionTokens
 	if err := summary.HistoricalAmounts.readLogs(query); err != nil {
 		return nil, err
+	}
+	if filters.Perspective == TokenBillPerspectiveCustomer {
+		coverage, complete := readTokenBillDiscountCoverage(query, "", nil)
+		total := coverage[tokenBillDiscountGroup{}]
+		total.UnknownScope = !complete
+		summary.CustomerDiscount = &total
 	}
 	summary.FilterOptions, err = getTokenBillFilterOptions(filters)
 	if err != nil {
@@ -499,12 +520,13 @@ func GetTokenBillGroups(filters TokenBillFilters, dimension string, page int, pa
 	}
 	groupExpression := strings.Join(groupColumns, ", ")
 	var total int64
-	groupCountQuery := query.Select(groupExpression).Group(groupExpression)
+	discountQuery := query.Session(&gorm.Session{Context: query.Statement.Context})
+	groupCountQuery := query.Session(&gorm.Session{}).Select(groupExpression).Group(groupExpression)
 	if err := LOG_DB.Table("(?) AS token_bill_groups", groupCountQuery).Count(&total).Error; err != nil {
 		return nil, err
 	}
 
-	quotaExpression := "COALESCE(sum(CASE WHEN type = ? THEN -quota ELSE quota END), 0) AS total_quota"
+	quotaExpression := tokenBillSignedQuotaSum + " AS total_quota"
 	selectArgs := []any{LogTypeRefund}
 	if filters.Perspective != TokenBillPerspectiveCustomer {
 		quotaExpression = "COALESCE(sum(quota), 0) AS total_quota"
@@ -603,6 +625,16 @@ func GetTokenBillGroups(filters TokenBillFilters, dimension string, page int, pa
 		}
 		items = append(items, item)
 	}
+	if filters.Perspective == TokenBillPerspectiveCustomer && len(items) > 0 {
+		coverage, complete := readTokenBillDiscountCoverage(discountQuery, dimension, items)
+		for i := range items {
+			item := &items[i]
+			key := tokenBillDiscountGroup{user: item.UserId, model: item.ModelName, channel: item.ChannelId}
+			total := coverage[key]
+			total.UnknownScope = !complete
+			item.CustomerDiscount = &total
+		}
+	}
 	return &TokenBillGroupsPage{Items: items, Total: total, Page: page, PageSize: pageSize, Dimension: dimension}, nil
 }
 
@@ -624,6 +656,17 @@ func GetTokenBillEntries(filters TokenBillFilters, page int, pageSize int) (*Tok
 		assignDisplayLogIds(logs, offset)
 	}
 
+	items := projectTokenBillEntries(logs)
+	if filters.Perspective == TokenBillPerspectiveCustomer {
+		projectTokenBillDiscounts(DB, LOG_DB, items, logs)
+	}
+	if err := hydrateTokenBillEntries(items, filters.OrganizationId); err != nil {
+		return nil, err
+	}
+	return &TokenBillEntriesPage{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
+}
+
+func projectTokenBillEntries(logs []*Log) []TokenBillEntry {
 	items := make([]TokenBillEntry, 0, len(logs))
 	for _, log := range logs {
 		items = append(items, TokenBillEntry{
@@ -641,13 +684,10 @@ func GetTokenBillEntries(filters TokenBillFilters, page int, pageSize int) (*Tok
 			PromptTokens:      log.PromptTokens,
 			CompletionTokens:  log.CompletionTokens,
 			Quota:             int(tokenBillQuota(log.Type, int64(log.Quota))),
-			MoneySnapshot:     LogMoneySnapshot(log.Other),
+			MoneySnapshot:     VerifiedBillingLogMoneySnapshot(log.Type, int64(log.Quota), log.Other),
 		})
 	}
-	if err := hydrateTokenBillEntries(items, filters.OrganizationId); err != nil {
-		return nil, err
-	}
-	return &TokenBillEntriesPage{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
+	return items
 }
 
 func tokenBillOrder() string {
@@ -658,6 +698,10 @@ func tokenBillOrder() string {
 }
 
 func hydrateTokenBillEntries(items []TokenBillEntry, organizationId int) error {
+	return hydrateTokenBillEntriesOn(DB, items, organizationId)
+}
+
+func hydrateTokenBillEntriesOn(db *gorm.DB, items []TokenBillEntry, organizationId int) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -677,7 +721,7 @@ func hydrateTokenBillEntries(items []TokenBillEntry, organizationId int) error {
 			ids = append(ids, id)
 		}
 		var channels []Channel
-		if err := DB.Select("id", "name", "type", "base_url").Where("id IN ?", ids).Find(&channels).Error; err != nil {
+		if err := db.Select("id", "name", "type", "base_url").Where("id IN ?", ids).Find(&channels).Error; err != nil {
 			return err
 		}
 		channelNames := make(map[int]string, len(channels))
@@ -698,7 +742,7 @@ func hydrateTokenBillEntries(items []TokenBillEntry, organizationId int) error {
 	for id := range userIds {
 		ids = append(ids, id)
 	}
-	memberQuery := DB.Where("user_id IN ?", ids)
+	memberQuery := db.Where("user_id IN ?", ids)
 	if organizationId > 0 {
 		memberQuery = memberQuery.Where("organization_id = ?", organizationId)
 	}
@@ -718,7 +762,7 @@ func hydrateTokenBillEntries(items []TokenBillEntry, organizationId int) error {
 		orgIds = append(orgIds, id)
 	}
 	var organizations []Organization
-	if err := DB.Select("id", "name").Where("id IN ?", orgIds).Find(&organizations).Error; err != nil {
+	if err := db.Select("id", "name").Where("id IN ?", orgIds).Find(&organizations).Error; err != nil {
 		return err
 	}
 	organizationNames := make(map[int]string, len(organizations))

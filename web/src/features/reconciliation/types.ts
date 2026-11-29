@@ -1,3 +1,7 @@
+import type {
+  BillingDiscountCoverage,
+  BillingPricing,
+} from '@/components/billing/billing-discount'
 import type { BillMoneySnapshot } from '@/components/billing/historical-bill-amount'
 import type { HistoricalAmounts } from '@/components/billing/historical-billing'
 
@@ -34,6 +38,7 @@ export type BillFilterOption = {
 }
 
 export type BillSummary = {
+  customer_discount?: BillingDiscountCoverage
   historical_amounts?: HistoricalAmounts
   perspective: BillPerspective
   consume_logging_enabled: boolean
@@ -51,6 +56,7 @@ export type BillSummary = {
 }
 
 export type BillGroupRow = {
+  customer_discount?: BillingDiscountCoverage
   key: string
   label: string
   user_id?: number
@@ -74,6 +80,8 @@ export type BillGroupsPage = {
 }
 
 export type BillEntry = {
+  pricing?: BillingPricing
+  pricing_status?: string
   money_snapshot?: BillMoneySnapshot
   id: number
   user_id: number

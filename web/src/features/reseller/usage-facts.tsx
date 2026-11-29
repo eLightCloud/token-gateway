@@ -24,30 +24,39 @@ import { formatNumber } from '@/lib/format'
 export function ResellerUsageFacts({
   usage,
 }: {
-  usage: Record<string, number> | null
+  usage?: Record<string, number> | null
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   if (!usage || Object.keys(usage).length === 0) return <>—</>
-  const labels: Record<string, string> = {
-    input_tokens: t('Input Tokens'),
-    output_tokens: t('Output Tokens'),
-    image_count: t('Image count'),
-    image_count_used: t('Image count'),
-    image_count_returned: t('Image count'),
-    seconds: t('Duration (s)'),
-    duration: t('Duration (s)'),
-    duration_seconds: t('Duration (s)'),
-    video_seconds: t('Duration (s)'),
-    units: t('Units'),
-    count: t('Count'),
-    tokens: t('Tokens'),
-  }
+  const facts = [
+    { label: t('Input Tokens'), value: usage.input_tokens },
+    { label: t('Output Tokens'), value: usage.output_tokens },
+    {
+      label: t('Image count'),
+      value:
+        usage.image_count_used ??
+        usage.image_count_returned ??
+        usage.image_count,
+    },
+    {
+      label: t('Duration (s)'),
+      value:
+        usage.seconds ??
+        usage.duration_seconds ??
+        usage.video_seconds ??
+        usage.duration,
+    },
+    { label: t('Usage units'), value: usage.units },
+    { label: t('Count'), value: usage.count },
+    { label: t('Used tokens'), value: usage.tokens },
+  ].filter(({ value }) => value !== undefined)
+  if (!facts.length) return <>—</>
   return (
-    <div className='space-y-1 whitespace-normal'>
-      {Object.entries(usage).map(([key, value]) => (
-        <p key={key}>
-          {labels[key] ?? t('Units')}: {formatNumber(value, locale)}
+    <div className='min-w-32 space-y-1 whitespace-normal'>
+      {facts.map(({ label, value }) => (
+        <p key={label}>
+          {label}: {formatNumber(value, locale)}
         </p>
       ))}
     </div>

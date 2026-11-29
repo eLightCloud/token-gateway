@@ -33,23 +33,47 @@ export type BillMoneySnapshot = {
 export function HistoricalBillAmount({
   quota,
   snapshot,
+  variant = 'default',
 }: {
   quota: number
   snapshot?: BillMoneySnapshot
+  variant?: 'default' | 'compact'
 }) {
   const { t, i18n } = useTranslation()
+  const usdAmount = snapshot
+    ? formatPricingAmount(quota / Number(snapshot.quota_per_unit))
+    : undefined
+  const cnyAmount = snapshot ? formatHistoricalCNY(snapshot.amount) : undefined
+
+  if (variant === 'compact' && snapshot) {
+    return (
+      <>
+        <span className='block'>{cnyAmount}</span>
+        <span
+          data-table-text='secondary'
+          className='text-muted-foreground block'
+        >
+          {t('USD {{amount}}', { amount: usdAmount })}
+        </span>
+      </>
+    )
+  }
+
   return (
     <>
       <span>
         {snapshot
-          ? formatPricingAmount(quota / Number(snapshot.quota_per_unit))
+          ? usdAmount
           : t('{{amount}} quota', {
               amount: formatNumber(quota, toIntlLocale(i18n.language)),
             })}
       </span>
-      <span className='text-muted-foreground block text-xs'>
+      <span
+        data-table-text={variant === 'compact' ? 'secondary' : undefined}
+        className='text-muted-foreground block text-xs'
+      >
         {snapshot
-          ? `${formatHistoricalCNY(snapshot.amount)} · ${t('1 USD = {{rate}} CNY', { rate: snapshot.exchange_rate })}`
+          ? `${cnyAmount} · ${t('1 USD = {{rate}} CNY', { rate: snapshot.exchange_rate })}`
           : t('Historical exchange rate unavailable')}
       </span>
     </>

@@ -66,6 +66,11 @@ export interface OrganizationSelf {
 
 export interface OrganizationSummary {
   historical_amounts?: HistoricalAmounts
+  historical_amount_coverage?: {
+    status: 'complete' | 'partial' | 'unavailable'
+    verified: number
+    missing: number
+  }
   total_quota: number
   request_count: number
   prompt_tokens: number

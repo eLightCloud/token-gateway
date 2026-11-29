@@ -87,6 +87,10 @@ describe('usage snapshot state panels', () => {
               recorded: 2,
               missing: 1,
             },
+            historical_amount_coverage:
+              status === 'building'
+                ? { status: 'partial', verified: 2, missing: 1 }
+                : undefined,
             request_count: 3,
             prompt_tokens: 70,
             completion_tokens: 43,
@@ -110,10 +114,14 @@ describe('usage snapshot state panels', () => {
       expect(screen.getByText('Previous results')).toBeTruthy()
       expect(screen.getByText('¥0.73')).toBeVisible()
       expect(
-        screen.getByText('Records without a historical exchange rate: 1')
+        screen.getByText(
+          status === 'building'
+            ? 'Historical amount partially verified. Uncovered records: 1'
+            : 'Records without a historical exchange rate: 1'
+        )
       ).toBeVisible()
       expect(
-        screen.getAllByText('Recorded historical amount').length
+        screen.getAllByText('Recorded historical CNY amount').length
       ).toBeGreaterThan(0)
       expect(screen.getByText('Channel usage')).toBeTruthy()
       expect(view.container.querySelector('[data-slot="skeleton"]')).toBeNull()
@@ -144,7 +152,7 @@ describe('usage snapshot state panels', () => {
     })
     expect(screen.getByText('Preparing usage statistics...')).toBeVisible()
     expect(screen.getByText(/Prepared slices: 3\/10/)).toBeTruthy()
-    assert.equal(screen.queryByText('Recorded historical amount'), null)
+    assert.equal(screen.queryByText('Recorded historical CNY amount'), null)
   })
 
   test('building notice uses production Chinese resources, preserves the published cutoff and disappears when ready', async () => {
@@ -329,7 +337,7 @@ describe('usage snapshot state panels', () => {
       },
     })
     expect(screen.getByText('building capacity reached')).toBeTruthy()
-    assert.equal(screen.queryByText('Recorded historical amount'), null)
+    assert.equal(screen.queryByText('Recorded historical CNY amount'), null)
   })
 
   test('loading state without data renders the loading placeholder', async () => {

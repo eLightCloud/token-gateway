@@ -124,13 +124,43 @@ export type OrganizationInvoiceExpenseCoverage = {
 }
 
 export type OrganizationInvoice = {
+  export?: {
+    version: string
+    kind: 'review'
+    quota_per_usd: string
+    customer_discount?: import('@/components/billing/billing-discount').BillingDiscountCoverage
+    balance_observed_at: number
+    can_issue?: boolean
+    issuance_enabled?: boolean
+  }
+  discounts?: {
+    status: 'complete' | 'partial' | 'unavailable'
+    reason?:
+      | 'source_read_failed'
+      | 'source_unavailable'
+      | 'capacity'
+      | 'incomplete_evidence'
+    raw_rows: number
+    rows: {
+      user_id: number
+      model: string
+      source: 'organization' | 'user' | 'system'
+      ratio: number
+      records: number
+      base_quota: number
+      charged_quota: number
+      historical_records: number
+      historical_base_cny?: string
+      historical_charged_cny?: string
+    }[]
+  }
   recalculation_token?: string
   previous_publication?: boolean
   coverage_period?: OrganizationInvoicePeriod
   expense_coverage?: OrganizationInvoiceExpenseCoverage
   evidence_as_of?: number
   wallet_warning?: string
-  generation_status: 'generating' | 'ready'
+  generation_status: 'generating' | 'ready' | 'out_of_scope'
   source_as_of: number
   calculation_version: number
   revision: number

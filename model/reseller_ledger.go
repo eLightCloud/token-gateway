@@ -13,9 +13,12 @@ import (
 
 // Receipts survive journal cleanup and are checked before any wallet mutation.
 type ResellerBillingReceipt struct {
-	OperationID string `gorm:"size:64;primaryKey"`
-	Fact        string `gorm:"type:text;not null"`
-	OccurredAt  int64
+	OperationID        string `gorm:"size:64;primaryKey"`
+	Fact               string `gorm:"type:text;not null"`
+	OccurredAt         int64  `gorm:"index:idx_reseller_receipt_wallet_time,priority:2"`
+	WalletUserID       *int   `gorm:"index:idx_reseller_receipt_wallet_time,priority:1"`
+	WalletDelta        *int64
+	WalletLogOperation string `gorm:"size:128"`
 }
 type ResellerProjection struct {
 	RequestID string `gorm:"size:64;primaryKey"`
@@ -44,7 +47,7 @@ func PersonalBillingReplayTx(tx *gorm.DB, fact *types.PersonalBillingFact) (bool
 	return true, nil
 }
 
-func applyPersonalBillingFactTx(tx *gorm.DB, fact *types.PersonalBillingFact) error {
+func applyPersonalBillingFactTx(tx *gorm.DB, fact *types.PersonalBillingFact, walletDelta *int64, logOperation string) error {
 	if fact == nil {
 		return nil
 	}
@@ -72,6 +75,18 @@ func applyPersonalBillingFactTx(tx *gorm.DB, fact *types.PersonalBillingFact) er
 	}
 	if state.State == "refunded" || (state.State == "settled" && fact.Kind == "reserve") {
 		return ErrResellerConflict
+	}
+	if state.State == "partially_refunded" && (fact.Kind == "settle" || fact.Kind == "reserve" || fact.Kind == "pending") {
+		var previous types.PersonalBillingFact
+		if err := common.UnmarshalJsonStr(state.Snapshot, &previous); err != nil {
+			return err
+		}
+		if previous.PlatformRefundAt > 0 {
+			return ErrResellerConflict
+		}
+	}
+	if fact.PlatformRefundAt != 0 && (fact.Kind != "refund" || fact.PlatformRefundAt < state.OccurredAt || fact.PlatformRefundAt > common.GetTimestamp()) {
+		return ErrResellerInvalid
 	}
 	var oldCustomer int64
 	if state.CustomerQuota != nil {
@@ -110,7 +125,7 @@ func applyPersonalBillingFactTx(tx *gorm.DB, fact *types.PersonalBillingFact) er
 		state.CustomerQuota = &customer
 		state.AgentQuota = &agent
 		state.State = "partially_refunded"
-		if fact.CustomerTarget == 0 && fact.AgentTarget == 0 {
+		if fact.CustomerTarget == 0 && (fact.AgentTarget == 0 || fact.PlatformRefundAt > 0) {
 			state.State = "refunded"
 		}
 	default:
@@ -130,6 +145,9 @@ func applyPersonalBillingFactTx(tx *gorm.DB, fact *types.PersonalBillingFact) er
 	state.BaseQuota = fact.BaseQuota
 	state.Version++
 	state.OccurredAt = common.GetTimestamp()
+	if fact.PlatformRefundAt > 0 {
+		state.OccurredAt = fact.PlatformRefundAt
+	}
 	if fresh {
 		err = tx.Create(&state).Error
 	} else {
@@ -156,7 +174,11 @@ func applyPersonalBillingFactTx(tx *gorm.DB, fact *types.PersonalBillingFact) er
 			return err
 		}
 	}
-	return tx.Create(&ResellerBillingReceipt{OperationID: fact.OperationID, Fact: string(encoded), OccurredAt: state.OccurredAt}).Error
+	receipt := ResellerBillingReceipt{OperationID: fact.OperationID, Fact: string(encoded), OccurredAt: state.OccurredAt}
+	if walletDelta != nil {
+		receipt.WalletUserID, receipt.WalletDelta, receipt.WalletLogOperation = &fact.UserID, walletDelta, logOperation
+	}
+	return tx.Create(&receipt).Error
 }
 
 func PersonalOperationID(requestID, operation string) string {
@@ -328,13 +350,13 @@ func applyPersonalJournalTx(tx *gorm.DB, journal *TaskSettlementJournal) error {
 	} else if err != nil {
 		return err
 	}
-	return applyPersonalBillingFactTx(tx, &fact)
+	return applyPersonalBillingFactTx(tx, &fact, personalWalletDelta(journal.BillingSource, -int64(journal.Delta)), journal.RequestId)
 }
 
 // RecordPersonalReservation persists a channel change requiring no additional
 // B debit, including free estimates and lower-cost retries.
 func RecordPersonalReservation(fact *types.PersonalBillingFact) error {
-	return DB.Transaction(func(tx *gorm.DB) error { return applyPersonalBillingFactTx(tx, fact) })
+	return DB.Transaction(func(tx *gorm.DB) error { return applyPersonalBillingFactTx(tx, fact, nil, "") })
 }
 
 // MarkPersonalRequestDispatched is replayable across transport wrappers. MySQL
@@ -378,7 +400,7 @@ func confirmPersonalTaskExpenseTx(tx *gorm.DB, entity string, id int64, quota in
 	if quota != task.Quota {
 		return ErrResellerConflict
 	}
-	return applyPersonalBillingFactTx(tx, &fact)
+	return applyPersonalBillingFactTx(tx, &fact, nil, "")
 }
 
 func adjustPersonalWalletTx(tx *gorm.DB, journal *TaskSettlementJournal) error {
@@ -420,7 +442,7 @@ func confirmPersonalMidjourneyExpenseTx(tx *gorm.DB, id int64, quota int, source
 	if quota != task.Quota {
 		return ErrResellerConflict
 	}
-	return applyPersonalBillingFactTx(tx, &fact)
+	return applyPersonalBillingFactTx(tx, &fact, nil, "")
 }
 
 // Funding identity is immutable across retries and remains after journal cleanup.

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import assert from 'node:assert/strict'
 
 import { act, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
@@ -27,7 +28,9 @@ import { describe, test, expect } from 'vitest'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 
+import { OrganizationInvoiceFinancialHeader } from '../invoice-financial-header'
 import { OrganizationInvoiceFinancialSummary } from '../invoice-financial-summary'
+import { OrganizationInvoiceOverview } from '../invoice-overview'
 import { OrganizationInvoiceReconciliation } from '../invoice-reconciliation'
 import type { OrganizationInvoice } from '../invoice-types'
 
@@ -243,6 +246,7 @@ async function financialMarkup(invoice: OrganizationInvoice, summary = false) {
 
 test('normal derived balances and ordinary refunds do not produce diagnostic alerts', async () => {
   const html = await financialMarkup(completeInvoice())
+  expect(html).not.toContain('Actual coverage')
   expect(html).not.toContain('role="alert"')
   expect(html).not.toContain('independently verified')
   expect(html).not.toContain('Pending tasks')
@@ -323,20 +327,48 @@ test('the financial table distinguishes confirmed expenses from gross wallet cha
   expect(html).not.toContain('Reconciliation</th>')
   expect(html).not.toContain('Difference</th>')
   expect(html).not.toContain('Derived')
-  expect(html).toContain('2026-09-30')
   invoice.accounts[0].financials.wallet_refund_amount_usd = '0.0000000000'
   expect(await financialMarkup(invoice, true)).not.toContain('Refund included')
 })
 
-test('an intraday frozen cutoff shows Beijing time instead of the requested month end', async () => {
+test('an intraday cutoff is shown even when the coverage dates match the billing period', async () => {
+  const invoice = completeInvoice()
+  assert.ok(invoice.coverage_period)
+  invoice.coverage_period.end_timestamp = 1790740800 // 2026-09-30 12:00 Beijing
+  const html = await financialMarkup(invoice)
+  expect(html).toContain('Actual coverage (Beijing time)')
+  expect(html).toContain('2026-09-30 12:00:00')
+})
+
+test('missing coverage and review notices stay visible above the last published invoice during recalculation', async () => {
   const invoice = completeInvoice()
   assert.ok(invoice.expense_coverage)
-  assert.ok(invoice.coverage_period)
-  invoice.coverage_period.end_timestamp = 1789444800 // 2026-09-15 12:00 Beijing
-  invoice.coverage_period.end_date = '2026-09-15'
-  const html = await financialMarkup(invoice)
-  expect(html).toContain('2026-09-15 12:00:00')
-  expect(html).not.toContain('2026-09-30')
+  delete invoice.coverage_period
+  invoice.generation_status = 'generating'
+  invoice.previous_publication = true
+  invoice.expense_coverage.status = 'incomplete'
+  invoice.accounts[0].financials.reconciliation_status = 'incomplete'
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: { en } })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <OrganizationInvoiceOverview
+        invoice={invoice}
+        params={invoice.period}
+        isLoading={false}
+      />
+      <OrganizationInvoiceFinancialHeader invoice={invoice} isLoading={false} />
+    </I18nextProvider>
+  )
+  expect(
+    screen.getByRole('button', { name: 'Accounting notes' })
+  ).toHaveAttribute('aria-expanded', 'false')
+  expect(
+    screen.getByText('Actual coverage evidence is unavailable')
+  ).toBeVisible()
+  expect(screen.getByText('Expenses awaiting confirmation')).toBeVisible()
+  expect(screen.getByText('Wallet flows need review')).toBeVisible()
+  expect(screen.getByText('Confirmed usage subtotal')).toBeVisible()
 })
 
 test('financial headers and explanations follow the selected language without changing snapshot amounts', async () => {
@@ -346,8 +378,10 @@ test('financial headers and explanations follow the selected language without ch
   const snapshot = JSON.stringify(invoice)
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: { en, zh } })
+  const user = userEvent.setup()
   render(
     <I18nextProvider i18n={i18n}>
+      <OrganizationInvoiceFinancialHeader invoice={invoice} isLoading={false} />
       <OrganizationInvoiceFinancialSummary
         invoice={invoice}
         isLoading={false}
@@ -360,7 +394,19 @@ test('financial headers and explanations follow the selected language without ch
     })
   ).toBeVisible()
   expect(screen.getAllByRole('columnheader')).toHaveLength(13)
+  const notes = screen.getByRole('button', { name: 'Accounting notes' })
+  expect(notes).toHaveAttribute('aria-expanded', 'false')
+  expect(
+    screen.queryByText(/final charge recorded for usage/)
+  ).not.toBeInTheDocument()
+  await user.tab()
+  expect(notes).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(notes).toHaveAttribute('aria-expanded', 'true')
   expect(screen.getByText(/final charge recorded for usage/)).toBeVisible()
+  expect(screen.getByText(/Closing balance is derived/)).toHaveTextContent(
+    '2026-09-30'
+  )
   const row = screen.getByText('alice').closest('tr')
   assert.ok(row)
   expect(within(row).getAllByRole('cell')).toHaveLength(13)
@@ -374,7 +420,14 @@ test('financial headers and explanations follow the selected language without ch
   expect(
     screen.getByRole('columnheader', { name: '当前余额（查询时）' })
   ).toBeVisible()
+  expect(screen.getByRole('button', { name: '口径说明' })).toHaveAttribute(
+    'aria-expanded',
+    'true'
+  )
   expect(screen.getByText(/用量对应的已入账最终费用/)).toBeVisible()
+  await user.keyboard(' ')
+  expect(notes).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByText(/用量对应的已入账最终费用/)).not.toBeInTheDocument()
   expect(JSON.stringify(invoice)).toBe(snapshot)
 })
 

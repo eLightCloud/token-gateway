@@ -16,14 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
+import { formatBillQuota } from '@/lib/billing-amount'
+import { getCurrencyLabel } from '@/lib/currency'
+import { formatTimestampToDate } from '@/lib/format'
 
+import { LOG_TYPE_ENUM } from '../constants'
 import type { UsageLog } from '../data/schema'
 import { logTokenName, parseLogOther, renderLogContent } from './format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
   isTimingLogType,
+  loggedChargeQuota,
 } from './utils'
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
@@ -46,10 +50,13 @@ export function getLogCsvHeader(isAdmin: boolean, t: Translate): string[] {
     t('Output Tokens'),
     t('Cache Read'),
     t('Cache Write'),
-    t('Cost'),
+    t('Recorded consumption amount'),
+    t('Amount unit'),
     t('Duration'),
     t('IP'),
     t('Request ID'),
+    t('Historical CNY amount'),
+    t('Historical conversion note'),
     t('Details'),
   ]
 }
@@ -61,7 +68,13 @@ export function getLogCsvRow(
   t: Translate
 ): string[] {
   const other = parseLogOther(log.other ?? '')
+  const unit = getCurrencyLabel()
+  const amountUnit = unit === 'Tokens' ? t('Billing quota') : unit
   const usage = isDisplayableLogType(log.type)
+  const withHistoricalAmount =
+    log.type === LOG_TYPE_ENUM.CONSUME || log.type === LOG_TYPE_ENUM.REFUND
+  const historicalAmount = other?.money_snapshot?.amount ?? ''
+  const hasHistoricalAmount = /^-?\d+(?:\.\d+)?$/.test(historicalAmount)
   const cacheWrite =
     (other?.cache_creation_tokens_5m ?? 0) +
       (other?.cache_creation_tokens_1h ?? 0) ||
@@ -86,10 +99,20 @@ export function getLogCsvRow(
     usage ? String(log.completion_tokens ?? 0) : '',
     usage ? String(other?.cache_tokens ?? 0) : '',
     usage ? String(cacheWrite) : '',
-    usage ? formatLogQuota(log.quota ?? 0) : '',
+    usage
+      ? formatBillQuota(loggedChargeQuota(log), 'en-US', false).replaceAll(
+          ',',
+          ''
+        )
+      : '',
+    usage ? amountUnit : '',
     isTimingLogType(log.type) ? `${log.use_time ?? 0}s` : '',
     log.ip ?? '',
     log.request_id ?? '',
+    withHistoricalAmount && hasHistoricalAmount ? historicalAmount : '',
+    withHistoricalAmount && !hasHistoricalAmount
+      ? t('Historical exchange rate unavailable')
+      : '',
     renderLogContent(other, t) ?? log.content ?? '',
   ]
 }

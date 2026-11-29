@@ -46,6 +46,7 @@ import { Wallet } from '@/features/wallet'
 import { toIntlLocale } from '@/i18n/languages'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { formatBillQuota } from '@/lib/billing-amount'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
@@ -60,6 +61,7 @@ import {
   ResellerOwnProfile,
 } from '../agent-account-page'
 import { resellerAgentSearchSchema } from '../agent-status'
+import { ResellerBillingTable } from '../billing-page'
 import { ResellerConfigEditor } from '../config-editor'
 import { ResellerCreateDialog } from '../create-account-dialog'
 import { guardResellerRoute, resellerSidebar } from '../navigation'
@@ -111,6 +113,60 @@ function provider() {
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   )
 }
+
+it('shows a reservation release without a customer charge and keeps an actual refund visible', async () => {
+  const row = {
+    customer_id: 3,
+    model: 'billing-test-model',
+    kind: 'refund',
+    occurred_at: 1790784000,
+    spend_delta: 0,
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        projection_revision: 1,
+        until: 1790784001,
+        next_cursor: 0,
+        items: [
+          {
+            ...row,
+            id: 1,
+            request_id: 'canceled-request',
+            activity_kind: 'release',
+            customer_delta: 0,
+          },
+          {
+            ...row,
+            id: 2,
+            request_id: 'refunded-request',
+            activity_kind: 'refund',
+            customer_delta: -500000,
+          },
+        ],
+      },
+    },
+  })
+  const router = createRouter({
+    routeTree: createRootRoute({ component: ResellerBillingTable }),
+    history: createMemoryHistory(),
+  })
+  render(<RouterProvider router={router} />, { wrapper: provider() })
+
+  const release = within(
+    await screen.findByRole('row', { name: /canceled-request/ })
+  )
+  const chargeColumn = screen
+    .getAllByRole('columnheader')
+    .findIndex((header) => header.textContent === 'Customer amount')
+  expect(chargeColumn).toBeGreaterThanOrEqual(0)
+  expect(release.getByText('Reservation released')).toBeInTheDocument()
+  expect(release.getAllByRole('cell')[chargeColumn]).toHaveTextContent('—')
+  const refund = within(screen.getByRole('row', { name: /refunded-request/ }))
+  expect(refund.getByText('Refund')).toBeInTheDocument()
+  expect(refund.getAllByRole('cell')[chargeColumn]).toHaveTextContent(/[-−]/)
+})
 
 it('shows the localized email conflict on the customer form and accepts a replacement email', async () => {
   const i18n = createInstance()
@@ -1296,6 +1352,15 @@ it('restricted customer wallet requests no payment or subscription endpoints', a
   expect(await screen.findByText('Current Balance')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Order History' })).toBeVisible()
   expect(screen.queryByText('Top Up')).not.toBeInTheDocument()
+  const walletActivity = screen.getByRole('button', { name: 'Wallet activity' })
+  await userEvent.click(walletActivity)
+  expect(walletActivity).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'Filters' })).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Order History' })
+  ).not.toBeInTheDocument()
+  await userEvent.click(walletActivity)
+  expect(screen.getByRole('button', { name: 'Order History' })).toBeVisible()
   expect(get.mock.calls.map(([path]) => path)).toContain('/api/user/self')
   expect(get.mock.calls.map(([path]) => path)).not.toEqual(
     expect.arrayContaining(['/api/user/topup/info'])
@@ -1538,7 +1603,7 @@ it.each(['zhCN', 'zhTW', 'en', 'fr', 'ja', 'ru', 'vi', 'invalid_locale!'])(
       })
     ).toBeVisible()
     expect(
-      screen.getByText(formatQuotaWithCurrency(1234567890, { locale }), {
+      screen.getByText(formatBillQuota(1234567890, locale), {
         normalizer: (value) => value,
       })
     ).toBeVisible()

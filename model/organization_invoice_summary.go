@@ -43,6 +43,7 @@ type OrganizationInvoicePeriodSummary struct {
 	OrganizationStatsRetryState `gorm:"embedded"`
 	Priority                    int                              `json:"-"`
 	WalletDependencyPending     bool                             `json:"wallet_dependency_pending"`
+	WalletBuildVersion          int                              `json:"-" gorm:"not null;default:0"`
 	Id                          int64                            `json:"id" gorm:"primaryKey"`
 	OrganizationId              int                              `json:"organization_id" gorm:"not null;uniqueIndex:idx_org_invoice_summary_period,priority:1"`
 	PeriodStart                 int64                            `json:"period_start" gorm:"not null;uniqueIndex:idx_org_invoice_summary_period,priority:2"`

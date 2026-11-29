@@ -114,14 +114,6 @@ export function PersonalPricingHistory() {
   )
 }
 
-export function OrdinaryPersonalPricingHistory() {
-  return (
-    <div className='px-4 pb-6 md:px-6'>
-      <PersonalPricingHistory />
-    </div>
-  )
-}
-
 function PersonalRatioLabel(props: { min: string; max: string }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)

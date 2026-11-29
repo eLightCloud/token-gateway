@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import assert from 'node:assert/strict'
 
 import { QueryClient } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { describe, test, expect } from 'vitest'
@@ -58,11 +58,13 @@ async function renderFilters(props: {
 }) {
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: { en: { translation: en } } })
-  return render(
+  const view = render(
     <I18nextProvider i18n={i18n}>
       <FiltersHarness {...props} />
     </I18nextProvider>
   )
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  return view
 }
 
 describe('usage filters options directory', () => {

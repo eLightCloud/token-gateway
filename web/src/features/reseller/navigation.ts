@@ -63,7 +63,7 @@ export function resellerSidebar(
             icon: ReceiptText,
           },
           {
-            title: t('Procurement ledger'),
+            title: t('Agent statement'),
             url: '/reseller/procurement',
             icon: ReceiptText,
           },

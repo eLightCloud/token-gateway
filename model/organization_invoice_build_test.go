@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/glebarez/sqlite"
 	"gorm.io/driver/clickhouse"
@@ -1665,6 +1666,29 @@ func TestOrganizationInvoiceFundingBatchAndClassifications(t *testing.T) {
 	deleted, err := organizationInvoiceWalletSourceHash(fresh, scopes, days[1])
 	require.NoError(t, err)
 	assert.NotEqual(t, after, deleted, "deletions invalidate the next pass")
+	t.Run("rebuilds_cached_wallet_when_a_used_code_was_soft_deleted", func(t *testing.T) {
+		day := days[0]
+		ctx, err := prepareOrganizationInvoiceSources(t.Context(), org, period)
+		require.NoError(t, err)
+		before, err := organizationInvoiceWalletRange(ctx, org, scopes, day, nil)
+		require.NoError(t, err)
+		// Before the upgrade, a cleaned-up code had the same cache hash and
+		// wallet contribution as an absent code.
+		code := Redemption{Key: fmt.Sprintf("%032x", 4149), Status: common.RedemptionCodeStatusUsed, Quota: 37, RedeemedTime: day.start + 1, UsedUserId: 10}
+		require.NoError(t, DB.Create(&code).Error)
+		require.NoError(t, DB.Delete(&code).Error)
+		ctx, err = prepareOrganizationInvoiceSources(t.Context(), org, period)
+		require.NoError(t, err)
+		metrics := &OrganizationInvoiceCoverageMetrics{}
+		rebuilt, err := organizationInvoiceWalletRange(ctx, org, scopes, day, metrics)
+		require.NoError(t, err)
+		assert.EqualValues(t, before[10].OtherInflow+37, rebuilt[10].OtherInflow)
+		assert.Zero(t, metrics.WalletDayCacheHits)
+		reused, err := organizationInvoiceWalletRange(ctx, org, scopes, day, metrics)
+		require.NoError(t, err)
+		assert.Equal(t, rebuilt, reused)
+		assert.EqualValues(t, 1, metrics.WalletDayCacheHits)
+	})
 
 	ctx, err := prepareOrganizationInvoiceSources(context.Background(), org, period)
 	require.NoError(t, err)
@@ -2037,4 +2061,47 @@ func TestOrganizationInvoiceRecalculationReusesSplitTopology(t *testing.T) {
 	invoice, err = DecodeOrganizationInvoiceSummary(*current)
 	require.NoError(t, err)
 	assert.EqualValues(t, 105, invoice.GrossTotalQuota)
+}
+
+func TestOrganizationInvoiceFundingReadsAllowConcurrentSQLiteWrites(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "isolated.db") + "?_pragma=busy_timeout(1)&_pragma=journal_mode(WAL)&_txlock=immediate"
+	conn, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := conn.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(2)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	oldDB := DB
+	oldDialect := common.MainDatabaseType()
+	DB = conn
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() {
+		DB = oldDB
+		common.SetMainDatabaseType(oldDialect)
+	})
+	require.NoError(t, DB.Exec("CREATE TABLE foreground_writes (amount INTEGER NOT NULL)").Error)
+	require.NoError(t, DB.Exec("INSERT INTO foreground_writes VALUES (10)").Error)
+
+	probeErr := errors.New("intentional stop after the concurrent writer")
+	var writerErr error
+	require.NoError(t, conn.Callback().Query().Before("gorm:query").Register("probe_source_reader", func(query *gorm.DB) {
+		if query.Statement.Table == "users" || query.Statement.Table == "top_ups" {
+			writerErr = conn.Exec("UPDATE foreground_writes SET amount = 20").Error
+			_ = query.AddError(probeErr)
+		}
+	}))
+
+	_, err = loadOrganizationInvoiceFunding(t.Context(), []int{1}, OrganizationInvoicePeriod{StartTimestamp: 1, EndTimestamp: 2}, true)
+	require.ErrorIs(t, err, probeErr)
+	require.NoError(t, writerErr)
+
+	writerErr = nil
+	proofs := organizationInvoiceFundingProofs{
+		{start: 1, endExclusive: 3}: {ids: []int{1}},
+	}
+	err = validateOrganizationInvoiceFunding(context.WithValue(t.Context(), organizationInvoiceFundingProofKey{}, proofs))
+	require.ErrorIs(t, err, probeErr)
+	require.NoError(t, writerErr)
+	assert.NoError(t, conn.Exec("UPDATE foreground_writes SET amount = 20").Error)
 }

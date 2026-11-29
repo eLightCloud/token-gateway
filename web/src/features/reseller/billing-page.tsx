@@ -1,3 +1,4 @@
+import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,31 +17,49 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StaticDataTable } from '@/components/data-table'
+import {
+  BillingDiscountDetail,
+  BillingDiscountTotal,
+  BillingProcurementMovement,
+  billingDiscountCSVFormat,
+} from '@/components/billing/billing-discount'
+import { BillingFilterPanel } from '@/components/billing/billing-filter-panel'
+import {
+  StaticDataTable,
+  type StaticDataTableColumn,
+} from '@/components/data-table'
 import { DatePicker } from '@/components/date-picker'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
-import { beijingDateBoundaryToUnix } from '@/features/organizations/beijing-time'
+import { BillingExportButton } from '@/features/billing-export/report-export-button'
+import { BillingStatement } from '@/features/billing-statements/billing-statement'
+import {
+  beijingDateBoundaryToUnix,
+  formatTimestampInBeijingTime,
+} from '@/features/organizations/beijing-time'
 import { toIntlLocale } from '@/i18n/languages'
-import { api } from '@/lib/api'
-import { formatQuotaWithCurrency } from '@/lib/currency'
+import { formatBillQuota } from '@/lib/billing-amount'
 import dayjs from '@/lib/dayjs'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { resellerKey, resellerRequest, type BillingPage } from './api'
-import { formatPersonalRatio } from './format'
+import {
+  resellerKey,
+  resellerRequest,
+  type BillingPage,
+  type BillingRow,
+} from './api'
 import { useResellerFilter } from './search'
 import {
   ProcurementSummary,
   ResellerQueryStatus,
-  ResellerTimestamp,
 } from './shared'
 import { ResellerUsageFacts } from './usage-facts'
 
@@ -51,6 +70,7 @@ export function ResellerBillingTable({
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const refundActivityLabel = `${t('Post-settlement refunds')} / ${t('Reservation released')}`
   const userID = useAuthStore((s) => s.auth.user?.id)
   const endpoint = procurement
     ? '/api/reseller/self/procurement/events'
@@ -71,6 +91,7 @@ export function ResellerBillingTable({
     Math.floor(Date.now() / 1000) + 1
   )
   const params = new URLSearchParams({
+    format: billingDiscountCSVFormat,
     customer_id: String(Number(customer) || 0),
     posting,
     from: String(
@@ -106,151 +127,299 @@ export function ResellerBillingTable({
       return resellerRequest<BillingPage>(`${endpoint}?${liveParams}`)
     },
   })
-  const download = useMutation({
-    meta: { errorToast: false },
-    mutationFn: async () => {
-      const exportParams = new URLSearchParams(params)
-      exportParams.set('after', '0')
-      if (query.data) {
-        exportParams.set(
-          'projection_revision',
-          String(query.data.projection_revision)
-        )
-        exportParams.set('until', String(query.data.until))
-      }
-      const response = await api.get(`${endpoint}/export?${exportParams}`, {
-        responseType: 'blob',
-      })
-      const url = URL.createObjectURL(response.data as Blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = 'reseller-billing.csv'
-      link.click()
-      URL.revokeObjectURL(url)
+  const exportParams = new URLSearchParams(params)
+  exportParams.set('after', '0')
+  exportParams.set('format', billingDiscountCSVFormat)
+  if (query.data) {
+    exportParams.set(
+      'projection_revision',
+      String(query.data.projection_revision)
+    )
+    exportParams.set('until', String(query.data.until))
+  }
+  const summary = query.data?.discount_summary
+  const money = (value: number) => formatBillQuota(value, locale)
+  const totals: [string, number][] = []
+  if (summary && !summary.customer_discount.unknown_scope) {
+    if (procurement) {
+      totals.push(
+        [t('Settlement amount'), summary.procurement_spend ?? 0],
+        [t('Settlement refund amount'), summary.procurement_return ?? 0],
+        [t('Net settlement amount'), summary.procurement]
+      )
+    }
+    totals.push(
+      [t('Confirmed consumption'), summary.confirmed],
+      [t('Post-settlement refunds'), summary.refund],
+      [t('Net consumption'), summary.net]
+    )
+  }
+  const procurementColumns: StaticDataTableColumn<BillingRow>[] = [
+    {
+      id: 'procurement',
+      header: t('Settlement amount'),
+      cell: (row) => (
+        <BillingProcurementMovement
+          kind={row.activity_kind}
+          value={row.spend_delta}
+          format={money}
+        />
+      ),
     },
-  })
+    {
+      id: 'procurement-discount',
+      header: t('Settlement discount amount'),
+      cell: (row) => (
+        <BillingDiscountDetail
+          procurement
+          kind={row.activity_kind}
+          status={row.pricing_status}
+          price={row.procurement_pricing}
+          format={(value) => formatBillQuota(value, locale)}
+        />
+      ),
+    },
+    {
+      id: 'margin',
+      header: t('Billing difference'),
+      cell: (row) =>
+        row.activity_kind === 'reserve' ||
+        row.activity_kind === 'release' ||
+        row.margin == null
+          ? '—'
+          : money(row.margin),
+    },
+  ]
   return (
-    <div className='space-y-4'>
+    <div className='space-y-2'>
+      <p className='text-muted-foreground text-xs'>
+        <BillingAmountBasis />
+      </p>
       {procurement && query.data && (
-        <ProcurementSummary account={query.data.account} />
+        <ProcurementSummary account={query.data.account} compact />
       )}
-      <div className='flex flex-wrap items-end gap-3'>
-        <div className='space-y-2'>
-          <Label htmlFor='billing-customer'>{t('Customer ID')}</Label>
-          <Input
-            id='billing-customer'
-            type='number'
-            min='1'
-            value={customer}
-            onChange={(event) => {
-              setCustomer(event.target.value)
-              setAfter(0)
-              setProjectionRevision(undefined)
-            }}
-          />
+      {summary ? (
+        <dl className='grid grid-cols-2 gap-2 rounded-lg border px-3 py-2 text-sm md:grid-cols-4'>
+          {totals.map(([label, value]) => (
+            <div key={label}>
+              <dt className='text-muted-foreground'>{label}</dt>
+              <dd className='font-semibold tabular-nums'>{money(value)}</dd>
+            </div>
+          ))}
+          {procurement ? (
+            <div>
+              <dt className='text-muted-foreground'>
+                {t('Settlement discount amount')}
+              </dt>
+              <dd>
+                <BillingDiscountTotal
+                  procurement
+                  coverage={summary.procurement_discount}
+                  format={money}
+                />
+              </dd>
+            </div>
+          ) : null}
+          {procurement && totals.length > 0 ? (
+            <div>
+              <dt className='text-muted-foreground'>
+                {t('Billing difference')}
+              </dt>
+              <dd className='font-semibold tabular-nums'>
+                {money(summary.net - summary.procurement)}
+              </dd>
+            </div>
+          ) : null}
+          <div>
+            <dt className='text-muted-foreground'>{t('Customer discount amount')}</dt>
+            <dd>
+              <BillingDiscountTotal
+                coverage={summary.customer_discount}
+                format={money}
+              />
+            </dd>
+          </div>
+        </dl>
+      ) : null}
+      <BillingFilterPanel
+        dateRange={
+          startDay || endDay
+            ? `${startDay || '—'} – ${endDay || '—'}`
+            : undefined
+        }
+        activeCount={
+          [customer, posting, requestID, model, kind].filter(Boolean).length
+        }
+        actions={
+          <>
+            <Button
+              variant='outline'
+              onClick={() => {
+                setAfter(0)
+                setProjectionRevision(undefined)
+                setCutoff(Math.floor(Date.now() / 1000) + 1)
+              }}
+            >
+              {t('Refresh')}
+            </Button>
+            <BillingExportButton
+              disabled={query.isPending || query.isError}
+              report={
+                query.data
+                  ? {
+                      title: t('Export bill'),
+                      pinned: true,
+                      file: procurement
+                        ? t('Settlement details')
+                        : t('Transaction details'),
+                      range: startDay
+                        ? `${startDay} – ${endDay || formatTimestampInBeijingTime(query.data.until - 1)}`
+                        : t('All activity through {{cutoff}}', {
+                            cutoff: formatTimestampInBeijingTime(
+                              query.data.until - 1
+                            ),
+                          }),
+                      cutoff: formatTimestampInBeijingTime(
+                        query.data.until - 1
+                      ),
+                      filters: [
+                        customer && `#${customer}`,
+                        model,
+                        requestID,
+                        {
+                          reserve: t('Processing'),
+                          settle: t('Settled'),
+                          refund: refundActivityLabel,
+                        }[kind],
+                        posting &&
+                          (posting === 'posted'
+                            ? t('Posted')
+                            : t('Pending posting')),
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
+                      url: `${endpoint}/export?${exportParams}`,
+                      files: [
+                        {
+                          file: procurement ? t('Settlement details') : t('Transaction details'),
+                          url: `${endpoint}/export?${exportParams}`,
+                        },
+                        {
+                          file: procurement ? t('Settlement summary') : t('Customer bill summary'),
+                          url: `${endpoint}/export?${exportParams}&file=summary`,
+                        },
+                      ],
+                      refresh: () => {
+                        void query.refetch()
+                      },
+                    }
+                  : undefined
+              }
+            />
+          </>
+        }
+      >
+        <div className='grid items-end gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'>
+          <div className='min-w-0 space-y-1'>
+            <Label htmlFor='billing-customer'>{t('Customer ID')}</Label>
+            <Input
+              id='billing-customer'
+              type='number'
+              min='1'
+              value={customer}
+              onChange={(event) => {
+                setCustomer(event.target.value)
+                setAfter(0)
+                setProjectionRevision(undefined)
+              }}
+            />
+          </div>
+          <div className='min-w-0 space-y-1'>
+            <Label>{t('Start date (Beijing)')}</Label>
+            <DatePicker
+              placeholder={t('Start date (Beijing)')}
+              selected={startDay ? dayjs(startDay).toDate() : undefined}
+              onSelect={(date) => {
+                setStartDay(date ? dayjs(date).format('YYYY-MM-DD') : '')
+                setAfter(0)
+                setProjectionRevision(undefined)
+              }}
+            />
+          </div>
+          <div className='min-w-0 space-y-1'>
+            <Label>{t('End date (Beijing)')}</Label>
+            <DatePicker
+              placeholder={t('End date (Beijing)')}
+              selected={endDay ? dayjs(endDay).toDate() : undefined}
+              onSelect={(date) => {
+                setEndDay(date ? dayjs(date).format('YYYY-MM-DD') : '')
+                setAfter(0)
+                setProjectionRevision(undefined)
+              }}
+            />
+          </div>
+          <div className='min-w-0 space-y-1'>
+            <Label htmlFor='billing-posting'>{t('Posting status')}</Label>
+            <NativeSelect
+              className='w-full'
+              id='billing-posting'
+              value={posting}
+              onChange={(event) => {
+                setPosting(event.target.value)
+                setAfter(0)
+                setProjectionRevision(undefined)
+              }}
+            >
+              <option value=''>{t('All')}</option>
+              <option value='pending'>{t('Pending posting')}</option>
+              <option value='posted'>{t('Posted')}</option>
+            </NativeSelect>
+          </div>
+          <div className='min-w-0 space-y-1'>
+            <Label htmlFor='billing-request'>{t('Request ID')}</Label>
+            <Input
+              id='billing-request'
+              value={requestID}
+              maxLength={64}
+              onChange={(event) => {
+                setRequestID(event.target.value)
+                setAfter(0)
+                setProjectionRevision(undefined)
+              }}
+            />
+          </div>
+          <div className='min-w-0 space-y-1'>
+            <Label htmlFor='billing-model'>{t('Model')}</Label>
+            <Input
+              id='billing-model'
+              value={model}
+              onChange={(event) => {
+                setModel(event.target.value)
+                setAfter(0)
+                setProjectionRevision(undefined)
+              }}
+            />
+          </div>
+          <div className='min-w-0 space-y-1'>
+            <Label htmlFor='billing-kind'>{t('Business status')}</Label>
+            <NativeSelect
+              className='w-full'
+              id='billing-kind'
+              value={kind}
+              onChange={(event) => {
+                setKind(event.target.value)
+                setAfter(0)
+                setProjectionRevision(undefined)
+              }}
+            >
+              <option value=''>{t('All')}</option>
+              <option value='reserve'>{t('Processing')}</option>
+              <option value='settle'>{t('Settled')}</option>
+              <option value='refund'>{refundActivityLabel}</option>
+            </NativeSelect>
+          </div>
         </div>
-        <div className='space-y-2'>
-          <Label>{t('Start date (Beijing)')}</Label>
-          <DatePicker
-            placeholder={t('Start date (Beijing)')}
-            selected={startDay ? dayjs(startDay).toDate() : undefined}
-            onSelect={(date) => {
-              setStartDay(date ? dayjs(date).format('YYYY-MM-DD') : '')
-              setAfter(0)
-              setProjectionRevision(undefined)
-            }}
-          />
-        </div>
-        <div className='space-y-2'>
-          <Label>{t('End date (Beijing)')}</Label>
-          <DatePicker
-            placeholder={t('End date (Beijing)')}
-            selected={endDay ? dayjs(endDay).toDate() : undefined}
-            onSelect={(date) => {
-              setEndDay(date ? dayjs(date).format('YYYY-MM-DD') : '')
-              setAfter(0)
-              setProjectionRevision(undefined)
-            }}
-          />
-        </div>
-        <div className='space-y-2'>
-          <Label htmlFor='billing-posting'>{t('Posting status')}</Label>
-          <NativeSelect
-            id='billing-posting'
-            value={posting}
-            onChange={(event) => {
-              setPosting(event.target.value)
-              setAfter(0)
-              setProjectionRevision(undefined)
-            }}
-          >
-            <option value=''>{t('All')}</option>
-            <option value='pending'>{t('Pending posting')}</option>
-            <option value='posted'>{t('Posted')}</option>
-          </NativeSelect>
-        </div>
-        <div className='space-y-2'>
-          <Label htmlFor='billing-request'>{t('Request ID')}</Label>
-          <Input
-            id='billing-request'
-            value={requestID}
-            maxLength={64}
-            onChange={(event) => {
-              setRequestID(event.target.value)
-              setAfter(0)
-              setProjectionRevision(undefined)
-            }}
-          />
-        </div>
-        <div className='space-y-2'>
-          <Label htmlFor='billing-model'>{t('Model')}</Label>
-          <Input
-            id='billing-model'
-            value={model}
-            onChange={(event) => {
-              setModel(event.target.value)
-              setAfter(0)
-              setProjectionRevision(undefined)
-            }}
-          />
-        </div>
-        <div className='space-y-2'>
-          <Label htmlFor='billing-kind'>{t('Business status')}</Label>
-          <NativeSelect
-            id='billing-kind'
-            className='border-input bg-background h-9 rounded-md border px-3 text-sm'
-            value={kind}
-            onChange={(event) => {
-              setKind(event.target.value)
-              setAfter(0)
-              setProjectionRevision(undefined)
-            }}
-          >
-            <option value=''>{t('All')}</option>
-            <option value='reserve'>{t('Processing')}</option>
-            <option value='settle'>{t('Settled')}</option>
-            <option value='refund'>{t('Refund')}</option>
-          </NativeSelect>
-        </div>
-        <Button
-          variant='outline'
-          onClick={() => {
-            setAfter(0)
-            setProjectionRevision(undefined)
-            setCutoff(Math.floor(Date.now() / 1000) + 1)
-          }}
-        >
-          {t('Refresh')}
-        </Button>
-        <Button
-          variant='outline'
-          disabled={download.isPending}
-          onClick={() => download.mutate()}
-        >
-          {t('Export CSV')}
-        </Button>
-      </div>
-      {download.isError && <p role='alert'>{t('Export failed')}</p>}
+      </BillingFilterPanel>
       <ResellerQueryStatus
         pending={query.isPending}
         error={query.isError}
@@ -282,36 +451,58 @@ export function ResellerBillingTable({
               id: 'model',
               header: t('Model'),
               cell: (row) => (
-                <span className='block max-w-40 break-all whitespace-normal'>
+                <span className='block max-w-44 min-w-28 wrap-anywhere whitespace-normal'>
                   {row.model}
                 </span>
               ),
             },
-            {
-              id: 'channel',
-              header: t('Channel'),
-              cell: (row) => String(row.channel_id),
-            },
-            {
-              id: 'ratios',
-              header: t('Customer / procurement ratio'),
-              cell: (row) =>
-                `${formatPersonalRatio(row.customer_ratio, locale)} / ${formatPersonalRatio(row.agent_ratio, locale)}`,
-            },
+            ...(procurement ? procurementColumns : []),
             {
               id: 'usage',
               header: t('Usage'),
               cell: (row) => <ResellerUsageFacts usage={row.usage} />,
             },
             {
+              id: 'customer-discount',
+              header: t('Customer discount amount'),
+              cell: (row) => (
+                <BillingDiscountDetail
+                  kind={row.activity_kind}
+                  status={row.pricing_status}
+                  price={row.pricing}
+                  format={(value) => formatBillQuota(value, locale)}
+                />
+              ),
+            },
+            {
+              id: 'customer-charge',
+              header: t('Customer amount'),
+              cell: (row) => {
+                if (row.activity_kind === 'reserve') {
+                  return t('Pending settlement')
+                }
+                if (row.activity_kind === 'release') {
+                  return '—'
+                }
+                return money(row.customer_delta)
+              },
+            },
+            ...(!procurement ? procurementColumns : []),
+            {
+              id: 'channel',
+              header: t('Channel ID'),
+              cell: (row) => String(row.channel_id),
+            },
+            {
               id: 'business',
-              header: t('Business status'),
+              header: t('Transaction type'),
               cell: (row) =>
                 ({
-                  reserve: t('Processing'),
-                  settle: t('Settled'),
+                  reserve: t('Pending settlement'),
+                  settle: t('Consumption'),
                   refund: t('Refund'),
-                })[row.kind],
+                  release: t('Reservation released'),
+                })[row.activity_kind],
             },
             {
               id: 'posting',
@@ -319,37 +510,12 @@ export function ResellerBillingTable({
               cell: (row) =>
                 row.processed_at ? t('Posted') : t('Pending posting'),
             },
-            {
-              id: 'customer-charge',
-              header: t('Customer charge'),
-              cell: (row) =>
-                row.kind === 'reserve'
-                  ? t('Pending settlement')
-                  : formatQuotaWithCurrency(row.customer_delta, { locale }),
-            },
-            {
-              id: 'procurement',
-              header: t('Procurement expense'),
-              cell: (row) =>
-                row.kind === 'reserve'
-                  ? t('Pending settlement')
-                  : formatQuotaWithCurrency(row.spend_delta, { locale }),
-            },
-            {
-              id: 'margin',
-              header: t('Billing difference'),
-              cell: (row) =>
-                row.kind === 'reserve'
-                  ? '—'
-                  : formatQuotaWithCurrency(row.margin ?? 0, { locale }),
-            },
             ...(procurement
               ? [
                   {
                     id: 'reservation',
                     header: t('Reservation change'),
-                    cell: (row: import('./api').BillingRow) =>
-                      formatQuotaWithCurrency(row.reserve_delta, { locale }),
+                    cell: (row: BillingRow) => money(row.reserve_delta),
                   },
                 ]
               : []),
@@ -357,7 +523,7 @@ export function ResellerBillingTable({
               id: 'request',
               header: t('Request ID'),
               cell: (row) => (
-                <span className='block max-w-40 break-all whitespace-normal'>
+                <span className='block max-w-44 min-w-28 wrap-anywhere whitespace-normal'>
                   {row.request_id}
                 </span>
               ),
@@ -366,15 +532,20 @@ export function ResellerBillingTable({
               id: 'original',
               header: t('Original operation'),
               cell: (row) => (
-                <span className='block max-w-40 break-all whitespace-normal'>
+                <span className='block max-w-44 min-w-28 wrap-anywhere whitespace-normal'>
                   {row.original_operation_id || '—'}
                 </span>
               ),
             },
             {
               id: 'time',
-              header: t('Business time'),
-              cell: (row) => <ResellerTimestamp value={row.occurred_at} />,
+              header: t('Business time (Beijing time)'),
+              cell: (row) => formatTimestampInBeijingTime(row.occurred_at),
+            },
+            {
+              id: 'posting-time',
+              header: t('Posting time (Beijing time)'),
+              cell: (row) => row.processed_at ? formatTimestampInBeijingTime(row.processed_at) : '—',
             },
           ]}
         />
@@ -408,11 +579,23 @@ export function ResellerBillingTable({
 
 export function ResellerBillingPage() {
   const { t } = useTranslation()
+  const [confirmed, setConfirmed] = useState(false)
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('Customer billing')}</SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <Button variant='outline' onClick={() => setConfirmed(!confirmed)}>
+          {confirmed
+            ? t('Recorded transaction activity')
+            : t('Confirmed billing statement')}
+        </Button>
+      </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <ResellerBillingTable />
+        {confirmed ? (
+          <BillingStatement view='agent' />
+        ) : (
+          <ResellerBillingTable />
+        )}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

@@ -38,7 +38,7 @@ const i18nKeys = {
   'Dynamic Pricing': 'Dynamic Pricing',
   'Matched Tier': 'Matched Tier',
   'Group Ratio': 'Group Ratio',
-  'Total Cost': 'Total Cost',
+  'Recorded consumption amount': 'Recorded consumption amount',
   'Usage parameters': 'Usage parameters',
 }
 
@@ -249,7 +249,7 @@ describe('usage facts billing details', () => {
     expect(rowValue('Matched Tier')).toBe('720P')
 
     const usageHeader = screen.getByText('Usage parameters')
-    const totalCost = screen.getByText('Total Cost')
+    const totalCost = screen.getByText('Recorded consumption amount')
     expect(
       usageHeader.compareDocumentPosition(totalCost) &
         Node.DOCUMENT_POSITION_FOLLOWING
@@ -266,7 +266,7 @@ describe('usage facts billing details', () => {
     expect(screen.queryByText('Usage parameters')).toBeNull()
     expect(screen.queryByText('resolution')).toBeNull()
     expect(screen.queryByText('seconds')).toBeNull()
-    expect(screen.getByText('Total Cost')).toBeInTheDocument()
+    expect(screen.getByText('Recorded consumption amount')).toBeInTheDocument()
   })
 
   test('does not render usage parameter rows when usage_facts is empty', () => {
@@ -280,7 +280,7 @@ describe('usage facts billing details', () => {
     expect(screen.queryByText('Usage parameters')).toBeNull()
     expect(screen.queryByText('resolution')).toBeNull()
     expect(screen.queryByText('seconds')).toBeNull()
-    expect(screen.getByText('Total Cost')).toBeInTheDocument()
+    expect(screen.getByText('Recorded consumption amount')).toBeInTheDocument()
   })
 })
 
@@ -432,12 +432,14 @@ test('shows the frozen rate and signed CNY amount for a refund', () => {
     0,
     6
   )
-  expect(screen.getByText('¥-0.073 · 1 USD = 7.3 CNY')).toBeVisible()
+  expect(screen.getByText('Historical CNY amount ¥-0.073')).toBeVisible()
+  expect(screen.getByText(/1 USD = 7.3 CNY/)).toBeVisible()
   queryClient.clear()
 })
 
 test('shows original quota when a consumption log has no rate snapshot', () => {
   const queryClient = renderDetails({})
+  expect(screen.getByText('$0.01')).toBeVisible()
   expect(screen.getByText('5,000 quota')).toBeVisible()
   expect(screen.getByText('Historical exchange rate unavailable')).toBeVisible()
   queryClient.clear()

@@ -30,6 +30,11 @@ type organizationInvoiceSnapshotModel struct {
 	Amounts []organizationInvoiceSnapshotAmount `json:"account_amounts"`
 }
 
+type organizationInvoiceSnapshotWallet struct {
+	Flow     organizationInvoiceWalletFlow     `json:"flow"`
+	Balances organizationInvoiceWalletBalances `json:"balances"`
+}
+
 func DecodeOrganizationInvoiceSummary(summary OrganizationInvoicePeriodSummary) (*OrganizationInvoice, error) {
 	if summary.Status != OrganizationInvoiceSummaryStatusReady || len(summary.Payload) == 0 {
 		return nil, errors.New("organization invoice summary is not ready")
@@ -39,10 +44,11 @@ func DecodeOrganizationInvoiceSummary(summary OrganizationInvoicePeriodSummary) 
 	// recorded zero consumption in both old and new publications.
 	snapshot := struct {
 		*OrganizationInvoice
-		Total      *int64                                `json:"gross_total_quota"`
-		Accounts   []organizationInvoiceSnapshotAccount  `json:"accounts"`
-		Categories []organizationInvoiceSnapshotCategory `json:"category_rows"`
-		Models     []organizationInvoiceSnapshotModel    `json:"model_rows"`
+		Total        *int64                                    `json:"gross_total_quota"`
+		Accounts     []organizationInvoiceSnapshotAccount      `json:"accounts"`
+		Categories   []organizationInvoiceSnapshotCategory     `json:"category_rows"`
+		Models       []organizationInvoiceSnapshotModel        `json:"model_rows"`
+		WalletQuotas map[int]organizationInvoiceSnapshotWallet `json:"wallet_quota_evidence"`
 	}{OrganizationInvoice: &invoice}
 	if err := common.Unmarshal(summary.Payload, &snapshot); err != nil {
 		return nil, fmt.Errorf("decode organization invoice summary: %w", err)
@@ -76,6 +82,10 @@ func DecodeOrganizationInvoiceSummary(summary OrganizationInvoicePeriodSummary) 
 		}
 		accountQuotas[entry.UserId] = *entry.Quota
 		entry.OrganizationInvoiceAccount.GrossQuota = *entry.Quota
+		if wallet, ok := snapshot.WalletQuotas[entry.UserId]; ok {
+			entry.Financials.Flow = &wallet.Flow
+			entry.Financials.walletBalances = &wallet.Balances
+		}
 		invoice.Accounts = append(invoice.Accounts, entry.OrganizationInvoiceAccount)
 	}
 	if accountTotal != *snapshot.Total {
@@ -140,6 +150,11 @@ func DecodeOrganizationInvoiceSummary(summary OrganizationInvoicePeriodSummary) 
 	if !maps.Equal(accountQuotas, categoryQuotas) || !maps.Equal(accountQuotas, modelQuotas) || !maps.Equal(categoryKeys, modelCategoryQuotas) {
 		return nil, errors.New("organization invoice category or model consumption does not reconcile")
 	}
+	revision := invoice.Revision
+	if revision == 0 {
+		revision = summary.Revision
+	}
+	invoice.publicationReference = organizationInvoicePublicationReference{ID: summary.Id, OrganizationID: summary.OrganizationId, Revision: revision}
 	return &invoice, nil
 }
 

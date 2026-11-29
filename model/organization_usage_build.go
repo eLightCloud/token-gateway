@@ -41,25 +41,26 @@ type OrganizationUsageTrendPoint struct {
 // snapshot. Field names match the legacy per-endpoint responses so the
 // frontend keeps its rendering components.
 type OrganizationUsageSummaryPayload struct {
-	HistoricalAmounts  *HistoricalBillTotals          `json:"historical_amounts,omitempty"`
-	TotalQuota         int64                          `json:"total_quota"`
-	RequestCount       int64                          `json:"request_count"`
-	PromptTokens       int64                          `json:"prompt_tokens"`
-	CompletionTokens   int64                          `json:"completion_tokens"`
-	MemberCount        int                            `json:"member_count"`
-	ActiveMemberCount  int                            `json:"active_member_count"`
-	UsageUserCount     int                            `json:"usage_user_count"`
-	Trend              []OrganizationUsageTrendPoint  `json:"trend"`
-	Members            []OrganizationBillingDimension `json:"members"`
-	Models             []OrganizationBillingDimension `json:"models"`
-	Channels           []OrganizationBillingDimension `json:"channels"`
-	ModelsTruncated    bool                           `json:"models_truncated"`
-	ChannelsTruncated  bool                           `json:"channels_truncated"`
-	CoveredUntil       int64                          `json:"covered_until"`
-	RangeStart         int64                          `json:"range_start"`
-	RangeEnd           int64                          `json:"range_end"`
-	GeneratedAt        int64                          `json:"generated_at"`
-	CalculationVersion int                            `json:"calculation_version"`
+	HistoricalAmountCoverage *OrganizationUsageHistoricalCoverage `json:"historical_amount_coverage,omitempty"`
+	HistoricalAmounts        *HistoricalBillTotals                `json:"historical_amounts,omitempty"`
+	TotalQuota               int64                                `json:"total_quota"`
+	RequestCount             int64                                `json:"request_count"`
+	PromptTokens             int64                                `json:"prompt_tokens"`
+	CompletionTokens         int64                                `json:"completion_tokens"`
+	MemberCount              int                                  `json:"member_count"`
+	ActiveMemberCount        int                                  `json:"active_member_count"`
+	UsageUserCount           int                                  `json:"usage_user_count"`
+	Trend                    []OrganizationUsageTrendPoint        `json:"trend"`
+	Members                  []OrganizationBillingDimension       `json:"members"`
+	Models                   []OrganizationBillingDimension       `json:"models"`
+	Channels                 []OrganizationBillingDimension       `json:"channels"`
+	ModelsTruncated          bool                                 `json:"models_truncated"`
+	ChannelsTruncated        bool                                 `json:"channels_truncated"`
+	CoveredUntil             int64                                `json:"covered_until"`
+	RangeStart               int64                                `json:"range_start"`
+	RangeEnd                 int64                                `json:"range_end"`
+	GeneratedAt              int64                                `json:"generated_at"`
+	CalculationVersion       int                                  `json:"calculation_version"`
 }
 
 type organizationUsageSums struct {

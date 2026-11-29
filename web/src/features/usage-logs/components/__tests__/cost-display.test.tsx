@@ -136,7 +136,7 @@ describe('log cost display', () => {
       showBillingSource: true,
     })
 
-    const amount = screen.getByText('$4,294.9673')
+    const amount = screen.getByText('$4,294.967294')
     expect(amount).toBeVisible()
     expect(amount).toHaveClass('whitespace-nowrap')
     expect(amount.closest('[data-slot="status-badge"]')).toHaveClass(

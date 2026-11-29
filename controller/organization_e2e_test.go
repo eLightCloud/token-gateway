@@ -1001,7 +1001,10 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 	fixture, router := setupOrganizationE2E(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	go func() { defer close(stopped); service.RunSystemTaskRunner(ctx) }()
+	go func() {
+		defer close(stopped)
+		service.RunSystemTaskRunner(model.WithOrganizationStatsAdmission(ctx, func() bool { return true }))
+	}()
 	t.Cleanup(func() { cancel(); <-stopped })
 
 	organizationId := fixture.Organization.Id
@@ -1460,6 +1463,12 @@ func TestOrganizationE2EUsageSnapshotScopesAndChannelProjection(t *testing.T) {
 	assert.Contains(t, exportResponse.Body.String(), "消费额度(quota),420")
 	assert.Contains(t, exportResponse.Body.String(), "已记录金额小计（CNY）,"+money.Amount+"00")
 	assert.Contains(t, exportResponse.Body.String(), "缺少历史汇率的明细数,2")
+	displayExport := performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, exportURL+"&format="+service.BillingDisplayCSVFormat, nil)
+	require.Equal(t, "text/csv; charset=utf-8", displayExport.Header().Get("Content-Type"))
+	assert.Contains(t, displayExport.Body.String(), "计费额度,420")
+	assert.Contains(t, displayExport.Body.String(), "已记录金额小计（CNY）,"+money.Amount+"00")
+	assert.NotContains(t, displayExport.Body.String(), "消费额度(quota)")
+	assert.NotContains(t, displayExport.Body.String(), "# 消费明细")
 	previousRate := operation_setting.USDExchangeRate
 	t.Cleanup(func() { operation_setting.USDExchangeRate = previousRate })
 	operation_setting.USDExchangeRate = 9

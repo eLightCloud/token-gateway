@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -36,7 +34,8 @@ func (organizationInvoiceBuildHandler) Type() string {
 }
 
 func (organizationInvoiceBuildHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
-	runClaimedOrganizationInvoiceBuildTask(ctx, task, runnerID)
+	gate := newBillingReportAdmission()
+	runClaimedOrganizationInvoiceBuildTask(ctx, task, runnerID, func() bool { return model.OrganizationStatsAdmitted(ctx, gate.available) })
 }
 
 // The generic scheduler recreates expired tasks whenever persisted work remains.
@@ -74,7 +73,20 @@ func EnqueueOrganizationInvoiceBuild() {
 // remaining months advance in period order. Round-robin selection keeps one
 // organization from starving others. The loop exits with one
 // re-scan first, so a registration racing the exit still gets processed.
-func runClaimedOrganizationInvoiceBuildTask(ctx context.Context, task *model.SystemTask, runnerID string) {
+func runClaimedOrganizationInvoiceBuildTask(ctx context.Context, task *model.SystemTask, runnerID string, admit func() bool) {
+	if !admit() {
+		cursor, err := organizationStatsLastOrganization(ctx, task)
+		if err != nil {
+			_ = model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusFailed, nil, err.Error())
+			return
+		}
+		if err := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, map[string]any{
+			"resource_admitted": false, "last_organization_id": cursor,
+		}, ""); err != nil {
+			logSystemTaskLockError(ctx, task, err)
+		}
+		return
+	}
 	// One heavy execution unit per database: the pass holds the shared
 	// statistics permit, so a pending usage or model-preparation build waits
 	// for the scheduler instead of scanning alongside this pass. Busy ends the
@@ -129,7 +141,11 @@ func runClaimedOrganizationInvoiceBuildTask(ctx context.Context, task *model.Sys
 		lastOrganizationId = item.Summary.OrganizationId
 		processed++
 		itemCtx := model.WithOrganizationStatsRetry(leaseCtx, item.Summary.OrganizationStatsRetryState, item.Summary.Revision)
+		itemCtx = model.WithOrganizationStatsAdmission(itemCtx, admit)
 		didPublish, didYield := runOrganizationInvoiceBuildItem(itemCtx, item)
+		if didYield && itemCtx.Err() == nil && !admit() {
+			model.RecordOrganizationStatsYield(itemCtx, model.ErrOrganizationStatsResourceBusy)
+		}
 		if err := model.RecordOrganizationStatsAttempt(itemCtx, "invoice", item.Summary.Id, item.Summary.Revision, didPublish, didYield); err != nil {
 			logger.LogWarn(ctx, fmt.Sprintf("invoice retry checkpoint failed: %v", err))
 		}
@@ -243,11 +259,7 @@ func cleanupOrganizationInvoiceShardsOnce(ctx context.Context) {
 	organizationInvoiceShardCleanupLast = time.Now()
 }
 
-// organizationInvoiceDailyHandler registers the fixed-cutoff snapshot work for
-// the gray-scaled organizations once per hour: month start through yesterday,
-// or the previous full month on the first day of a month. Registration is
-// idempotent per range, so an interrupted schedule catches up on the next pass
-// and repeated scheduling never duplicates a generation.
+// organizationInvoiceDailyHandler walks all billable organizations in bounded passes.
 type organizationInvoiceDailyHandler struct{}
 
 func (organizationInvoiceDailyHandler) Type() string {
@@ -260,7 +272,7 @@ func (organizationInvoiceDailyHandler) Enabled() bool {
 }
 
 func (organizationInvoiceDailyHandler) Interval() time.Duration {
-	return organizationInvoiceMaintenanceInterval
+	return time.Minute
 }
 
 func (organizationInvoiceDailyHandler) NewPayload() any { return nil }
@@ -268,72 +280,22 @@ func (organizationInvoiceDailyHandler) NewPayload() any { return nil }
 func (organizationInvoiceDailyHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	cleanupOrganizationInvoiceShardsOnce(ctx)
 	cleanupOrganizationUsageArtifactsOnce(ctx)
-	organizationIds := organizationInvoiceDailyOrganizationIds()
-	if model.OrganizationInvoiceBuildPaused() {
-		organizationIds = nil
-	}
+	cursor, err := organizationStatsLastOrganization(ctx, task)
 	registered := 0
-	now := time.Now()
-	for _, organizationId := range organizationIds {
-		if ctx.Err() != nil {
-			return
-		}
-		if _, err := model.GetOrganizationById(organizationId); err != nil {
-			continue
-		}
-		target, _, err := model.FixedCutoffOrganizationInvoicePeriod(now)
-		if err != nil {
-			continue
-		}
-		periods, err := organizationInvoiceChainPeriods(organizationId, target)
-		if err != nil {
-			logger.LogWarn(ctx, fmt.Sprintf("organization invoice daily chain resolution failed: org=%d err=%v", organizationId, err))
-			continue
-		}
-		touched := false
-		for _, period := range periods {
-			_, needsBuild, err := model.RegisterOrganizationInvoiceSummary(organizationId, period, false, common.GetTimestamp())
-			if err != nil {
-				logger.LogWarn(ctx, fmt.Sprintf("organization invoice daily registration failed: org=%d err=%v", organizationId, err))
-				continue
-			}
-			if needsBuild {
-				touched = true
-			}
-		}
-		if touched {
-			registered++
-		}
+	admitted := err == nil && !model.OrganizationInvoiceBuildPaused() && newBillingReportAdmission().available()
+	if admitted {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		cursor, registered, err = registerOrganizationInvoiceSchedule(ctx, time.Now(), cursor)
+		cancel()
 	}
 	if registered > 0 {
 		EnqueueOrganizationInvoiceBuild()
 	}
-	if err := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, map[string]any{
-		"organizations_registered": registered,
-	}, ""); err != nil {
-		common.SysLog(fmt.Sprintf("system task %s failed to persist result: %v", task.TaskID, err))
+	result := map[string]any{"last_organization_id": cursor, "organizations_registered": registered, "resource_admitted": admitted}
+	if err != nil {
+		result["deferred"] = err.Error()
 	}
-}
-
-// organizationInvoiceDailyOrganizationIds parses the gray-scale allowlist.
-// Daily snapshot scheduling stays disabled until the operator lists
-// organization ids in ORGANIZATION_INVOICE_DAILY_ORGS (comma separated), which
-// is how the rollout starts with organization 1 instead of every tenant.
-func organizationInvoiceDailyOrganizationIds() []int {
-	raw := strings.TrimSpace(common.GetEnvOrDefaultString("ORGANIZATION_INVOICE_DAILY_ORGS", ""))
-	if raw == "" {
-		return nil
+	if err := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, result, ""); err != nil {
+		logSystemTaskLockError(ctx, task, err)
 	}
-	ids := make([]int, 0, 4)
-	for part := range strings.SplitSeq(raw, ",") {
-		id, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil || id <= 0 {
-			continue
-		}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	return ids
 }

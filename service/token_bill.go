@@ -1,14 +1,13 @@
 package service
 
 import (
+	"context"
 	"encoding/csv"
 	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/model"
 )
-
-const tokenBillExportPageSize = 1000
 
 func GetTokenBillSummary(filters model.TokenBillFilters) (*model.TokenBillSummary, error) {
 	return model.GetTokenBillSummary(filters)
@@ -23,7 +22,12 @@ func GetTokenBillGroups(filters model.TokenBillFilters, dimension string, page i
 }
 
 func WriteTokenBillCSV(writer *csv.Writer, filters model.TokenBillFilters, amountFormatter BillingExportAmountFormatter) error {
-	if err := writer.Write([]string{
+	return WriteTokenBillCSVWithContext(context.Background(), writer, filters, amountFormatter, time.Local)
+}
+
+func WriteTokenBillCSVWithContext(ctx context.Context, writer *csv.Writer, filters model.TokenBillFilters, amountFormatter BillingExportAmountFormatter, zone *time.Location, formats ...bool) error {
+	display := len(formats) > 0 && formats[0]
+	headers := []string{
 		"时间",
 		"账单类型",
 		"Request ID",
@@ -45,31 +49,52 @@ func WriteTokenBillCSV(writer *csv.Writer, filters model.TokenBillFilters, amoun
 		"历史汇率（1 USD 对应 CNY）",
 		"历史计费金额（CNY，退款为负）",
 		HistoricalBillAmountSourceColumn,
-	}); err != nil {
+	}
+	customer := filters.Perspective == model.TokenBillPerspectiveCustomer
+	if display {
+		headers[1], headers[15], headers[16] = "交易类型", "日志记录金额", "金额单位"
+		if customer {
+			headers = append(headers, "优惠金额", "计价说明")
+		} else {
+			headers[15] = "平台记录消费金额"
+		}
+		headers = append(headers, "历史换算说明")
+	} else if filters.DiscountExport {
+		if customer {
+			headers = append(headers, BillingHistoricalConversionColumn)
+			headers = append(headers, BillingDiscountCSVHeaders(false)...)
+		} else {
+			headers[15] = "平台记录消费"
+			headers[17] = "平台记录消费（原始额度）"
+			headers[19] = "平台记录消费（历史 CNY）"
+		}
+	}
+	if err := writer.Write(headers); err != nil {
 		return err
 	}
 
-	for page := 1; ; page++ {
-		entries, err := model.GetTokenBillEntries(filters, page, tokenBillExportPageSize)
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries.Items {
+	if err := model.ScanTokenBillExport(ctx, filters, func(entries []model.TokenBillEntry) error {
+		for _, entry := range entries {
 			amount, rate, cny := amountFormatter.HistoricalRow(entry.MoneySnapshot, int64(entry.Quota))
-			if err := writer.Write([]string{
-				time.Unix(entry.CreatedAt, 0).Format("2006-01-02 15:04:05"),
+			source := amountFormatter.HistoricalBillAmountSource(rate)
+			if display {
+				amount = amountFormatter.Amount(int64(entry.Quota))
+				source = "按当前显示设置换算"
+			}
+			record := []string{
+				time.Unix(entry.CreatedAt, 0).In(zone).Format("2006-01-02 15:04:05"),
 				model.TokenBillTypeLabel(entry.Type),
-				entry.RequestId,
-				entry.UpstreamRequestId,
-				entry.OrganizationName,
+				BillingCSVText(entry.RequestId),
+				BillingCSVText(entry.UpstreamRequestId),
+				BillingCSVText(entry.OrganizationName),
 				strconv.Itoa(entry.UserId),
-				entry.Username,
+				BillingCSVText(entry.Username),
 				strconv.Itoa(entry.TokenId),
-				entry.TokenName,
-				entry.ModelName,
+				BillingCSVText(entry.TokenName),
+				BillingCSVText(entry.ModelName),
 				strconv.Itoa(entry.ChannelId),
-				entry.ChannelName,
-				entry.ChannelAPIAddress,
+				BillingCSVText(entry.ChannelName),
+				BillingCSVText(entry.ChannelAPIAddress),
 				strconv.Itoa(entry.PromptTokens),
 				strconv.Itoa(entry.CompletionTokens),
 				amount,
@@ -77,14 +102,29 @@ func WriteTokenBillCSV(writer *csv.Writer, filters model.TokenBillFilters, amoun
 				strconv.Itoa(entry.Quota),
 				rate,
 				cny,
-				amountFormatter.HistoricalBillAmountSource(rate),
-			}); err != nil {
+				source,
+			}
+			if display {
+				if customer {
+					discount, note := BillingDisplayDiscountCSV(entry.Pricing, entry.Type, entry.PricingStatus, amountFormatter.Amount)
+					record = append(record, discount, note)
+				}
+				historicalNote := ""
+				if rate == "" {
+					historicalNote = "缺历史换算依据"
+				}
+				record = append(record, historicalNote)
+			} else if filters.DiscountExport && customer {
+				record = append(record, BillingHistoricalConversionStatus(cny != "", true))
+				record = append(record, BillingDiscountCSVValues(entry.Type, entry.PricingStatus, entry.Pricing, false)...)
+			}
+			if err := writer.Write(record); err != nil {
 				return err
 			}
 		}
-		if len(entries.Items) < tokenBillExportPageSize {
-			break
-		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	writer.Flush()
 	return writer.Error()

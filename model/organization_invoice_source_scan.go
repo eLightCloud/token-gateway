@@ -51,7 +51,9 @@ func prepareOrganizationInvoiceMemberLogEvidence(ctx context.Context, source *or
 			return err
 		}
 	}
-	if err := DB.WithContext(ctx).Model(&OrganizationInvoiceSourceCursor{}).Where("organization_id = ? AND user_id = ?", org, userId).Update("read_head", gorm.Expr("CASE WHEN read_head < ? THEN ? ELSE read_head END", source.logId, source.logId)).Error; err != nil {
+	if err := DB.WithContext(ctx).Model(&OrganizationInvoiceSourceCursor{}).
+		Where("organization_id = ? AND user_id = ? AND (read_head IS NULL OR read_head < ?)", org, userId, source.logId).
+		Update("read_head", source.logId).Error; err != nil {
 		return err
 	}
 	if err := DB.WithContext(ctx).Where("organization_id = ? AND user_id = ?", org, userId).First(&cursor).Error; err != nil {
@@ -182,6 +184,23 @@ func prepareOrganizationInvoiceMemberLogEvidence(ctx context.Context, source *or
 			}
 		}
 
+		var checkpoint *OrganizationInvoiceDayCache
+		if len(candidates) > 0 {
+			lo, hi := candidates[0].CreatedAt, candidates[0].CreatedAt
+			for _, r := range candidates {
+				lo = min(lo, r.CreatedAt)
+				hi = max(hi, r.CreatedAt)
+			}
+			b, err := common.Marshal(candidates)
+			if err != nil {
+				return err
+			}
+			scopeHash := fmt.Sprintf("%s:%d:%d", organizationInvoiceTaskAssociationScope, userId, cursor.LogId)
+			if cursor.prefix {
+				scopeHash = fmt.Sprintf("%s:%d:prefix:%d:%d", organizationInvoiceTaskAssociationScope, userId, cursor.PrefixUntil, cursor.LogId)
+			}
+			checkpoint = &OrganizationInvoiceDayCache{SourceStartId: cursor.LogId, LogId: last, OrganizationId: org, StartAt: lo, EndAt: hi + 1, ScopeHash: scopeHash, Version: OrganizationInvoiceSummaryCalculationVersion, TaskEvidence: b}
+		}
 		err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if source.owner != nil {
 				var current OrganizationInvoicePeriodSummary
@@ -206,7 +225,7 @@ func prepareOrganizationInvoiceMemberLogEvidence(ctx context.Context, source *or
 			// Lock/update summaries before cache rows, matching invalidation
 			// and publication; never hold a day row while waiting on a bill.
 			if earliest > 0 {
-				if err := tx.Model(&OrganizationInvoicePeriodSummary{}).Where("organization_id = ? AND status = ? AND period_end >= ?", org, OrganizationInvoiceSummaryStatusReady, earliest).Where("source_as_of >= ? OR source_as_of = 0", firstChangedAt).Where("log_high_watermark IS NULL OR log_high_watermark < ?", maxChanged).Updates(map[string]any{"status": OrganizationInvoiceSummaryStatusInvalidated, "payload": nil, "wallet_payload": nil, "error": "late source evidence", "updated_at": common.GetTimestamp()}).Error; err != nil {
+				if err := tx.Model(&OrganizationInvoicePeriodSummary{}).Where("organization_id = ? AND status = ? AND period_end >= ?", org, OrganizationInvoiceSummaryStatusReady, earliest).Where("source_as_of >= ? OR source_as_of = 0", firstChangedAt).Where("log_high_watermark IS NULL OR log_high_watermark < ?", maxChanged).Scopes(excludeOpenDailyInvoicePreview).Updates(map[string]any{"status": OrganizationInvoiceSummaryStatusInvalidated, "payload": nil, "wallet_payload": nil, "error": "late source evidence", "updated_at": common.GetTimestamp()}).Error; err != nil {
 					return err
 				}
 			}
@@ -216,22 +235,8 @@ func prepareOrganizationInvoiceMemberLogEvidence(ctx context.Context, source *or
 				}
 			}
 
-			if len(candidates) > 0 {
-				lo, hi := candidates[0].CreatedAt, candidates[0].CreatedAt
-				for _, r := range candidates {
-					lo = min(lo, r.CreatedAt)
-					hi = max(hi, r.CreatedAt)
-				}
-				b, err := common.Marshal(candidates)
-				if err != nil {
-					return err
-				}
-				scopeHash := fmt.Sprintf("%s:%d:%d", organizationInvoiceTaskAssociationScope, userId, cursor.LogId)
-				if cursor.prefix {
-					scopeHash = fmt.Sprintf("%s:%d:prefix:%d:%d", organizationInvoiceTaskAssociationScope, userId, cursor.PrefixUntil, cursor.LogId)
-				}
-				row := OrganizationInvoiceDayCache{SourceStartId: cursor.LogId, LogId: last, OrganizationId: org, StartAt: lo, EndAt: hi + 1, ScopeHash: scopeHash, Version: OrganizationInvoiceSummaryCalculationVersion, TaskEvidence: b}
-				if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "organization_id"}, {Name: "start_at"}, {Name: "end_at"}, {Name: "scope_hash"}, {Name: "version"}}, DoUpdates: clause.Assignments(map[string]any{"task_evidence": b, "source_start_id": cursor.LogId, "log_id": last, "updated_at": common.GetTimestamp()})}).Create(&row).Error; err != nil {
+			if checkpoint != nil {
+				if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "organization_id"}, {Name: "start_at"}, {Name: "end_at"}, {Name: "scope_hash"}, {Name: "version"}}, DoUpdates: clause.Assignments(map[string]any{"task_evidence": checkpoint.TaskEvidence, "source_start_id": cursor.LogId, "log_id": last, "updated_at": common.GetTimestamp()})}).Create(checkpoint).Error; err != nil {
 					return err
 				}
 			}

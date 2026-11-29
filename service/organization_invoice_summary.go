@@ -26,14 +26,28 @@ func GetOrganizationInvoice(
 	if refresh {
 		return nil, errors.New("invoice refresh requires a version-checked POST to /invoice/recalculate; query without refresh to read cached results")
 	}
-	if _, err := model.GetOrganizationById(organizationId); err != nil {
+	organization, err := model.GetOrganizationById(organizationId)
+	if err != nil {
 		return nil, err
+	}
+	now := common.GetTimestamp()
+	scheduled := model.IsOrganizationInvoiceScheduledPeriod(period, time.Unix(now, 0))
+	if scheduled && period.EndTimestamp < organization.CreatedAt {
+		ctx, cancel := context.WithTimeout(context.Background(), organizationInvoiceSummaryReadTimeout)
+		defer cancel()
+		first, err := model.OrganizationInvoiceFirstBillingAt(ctx, *organization)
+		if err != nil {
+			return nil, err
+		}
+		if first > 0 && period.EndTimestamp < first {
+			return &model.OrganizationInvoice{GenerationStatus: model.OrganizationInvoiceGenerationStatusOutOfScope, Period: period,
+				Currency: "USD", Accounts: []model.OrganizationInvoiceAccount{}, CategoryRows: []model.OrganizationInvoiceCategoryRow{}, ModelRows: []model.OrganizationInvoiceModelRow{}}, nil
+		}
 	}
 	requestedPeriods, err := model.SplitOrganizationInvoicePeriod(period)
 	if err != nil {
 		return nil, err
 	}
-	now := common.GetTimestamp()
 	for _, requestedPeriod := range requestedPeriods {
 		if requestedPeriod.StartTimestamp > now {
 			return nil, errors.New("organization invoice period cannot start in the future")
@@ -50,10 +64,25 @@ func GetOrganizationInvoice(
 			result.RecalculationToken = token
 		}
 	}()
-	if invoice, ready, err := readReadyOrganizationInvoicePeriods(organizationId, period, requestedPeriods, now); err != nil {
+	if invoice, ready, err := readReadyOrganizationInvoicePeriods(organizationId, period, requestedPeriods, now, scheduled); err != nil {
 		return nil, err
 	} else if ready {
 		return invoice, nil
+	}
+	if scheduled {
+		summary, err := model.LookupOrganizationInvoiceSummary(organizationId, period, false)
+		if err != nil {
+			return nil, err
+		}
+		build := &model.OrganizationInvoiceBuildInfo{Status: model.OrganizationInvoiceGenerationStatusGenerating, Period: period, Stage: model.OrganizationInvoiceStagePending}
+		if summary != nil {
+			if summary.Status == model.OrganizationInvoiceSummaryStatusFailed && summary.FailureKind == model.OrganizationInvoiceFailureKindData {
+				return nil, fmt.Errorf("organization invoice summary generation failed: %s", summary.Error)
+			}
+			build.Stage, build.Progress = summary.Stage, model.OrganizationInvoiceBuildProgress(*summary)
+		}
+		return &model.OrganizationInvoice{GenerationStatus: model.OrganizationInvoiceGenerationStatusGenerating, Period: period,
+			Currency: "USD", Accounts: []model.OrganizationInvoiceAccount{}, CategoryRows: []model.OrganizationInvoiceCategoryRow{}, ModelRows: []model.OrganizationInvoiceModelRow{}, Build: build}, nil
 	}
 	monthlyPeriods, err := organizationInvoiceChainPeriods(organizationId, period)
 	if err != nil {

@@ -16,9 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { t } from 'i18next'
-import { toast } from 'sonner'
 
+import { billingDiscountCSVFormat } from '@/components/billing/billing-discount'
 import { api } from '@/lib/api'
 
 import {
@@ -296,6 +295,7 @@ export function buildOrganizationLogsExportUrl(
 ) {
   const query = buildOrganizationLogsExportQuery(params)
   query.set('timezone_offset', String(BEIJING_TIMEZONE_OFFSET_MINUTES))
+  query.set('format', billingDiscountCSVFormat)
   return `/api/organization/current/billing/logs/display-export?${query}`
 }
 
@@ -309,63 +309,6 @@ function buildOrganizationLogsExportQuery(
   query.set('start_timestamp', String(range.startTimestamp))
   query.set('end_timestamp', String(range.endTimestamp))
   return query
-}
-
-// Exports must go through the shared axios instance so the request carries the
-// New-Api-User header required by authHelper. A plain window.location.href
-// navigation cannot attach that header and is rejected as unauthorized.
-export async function downloadOrganizationExport(url: string): Promise<void> {
-  try {
-    const res = await api.get(url, { responseType: 'blob' })
-    const blob = res.data as Blob
-    // The backend signals business errors as JSON; responseType:'blob' wraps
-    // that payload in a Blob, so decode it here instead of saving it as CSV.
-    if (blob.type?.includes('application/json')) {
-      toast.error(readExportErrorMessage(await blob.text()))
-      return
-    }
-    triggerBlobDownload(
-      blob,
-      readExportFilename(res.headers['content-disposition'], url)
-    )
-  } catch {
-    // Network and HTTP errors are surfaced by the global response interceptor.
-  }
-}
-
-function readExportErrorMessage(text: string): string {
-  try {
-    const payload = JSON.parse(text) as { message?: string }
-    return payload.message || t('Request failed')
-  } catch {
-    return t('Request failed')
-  }
-}
-
-function readExportFilename(
-  disposition: string | undefined,
-  url: string
-): string {
-  let fallback = 'organization-billing.csv'
-  if (url.includes('/billing/logs/')) {
-    fallback = 'organization-billing-logs.csv'
-  } else if (url.includes('/invoice/')) {
-    fallback = 'organization-invoice.csv'
-  }
-  if (!disposition) return fallback
-  const match = disposition.match(/filename="?([^";]+)"?/i)
-  return match?.[1] ?? fallback
-}
-
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const objectUrl = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = objectUrl
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  URL.revokeObjectURL(objectUrl)
 }
 
 export async function getAdminOrganizations(
@@ -565,5 +508,6 @@ export function buildAdminOrganizationLogsExportUrl(
 ) {
   const query = buildOrganizationLogsExportQuery(params)
   query.set('timezone_offset', String(BEIJING_TIMEZONE_OFFSET_MINUTES))
+  query.set('format', billingDiscountCSVFormat)
   return `/api/admin/organizations/${id}/billing/logs/display-export?${query}`
 }

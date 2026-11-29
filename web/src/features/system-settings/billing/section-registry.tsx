@@ -25,6 +25,7 @@ import { PaymentSettingsSection } from '../integrations/payment-settings-section
 import { RatioSettingsCard } from '../models/ratio-settings-card'
 import type { BillingSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { BillingReportSettings } from './billing-report-settings'
 
 const getModelDefaults = (settings: BillingSettings) => ({
   ModelPrice: settings.ModelPrice,
@@ -190,6 +191,20 @@ const BILLING_SECTIONS = [
           confirmedAt: settings['payment_setting.compliance_confirmed_at'] ?? 0,
           confirmedBy: settings['payment_setting.compliance_confirmed_by'] ?? 0,
         }}
+      />
+    ),
+  },
+  {
+    id: 'daily-report',
+    titleKey: 'Billing reports',
+    build: (settings: BillingSettings) => (
+      <BillingReportSettings
+        enabled={settings['billing_report_setting.daily_pilot_enabled']}
+        issuanceEnabled={
+          settings[
+            'billing_report_setting.organization_invoice_issuance_enabled'
+          ]
+        }
       />
     ),
   },

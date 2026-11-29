@@ -53,6 +53,8 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { BillingAppliedRate } from '@/components/billing/billing-discount'
+import { BillingDisplayAmount } from '@/components/billing/billing-display-amount'
 import { HistoricalBillAmount } from '@/components/billing/historical-bill-amount'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
@@ -183,7 +185,7 @@ function BillingBreakdown(props: { other: LogOtherData; isAdmin: boolean }) {
   const isTieredExpr = other.billing_mode === 'tiered_expr'
   const tieredSummary = getTieredBillingSummary(other)
 
-  const rows: Array<{ label: string; value: string }> = []
+  const rows: Array<{ label: string; value: React.ReactNode }> = []
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
   const fmtPrice = (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
   const baseInputUSD = other.model_ratio != null ? other.model_ratio * 2.0 : 0
@@ -236,13 +238,21 @@ function BillingBreakdown(props: { other: LogOtherData; isAdmin: boolean }) {
     }
   }
 
-  if (other.personal_ratio != null && Number.isFinite(other.personal_ratio)) {
+  if (
+    other.personal_ratio != null &&
+    Number.isFinite(other.personal_ratio) &&
+    other.personal_ratio > 0
+  ) {
     rows.push({
-      label: t('Personal ratio'),
-      value: `${formatRatio(other.personal_ratio)}x`,
+      label: t('Applied pricing'),
+      value: (
+        <BillingAppliedRate
+          source={other.pricing_source}
+          ratio={String(other.personal_ratio)}
+        />
+      ),
     })
-  }
-  if (other.pricing_source) {
+  } else if (other.pricing_source) {
     rows.push({
       label: t('Pricing source'),
       value: pricingSourceLabel(other.pricing_source, t),
@@ -1246,10 +1256,11 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {(isConsume || isRefund) && !isViolation && (
-          <DetailSection label={t('Total Cost')}>
-            <HistoricalBillAmount
+          <DetailSection label={t('Recorded consumption amount')}>
+            <BillingDisplayAmount
               quota={isRefund ? -Math.abs(props.log.quota) : props.log.quota}
               snapshot={other?.money_snapshot}
+              showAuditDetails
             />
           </DetailSection>
         )}

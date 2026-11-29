@@ -68,6 +68,7 @@ import {
 } from '../../lib/format'
 import {
   isDisplayableLogType,
+  loggedChargeQuota,
   isTimingLogType,
   getLogTypeConfig,
   isPerCallBilling,
@@ -778,12 +779,12 @@ export function useCommonLogsColumns(
       },
       {
         accessorKey: 'quota',
-        header: t('Cost'),
+        header: t('Recorded consumption amount'),
         cell: ({ row }) => {
           const log = row.original
           if (!isDisplayableLogType(log.type)) return null
 
-          const quota = row.getValue('quota') as number
+          const quota = loggedChargeQuota(log)
           const other = parseLogOther(log.other)
           return (
             <LogCostDisplay

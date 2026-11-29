@@ -1,8 +1,6 @@
 package controller
 
 import (
-	"encoding/csv"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -210,19 +208,9 @@ func ExportTokenBillCSV(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	filename := fmt.Sprintf(
-		"token-bill-%s-%s-%s.csv",
-		filters.Perspective,
-		time.Unix(filters.StartTimestamp, 0).Format("20060102"),
-		time.Unix(filters.EndTimestamp-1, 0).Format("20060102"),
-	)
-	c.Header("Content-Type", "text/csv; charset=utf-8")
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
-	c.Status(http.StatusOK)
-	_, _ = c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
-	writer := csv.NewWriter(c.Writer)
-	if err := service.WriteTokenBillCSV(writer, filters, amountFormatter); err != nil {
-		// Headers may already be committed, so only record the stream error.
-		_ = c.Error(err)
+	location := time.Local
+	if c.Query("timezone") == model.OrganizationInvoiceTimezone {
+		location = time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)
 	}
+	writePlatformBillFile(c, filters, amountFormatter, location)
 }

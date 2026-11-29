@@ -36,6 +36,7 @@ export type SecurityProofScope =
   | 'vantage.integration.settings.write'
   | 'video.enhance.settings.write'
   | 'channel.key.read'
+  | 'billing.wallet_refund.approve'
   | 'passkey.register'
   | 'passkey.delete'
   | '2fa.setup'
@@ -77,6 +78,16 @@ export type VerificationOperation =
       context: { user_id: number; incident: string; revoke_keys: boolean }
     }
   | { scope: 'channel.key.read'; context: { channel_id: number } }
+  | {
+      scope: 'billing.wallet_refund.approve'
+      context: {
+        request_id: string
+        refund_number: string
+        remaining_base: number
+        effective_at: number
+        request_version: number
+      }
+    }
   | {
       scope: 'account.binding.bind'
       context: { provider: string; email?: string; code?: string }

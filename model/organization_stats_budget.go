@@ -10,6 +10,7 @@ import (
 )
 
 var ErrOrganizationStatsYield = errors.New("organization statistics pass reached a resumable boundary")
+var ErrOrganizationStatsResourceBusy = errors.New("billing report resources are busy")
 
 type organizationStatsUnitBudgetKey struct{}
 type organizationStatsProgressKey struct{}
@@ -38,6 +39,8 @@ func RecordOrganizationStatsYield(ctx context.Context, err error) {
 	if progress, ok := ctx.Value(organizationStatsProgressKey{}).(*OrganizationStatsProgress); ok {
 		reason := "boundary"
 		switch {
+		case errors.Is(err, ErrOrganizationStatsResourceBusy):
+			reason = organizationStatsResourceBusyReason
 		case errors.Is(err, context.DeadlineExceeded):
 			reason = "deadline"
 		case errors.Is(err, context.Canceled):
@@ -52,7 +55,7 @@ func RecordOrganizationStatsYield(ctx context.Context, err error) {
 		progress.reason.Store(reason)
 	}
 	if errors.Is(err, ErrOrganizationUsageBuildSuperseded) || errors.Is(err, ErrOrganizationInvoiceBuildSuperseded) ||
-		errors.Is(err, ErrHeavyStatsPermitBusy) || errors.Is(err, ErrOrganizationUsagePaused) || errors.Is(err, ErrOrganizationInvoicePaused) {
+		errors.Is(err, ErrHeavyStatsPermitBusy) || errors.Is(err, ErrOrganizationUsagePaused) || errors.Is(err, ErrOrganizationInvoicePaused) || errors.Is(err, ErrOrganizationStatsResourceBusy) {
 		if progress, ok := ctx.Value(organizationStatsProgressKey{}).(*OrganizationStatsProgress); ok {
 			progress.blocked.Store(true)
 		}
@@ -69,7 +72,7 @@ func recordOrganizationStatsProgress(ctx context.Context) {
 // A pause or lost generation must never become a deterministic data failure.
 func IsOrganizationStatsYield(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, ErrOrganizationStatsYield) || errors.Is(err, ErrOrganizationInvoicePaused) ||
+		errors.Is(err, ErrOrganizationStatsYield) || errors.Is(err, ErrOrganizationStatsResourceBusy) || errors.Is(err, ErrOrganizationInvoicePaused) ||
 		errors.Is(err, ErrOrganizationUsagePaused) || errors.Is(err, ErrHeavyStatsPermitBusy) ||
 		errors.Is(err, ErrOrganizationUsageBuildSuperseded) || errors.Is(err, ErrOrganizationInvoiceBuildSuperseded)
 }
@@ -87,9 +90,25 @@ func organizationStatsUnitBudget(ctx context.Context) time.Duration {
 	return 10 * time.Second
 }
 
+type organizationStatsAdmissionKey struct{}
+
+func WithOrganizationStatsAdmission(ctx context.Context, admit func() bool) context.Context {
+	return context.WithValue(ctx, organizationStatsAdmissionKey{}, admit)
+}
+
+func OrganizationStatsAdmitted(ctx context.Context, fallback func() bool) bool {
+	if admit, ok := ctx.Value(organizationStatsAdmissionKey{}).(func() bool); ok {
+		return admit()
+	}
+	return fallback == nil || fallback()
+}
+
 func organizationStatsCheckBoundary(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if !OrganizationStatsAdmitted(ctx, nil) {
+		return ErrOrganizationStatsResourceBusy
 	}
 	if kind, _ := ctx.Value(organizationStatsKindKey{}).(string); kind == "usage" && OrganizationUsageBuildPaused() {
 		return ErrOrganizationUsagePaused

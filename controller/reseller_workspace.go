@@ -5,6 +5,7 @@ import (
 	"gorm.io/gorm"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -177,6 +178,17 @@ func GetResellerBilling(c *gin.Context) {
 		resellerResponse(c, nil, err)
 		return
 	}
+	if c.Query("format") == service.BillingDiscountCSVFormat || c.Query("format") == service.BillingDisplayCSVFormat {
+		filter.DiscountSummary = true
+		var data *model.ResellerBillingPage
+		err := model.WithBillingStatementMainRead(c.Request.Context(), func(tx *gorm.DB) error {
+			var err error
+			data, err = model.QueryResellerBilling(tx, c.GetInt("id"), filter)
+			return err
+		})
+		resellerResponse(c, data, err)
+		return
+	}
 	data, err := model.QueryResellerBilling(model.DB, c.GetInt("id"), filter)
 	resellerResponse(c, data, err)
 }
@@ -185,6 +197,10 @@ func ExportResellerBilling(c *gin.Context) {
 	filter, err := resellerBillingFilter(c)
 	if err != nil {
 		resellerResponse(c, nil, err)
+		return
+	}
+	if c.Query("format") == "reconciliation" || c.Query("format") == service.BillingDiscountCSVFormat || c.Query("format") == service.BillingDisplayCSVFormat {
+		exportResellerStatementActivity(c, filter)
 		return
 	}
 	resellerCSVExport(c, "reseller-billing.csv", func(tx *gorm.DB, writer *csv.Writer) error {
@@ -285,9 +301,26 @@ func ExportResellerProcurement(c *gin.Context) {
 		resellerResponse(c, nil, err)
 		return
 	}
-	resellerCSVExport(c, "reseller-procurement.csv", func(tx *gorm.DB, writer *csv.Writer) error {
-		if err := writer.Write([]string{"id", "operation_id", "operator_id", "mode", "quota", "before", "after", "reason", "occurred_at", "cutoff"}); err != nil {
-			return err
+	display := c.Query("format") == service.BillingDisplayCSVFormat
+	filename := "reseller-procurement.csv"
+	if display {
+		filename = "reseller-settlement-ledger.csv"
+	}
+	resellerCSVExport(c, filename, func(tx *gorm.DB, writer *csv.Writer) error {
+		var amounts service.BillingExportAmountFormatter
+		if display {
+			var err error
+			amounts, err = service.NewBillingDisplayAmountFormatter()
+			if err != nil {
+				return err
+			}
+			if err := writer.Write([]string{"时间（北京时间）", "交易类型", "调整金额", "调整前余额", "调整后余额", "金额单位", "原因", "操作编号", "操作人 ID", "数据截至（北京时间）"}); err != nil {
+				return err
+			}
+		} else {
+			if err := writer.Write([]string{"id", "operation_id", "operator_id", "mode", "quota", "before", "after", "reason", "occurred_at", "cutoff"}); err != nil {
+				return err
+			}
 		}
 		after := int64(0)
 		for {
@@ -296,6 +329,18 @@ func ExportResellerProcurement(c *gin.Context) {
 				return err
 			}
 			for _, row := range page.Items {
+				if display {
+					zone := time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)
+					kind := "扣减额度"
+					if row.Mode == "add" {
+						kind = "增加额度"
+					}
+					if err := writer.Write([]string{time.Unix(row.OccurredAt, 0).In(zone).Format(time.DateTime), kind, amounts.Amount(row.Quota), amounts.Amount(row.Before),
+						amounts.Amount(row.After), amounts.Currency, csvSafeResellerText(row.Reason), csvSafeResellerText(row.OperationID), strconv.Itoa(row.OperatorID), time.Unix(page.Until-1, 0).In(zone).Format(time.DateTime)}); err != nil {
+						return err
+					}
+					continue
+				}
 				if err := writer.Write([]string{strconv.FormatInt(row.ID, 10), csvSafeResellerText(row.OperationID), strconv.Itoa(row.OperatorID), row.Mode, strconv.FormatInt(row.Quota, 10), strconv.FormatInt(row.Before, 10), strconv.FormatInt(row.After, 10), csvSafeResellerText(row.Reason), strconv.FormatInt(row.OccurredAt, 10), strconv.FormatInt(filter.Until, 10)}); err != nil {
 					return err
 				}

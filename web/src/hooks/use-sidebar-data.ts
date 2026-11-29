@@ -234,7 +234,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             requiredRole: ROLE.SUPER_ADMIN,
           },
           {
-            title: t('Token bill'),
+            title: t('Customer bill'),
             url: '/reconciliation',
             icon: ReceiptText,
           },

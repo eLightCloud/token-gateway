@@ -23,10 +23,11 @@ type DiskSpaceInfo struct {
 
 // SystemStatus 系统状态信息
 type SystemStatus struct {
-	CPUUsage    float64
-	MemoryUsage float64
-	DiskUsage   float64
-	SampledAt   time.Time
+	CPUUsage                      float64
+	MemoryUsage                   float64
+	DiskUsage                     float64
+	SampledAt                     time.Time
+	CPUAvailable, MemoryAvailable bool `json:"-"`
 	// 过载判定带连续性要求：单一采样尖峰不再直接熔断，需连续多次超阈值。
 	CPUOverloaded    bool
 	MemoryOverloaded bool
@@ -119,13 +120,17 @@ func collectSystemStatus(usage *containerUsage) SystemStatus {
 	// 保持对未限制资源或被挂载为宿主 cgroup 的环境的兼容。
 	if saturation, ok := usage.cpuSaturation(now); ok {
 		status.CPUUsage = saturation
+		status.CPUAvailable = true
 	} else if percents, err := cpu.Percent(0, false); err == nil && len(percents) > 0 {
 		status.CPUUsage = percents[0]
+		status.CPUAvailable = true
 	}
 	if containerMemory, ok := usage.memoryUsage(); ok {
 		status.MemoryUsage = containerMemory
-	} else if memInfo, err := mem.VirtualMemory(); err == nil {
+		status.MemoryAvailable = true
+	} else if memInfo, err := mem.VirtualMemory(); err == nil && memInfo.Total > 0 {
 		status.MemoryUsage = memInfo.UsedPercent
+		status.MemoryAvailable = true
 	}
 
 	diskInfo := GetDiskSpaceInfo()

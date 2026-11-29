@@ -24,7 +24,6 @@ import {
   ArrowUpFromLine,
   Building2,
   CalendarClock,
-  Download,
   Plus,
   RefreshCw,
   Search,
@@ -39,7 +38,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { HistoricalBillAmount } from '@/components/billing/historical-bill-amount'
+import { BillingDiscountDetail } from '@/components/billing/billing-discount'
+import { BillingDisplayAmount } from '@/components/billing/billing-display-amount'
+import { BillingFilterPanel } from '@/components/billing/billing-filter-panel'
 import { formatHistoricalCNY } from '@/components/billing/historical-billing'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
@@ -70,6 +71,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
+  TableCaption,
   TableCell,
   TableHead,
   TableHeader,
@@ -77,15 +79,12 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+  BillingExportButton,
+  type BillingExportReport,
+} from '@/features/billing-export/report-export-button'
 import { RealtimePricingEditor } from '@/features/realtime-pricing/editor'
-import { searchUsers } from '@/features/users/api'
-import { USER_ROLE } from '@/features/users/constants'
-import type { User } from '@/features/users/types'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatBillQuota } from '@/lib/billing-amount'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import {
   formatNumber,
@@ -102,7 +101,6 @@ import {
   addCurrentOrganizationMember,
   buildAdminOrganizationLogsExportUrl,
   buildOrganizationLogsExportUrl,
-  downloadOrganizationExport,
   createAdminOrganization,
   getAdminOrganization,
   getAdminOrganizationMembers,
@@ -125,11 +123,17 @@ import {
   formatTimestampInBeijingTime,
   unixTimestampToBeijingDateInput,
 } from './beijing-time'
+import { organizationUsageExportScope } from './billing-export-reports'
 import { canViewOrganizationBillingChannels } from './billing-visibility'
 import { FilterDraftNotice } from './filter-draft-notice'
 import { OrganizationInvoicePanel } from './invoice'
+import {
+  searchOrganizationMemberCandidates,
+  type OrganizationMemberCandidate,
+} from './member-candidates'
 import { OrganizationRecalculateButton } from './organization-recalculate-button'
 import { OrganizationUsageBuildNotice } from './organization-usage-build-notice'
+import { OrganizationReportPeriodControls } from './report-period-controls'
 import {
   ORGANIZATION_STATUS_DISABLED,
   ORGANIZATION_STATUS_ENABLED,
@@ -143,8 +147,9 @@ import {
   type OrganizationStatus,
   type OrganizationSummary,
   type OrganizationTrendRow,
+  type OrganizationUsageParams,
 } from './types'
-import { UsageDateRangeFields } from './usage-date-range'
+import { getBeijingUsageDefaultRange } from './usage-default-range'
 import {
   buildUsageSnapshotExportUrl,
   type OrganizationUsageLogItem,
@@ -317,7 +322,7 @@ function BillingStatCard({
   return (
     <div
       className={cn(
-        'rounded-lg border p-4',
+        'rounded-lg border px-3 py-2.5',
         emphasis && 'border-primary/30 bg-primary/[0.04]'
       )}
     >
@@ -325,20 +330,20 @@ function BillingStatCard({
         <IconBadge tone={iconTone} size='sm'>
           <Icon />
         </IconBadge>
-        <span className='text-muted-foreground truncate text-xs font-medium'>
+        <span className='text-muted-foreground text-xs font-medium'>
           {label}
         </span>
       </div>
       <div
         className={cn(
-          'mt-2 font-mono font-semibold tabular-nums',
-          emphasis ? 'text-primary text-2xl' : 'text-xl'
+          'mt-1 wrap-anywhere font-mono font-semibold tabular-nums',
+          emphasis ? 'text-primary text-xl' : 'text-lg'
         )}
       >
         {value}
       </div>
       {description ? (
-        <div className='text-muted-foreground/70 mt-1 truncate text-[11px]'>
+        <div className='text-muted-foreground mt-0.5 text-xs'>
           {description}
         </div>
       ) : null}
@@ -495,6 +500,7 @@ function useOrganizationContext() {
 
 export function UsageFilters({
   filters,
+  appliedParams,
   options,
   optionsLoading,
   optionsError,
@@ -502,13 +508,13 @@ export function UsageFilters({
   onRetry,
   hasChanges,
   isRefreshing,
-  onExport,
+  exportReport,
   recalculateAction,
-  exportHint,
   showMemberFilter,
   showChannelFilter,
 }: {
   filters: ReturnType<typeof useUsageFilters>
+  appliedParams?: OrganizationUsageParams
   options?: OrganizationBillingFilterOptions
   optionsLoading?: boolean
   optionsError?: Error | null
@@ -516,9 +522,8 @@ export function UsageFilters({
   onRetry?: () => void
   hasChanges?: boolean
   isRefreshing?: boolean
-  onExport?: () => void
+  exportReport?: BillingExportReport
   recalculateAction?: React.ReactNode
-  exportHint?: string
   showMemberFilter: boolean
   showChannelFilter: boolean
 }) {
@@ -547,57 +552,54 @@ export function UsageFilters({
         )
       )
   }, [options?.channels, showChannelFilter])
-  let exportControl: React.ReactNode = null
-  if (onExport) {
-    exportControl = (
-      <Button
-        variant='outline'
-        size='sm'
-        onClick={onExport}
-        disabled={!filters.isDateRangeValid || hasChanges || isRefreshing}
-      >
-        <Download />
-        {t('Export')}
-      </Button>
-    )
-  }
-  if (onExport && exportHint) {
-    exportControl = (
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant='outline'
-                size='sm'
-                onClick={onExport}
-                disabled={
-                  !filters.isDateRangeValid || hasChanges || isRefreshing
-                }
-              >
-                <Download />
-                {t('Export')}
-              </Button>
-            }
-          />
-          <TooltipContent className='max-w-xs'>{exportHint}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-    )
-  }
+  const appliedStart = appliedParams?.start_timestamp
+  const appliedEnd = appliedParams?.end_timestamp
+  const dateRange =
+    appliedStart || appliedEnd
+      ? `${appliedStart ? unixTimestampToBeijingDateInput(appliedStart) : '—'} – ${appliedEnd ? unixTimestampToBeijingDateInput(appliedEnd - 1) : '—'}`
+      : undefined
   return (
-    <section className='bg-background rounded-lg border p-4'>
-      <div className='text-muted-foreground mb-3 text-xs font-medium tracking-wide'>
-        {t('Filters')}
-      </div>
+    <BillingFilterPanel
+      dateRange={dateRange}
+      activeCount={
+        [
+          appliedParams?.user_id,
+          appliedParams?.model_name,
+          appliedParams?.channel,
+        ].filter(Boolean).length
+      }
+      status={<FilterDraftNotice visible={Boolean(hasChanges)} />}
+      actions={
+        <>
+          <Button
+            variant='outline'
+            size='sm'
+            onClick={onRefresh}
+            disabled={!filters.isDateRangeValid || isRefreshing}
+            aria-busy={isRefreshing}
+          >
+            <RefreshCw />
+            {t('Query')}
+          </Button>
+          {recalculateAction}
+          <BillingExportButton
+            report={exportReport}
+            disabled={!filters.isDateRangeValid || hasChanges || isRefreshing}
+          />
+        </>
+      }
+    >
       {optionsError ? (
         <ErrorState
           description={optionsError.message}
           onRetry={onRetry ?? onRefresh}
         />
       ) : null}
-      <div className='grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_auto]'>
-        <UsageDateRangeFields range={filters} />
+      <div className='grid items-end gap-2 sm:grid-cols-2 lg:grid-cols-4'>
+        <OrganizationReportPeriodControls
+          range={filters}
+          currentMonth={getBeijingUsageDefaultRange()}
+        />
         {showMemberFilter ? (
           <FieldLabel label={t('User')}>
             <NativeSelect
@@ -695,34 +697,46 @@ export function UsageFilters({
             </NativeSelect>
           </FieldLabel>
         ) : null}
-        <div className='flex gap-2'>
-          <Button
-            variant='outline'
-            size='sm'
-            onClick={onRefresh}
-            disabled={!filters.isDateRangeValid || isRefreshing}
-            aria-busy={isRefreshing}
-          >
-            <RefreshCw />
-            {t('Query')}
-          </Button>
-          {recalculateAction}
-          {exportControl}
-        </div>
       </div>
-      <FilterDraftNotice visible={Boolean(hasChanges)} />
-    </section>
+    </BillingFilterPanel>
   )
 }
 
 function SummaryGrid({ summary }: { summary?: OrganizationSummary }) {
   const { t } = useTranslation()
   const history = summary?.historical_amounts
+  const coverage = summary?.historical_amount_coverage
+  let historicalDescription = history
+    ? t('Records without a historical exchange rate: {{count}}', {
+        count: history.missing,
+      })
+    : t('Historical exchange rate unavailable')
+  if (coverage?.status === 'complete') {
+    historicalDescription = t(
+      'Historical amount fully verified: {{count}} records',
+      {
+        count: coverage.verified,
+      }
+    )
+  } else if (coverage?.status === 'partial') {
+    historicalDescription = t(
+      'Historical amount partially verified. Uncovered records: {{count}}',
+      {
+        count: coverage.missing,
+      }
+    )
+  } else if (coverage?.status === 'unavailable') {
+    historicalDescription = t(
+      'Historical amount unavailable. Uncovered records: {{count}}',
+      {
+        count: coverage.missing,
+      }
+    )
+  }
   const items = [
     {
       label: t('Requests'),
       value: formatNumber(summary?.request_count),
-      description: t('Total requests'),
       icon: Activity,
       iconTone: 'chart-1' as IconBadgeTone,
     },
@@ -732,33 +746,26 @@ function SummaryGrid({ summary }: { summary?: OrganizationSummary }) {
         history && (history.recorded > 0 || summary?.request_count === 0)
           ? formatHistoricalCNY(history.consume_cny)
           : '—',
-      description: history
-        ? t('Records without a historical exchange rate: {{count}}', {
-            count: history.missing,
-          })
-        : t('Historical exchange rate unavailable'),
+      description: historicalDescription,
       icon: Wallet,
       iconTone: 'primary' as IconBadgeTone,
       emphasis: true,
     },
     {
-      label: t('Prompt tokens'),
+      label: t('Input Tokens'),
       value: formatNumber(summary?.prompt_tokens),
-      description: t('Input tokens'),
       icon: ArrowDownToLine,
       iconTone: 'chart-3' as IconBadgeTone,
     },
     {
-      label: t('Completion tokens'),
+      label: t('Output Tokens'),
       value: formatNumber(summary?.completion_tokens),
-      description: t('Output tokens'),
       icon: ArrowUpFromLine,
       iconTone: 'chart-4' as IconBadgeTone,
     },
     {
       label: t('Active members'),
       value: formatNumber(summary?.active_member_count),
-      description: t('Active in range'),
       icon: Users,
       iconTone: 'success' as IconBadgeTone,
     },
@@ -847,12 +854,12 @@ function DimensionTable(props: {
         <TableHeader>
           <TableRow>
             <TableHead>{props.nameLabel}</TableHead>
-            <TableHead className='text-right'>{t('Billed quota')}</TableHead>
+            <TableHead className='text-right'>{t('Billing quota')}</TableHead>
             <TableHead className='text-right'>{t('Share')}</TableHead>
             <TableHead className='text-right'>{t('Requests')}</TableHead>
-            <TableHead className='text-right'>{t('Prompt tokens')}</TableHead>
+            <TableHead className='text-right'>{t('Input Tokens')}</TableHead>
             <TableHead className='text-right'>
-              {t('Completion tokens')}
+              {t('Output Tokens')}
             </TableHead>
             <TableHead className='text-right'>{t('Tokens')}</TableHead>
             {props.showPricing ? (
@@ -928,7 +935,7 @@ function TrendTable({ rows }: { rows?: OrganizationTrendRow[] }) {
       <TableHeader>
         <TableRow>
           <TableHead>{`${t('Date')} (${t('Beijing Time')})`}</TableHead>
-          <TableHead className='text-right'>{t('Billed quota')}</TableHead>
+          <TableHead className='text-right'>{t('Billing quota')}</TableHead>
           <TableHead className='text-right'>{t('Requests')}</TableHead>
           <TableHead className='text-right'>{t('Tokens')}</TableHead>
         </TableRow>
@@ -1077,33 +1084,30 @@ function DimensionTruncatedHint() {
 
 function UsageLogCursorTable(props: {
   rows?: OrganizationUsageLogItem[]
-  options?: OrganizationBillingFilterOptions
+  previewTruncated?: boolean
 }) {
-  const { t } = useTranslation()
-  const memberNames = useMemo(() => {
-    const names = new Map<number, string>()
-    for (const member of props.options?.members ?? []) {
-      if (member.user_id != null) {
-        names.set(
-          member.user_id,
-          member.display_name || member.username || `${member.user_id}`
-        )
-      }
-    }
-    return names
-  }, [props.options])
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
     <Table>
+      {props.previewTruncated ? (
+        <TableCaption className='mt-0 mb-2 caption-top text-left'>
+          {t(
+            'Only the latest records are shown. Export the selected range for more.'
+          )}
+        </TableCaption>
+      ) : null}
       <TableHeader>
         <TableRow>
           <TableHead>{`${t('Time')} (${t('Beijing Time')})`}</TableHead>
           <TableHead>{t('User')}</TableHead>
           <TableHead>{t('Model')}</TableHead>
           <TableHead className='text-right'>
-            {t('Consumption amount')}
+            {t('Recorded consumption amount')}
           </TableHead>
-          <TableHead className='text-right'>{t('Prompt tokens')}</TableHead>
-          <TableHead className='text-right'>{t('Completion tokens')}</TableHead>
+          <TableHead className='text-right'>{t('Customer discount')}</TableHead>
+          <TableHead className='text-right'>{t('Input Tokens')}</TableHead>
+          <TableHead className='text-right'>{t('Output Tokens')}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -1113,13 +1117,21 @@ function UsageLogCursorTable(props: {
               {formatTimestampInBeijingTime(row.created_at)}
             </TableCell>
             <TableCell>
-              {memberNames.get(row.user_id) || `${t('User')} #${row.user_id}`}
+              {row.username || `${t('User')} #${row.user_id}`}
             </TableCell>
             <TableCell>{row.model_name || '-'}</TableCell>
             <TableCell className='text-right whitespace-nowrap tabular-nums'>
-              <HistoricalBillAmount
+              <BillingDisplayAmount
                 quota={row.quota}
                 snapshot={row.money_snapshot}
+              />
+            </TableCell>
+            <TableCell className='text-right'>
+              <BillingDiscountDetail
+                price={row.pricing}
+                status={row.pricing_status}
+                kind='consume'
+                format={(quota) => formatBillQuota(quota, locale)}
               />
             </TableCell>
             <TableCell className='text-right whitespace-nowrap tabular-nums'>
@@ -1130,7 +1142,7 @@ function UsageLogCursorTable(props: {
             </TableCell>
           </TableRow>
         ))}
-        {!props.rows?.length ? <EmptyTableRow colSpan={6} /> : null}
+        {!props.rows?.length ? <EmptyTableRow colSpan={7} /> : null}
       </TableBody>
     </Table>
   )
@@ -1221,23 +1233,26 @@ function Pager({
 function UserSearchPicker({
   selectedUser,
   onSelect,
+  platform,
 }: {
-  selectedUser: User | null
-  onSelect: (user: User) => void
+  selectedUser: OrganizationMemberCandidate | null
+  onSelect: (user: OrganizationMemberCandidate | null) => void
+  platform: boolean
 }) {
   const { t } = useTranslation()
   const [keyword, setKeyword] = useState('')
+  const search = keyword.trim()
   const usersQuery = useQuery({
-    queryKey: ['organization', 'user-search', keyword],
-    queryFn: () =>
-      searchUsers({
-        keyword,
-        role: String(USER_ROLE.USER),
-        page_size: 8,
-      }),
-    enabled: keyword.trim().length > 0,
+    queryKey: ['organization', 'member-candidates', platform, search],
+    queryFn: ({ signal }) =>
+      searchOrganizationMemberCandidates(search, platform, signal),
+    enabled: search.length > 0,
+    meta: { errorToast: false },
   })
-  const users = usersQuery.data?.data?.items ?? []
+  const users = usersQuery.data ?? []
+  const searchLabel = platform
+    ? t('Search users')
+    : t('Search by exact username or user ID')
 
   return (
     <div className='space-y-3'>
@@ -1245,9 +1260,13 @@ function UserSearchPicker({
         <Search className='text-muted-foreground absolute top-2.5 left-2.5 size-4' />
         <Input
           value={keyword}
-          onChange={(event) => setKeyword(event.target.value)}
+          onChange={(event) => {
+            setKeyword(event.target.value)
+            onSelect(null)
+          }}
           className='pl-8'
-          placeholder={t('Search users')}
+          placeholder={searchLabel}
+          aria-label={searchLabel}
         />
       </div>
       {selectedUser ? (
@@ -1281,7 +1300,12 @@ function UserSearchPicker({
             ) : null}
           </button>
         ))}
-        {keyword && !usersQuery.isLoading && users.length === 0 ? (
+        {usersQuery.isError ? (
+          <div role='alert' className='p-4 text-center text-sm'>
+            {t('Failed to load')}
+          </div>
+        ) : null}
+        {search && usersQuery.isSuccess && users.length === 0 ? (
           <div className='text-muted-foreground p-4 text-center text-sm'>
             {t('No users found')}
           </div>
@@ -1296,14 +1320,17 @@ function MemberDialog({
   onOpenChange,
   onSubmit,
   isPending,
+  platform = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onSubmit: (userId: number, role: OrganizationRole) => void
   isPending: boolean
+  platform?: boolean
 }) {
   const { t } = useTranslation()
-  const [selectedUser, setSelectedUser] = useState<User | null>(null)
+  const [selectedUser, setSelectedUser] =
+    useState<OrganizationMemberCandidate | null>(null)
   const [role, setRole] = useState<OrganizationRole>('member')
 
   return (
@@ -1318,6 +1345,7 @@ function MemberDialog({
         <UserSearchPicker
           selectedUser={selectedUser}
           onSelect={setSelectedUser}
+          platform={platform}
         />
         <NativeSelect
           className='w-full'
@@ -1745,10 +1773,12 @@ export function OrganizationUsagePage() {
 
   return (
     <SectionPageLayout>
-      <OrgSectionTitle
-        title={t('Organization billing')}
-        name={self.organization.name}
-      />
+      <SectionPageLayout.Title>
+        {t('Organization billing')}{' '}
+        <span className='text-muted-foreground text-xs font-normal'>
+          {self.organization.name}
+        </span>
+      </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <DotBadge tone={orgStatusTone(self.organization.status)}>
           {statusLabel(self.organization.status, t)}
@@ -1758,6 +1788,7 @@ export function OrganizationUsagePage() {
         <div className='space-y-4'>
           <UsageFilters
             filters={filters}
+            appliedParams={usage.appliedParams}
             options={directoryOptions}
             optionsLoading={directoryLoading}
             optionsError={directoryError}
@@ -1784,16 +1815,21 @@ export function OrganizationUsagePage() {
                 onConfirm={usage.recalculate}
               />
             }
-            exportHint={t('Usage statistics')}
-            onExport={
-              usageSnapshot?.payload
-                ? () => {
-                    void downloadOrganizationExport(
-                      buildUsageSnapshotExportUrl(
-                        usage.appliedParams,
-                        usageSnapshot
-                      )
-                    )
+            exportReport={
+              usageSnapshot?.payload && usageSnapshot.status === 'ready'
+                ? {
+                    title: t('Export usage'),
+                    file: t('Usage summary'),
+                    url: buildUsageSnapshotExportUrl(
+                      usage.appliedParams,
+                      usageSnapshot
+                    ),
+                    ...organizationUsageExportScope(
+                      usage.appliedParams,
+                      usageSnapshot.range_start,
+                      usageSnapshot.range_end
+                    ),
+                    refresh: usage.retry,
                   }
                 : undefined
             }
@@ -2007,14 +2043,17 @@ export function OrganizationLogsPage() {
 
   return (
     <SectionPageLayout>
-      <OrgSectionTitle
-        title={t('Organization billing logs')}
-        name={self.organization.name}
-      />
+      <SectionPageLayout.Title>
+        {t('Organization billing logs')}{' '}
+        <span className='text-muted-foreground text-xs font-normal'>
+          {self.organization.name}
+        </span>
+      </SectionPageLayout.Title>
       <SectionPageLayout.Content>
         <div className='space-y-4'>
           <UsageFilters
             filters={filters}
+            appliedParams={usage.appliedParams}
             options={directoryOptions}
             optionsLoading={directoryLoading}
             optionsError={directoryError}
@@ -2024,16 +2063,23 @@ export function OrganizationLogsPage() {
             onRetry={usage.retry}
             hasChanges={usage.hasChanges}
             isRefreshing={usage.isRefreshing}
-            onExport={
+            exportReport={
               logsData
-                ? () => {
-                    void downloadOrganizationExport(
-                      buildOrganizationLogsExportUrl({
-                        ...logsParams,
-                        start_timestamp: logsData.range_start,
-                        end_timestamp: logsData.range_end - 1,
-                      })
-                    )
+                ? {
+                    title: t('Export transaction details'),
+                    file: t('Billing logs'),
+                    status: t('This export supports up to 20,000 records.'),
+                    url: buildOrganizationLogsExportUrl({
+                      ...logsParams,
+                      start_timestamp: logsData.range_start,
+                      end_timestamp: logsData.range_end - 1,
+                    }),
+                    ...organizationUsageExportScope(
+                      logsParams,
+                      logsData.range_start,
+                      logsData.range_end
+                    ),
+                    refresh: usage.retry,
                   }
                 : undefined
             }
@@ -2047,7 +2093,7 @@ export function OrganizationLogsPage() {
             ) : (
               <UsageLogCursorTable
                 rows={logsData?.items}
-                options={directoryOptions}
+                  previewTruncated={logsData?.preview_truncated}
               />
             )}
             <CursorPager
@@ -2382,9 +2428,9 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
   }
 
   return (
-    <div className='flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4 sm:p-6'>
+    <div className='flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 sm:p-4'>
       <header className='border-b'>
-        <div className='flex flex-col gap-4 pb-4 sm:flex-row sm:items-center sm:justify-between'>
+        <div className='flex flex-col gap-2 pb-2 sm:flex-row sm:items-center sm:justify-between'>
           <div className='flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1'>
             <EntityAvatar name={organization.name} />
             <h1 className='truncate text-2xl font-semibold tracking-tight'>
@@ -2419,7 +2465,7 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
         >
           <TabsList
             variant='line'
-            className='h-10 gap-6 p-0 group-data-horizontal/tabs:h-10'
+            className='h-auto max-w-full flex-wrap justify-start gap-x-3 p-0 group-data-horizontal/tabs:h-auto sm:gap-x-5'
           >
             {(
               [
@@ -2433,7 +2479,7 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
               <TabsTrigger
                 key={item}
                 value={item}
-                className='data-active:text-primary after:bg-primary min-w-14 px-0'
+                className='data-active:text-primary after:bg-primary min-h-8 px-2'
               >
                 {organizationDetailTabLabel(item, t)}
               </TabsTrigger>
@@ -2489,6 +2535,7 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
         <div className='space-y-4'>
           <UsageFilters
             filters={filters}
+            appliedParams={usage.appliedParams}
             options={directoryOptions}
             optionsLoading={directoryLoading}
             optionsError={directoryError}
@@ -2515,17 +2562,22 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
                 onConfirm={usage.recalculate}
               />
             }
-            exportHint={t('Usage statistics')}
-            onExport={
-              usageSnapshot?.payload
-                ? () => {
-                    void downloadOrganizationExport(
-                      buildUsageSnapshotExportUrl(
-                        usage.appliedParams,
-                        usageSnapshot,
-                        id
-                      )
-                    )
+            exportReport={
+              usageSnapshot?.payload && usageSnapshot.status === 'ready'
+                ? {
+                    title: t('Export usage'),
+                    file: t('Usage summary'),
+                    url: buildUsageSnapshotExportUrl(
+                      usage.appliedParams,
+                      usageSnapshot,
+                      id
+                    ),
+                    ...organizationUsageExportScope(
+                      usage.appliedParams,
+                      usageSnapshot.range_start,
+                      usageSnapshot.range_end
+                    ),
+                    refresh: usage.retry,
                   }
                 : undefined
             }
@@ -2550,6 +2602,7 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
         <div className='space-y-4'>
           <UsageFilters
             filters={filters}
+            appliedParams={usage.appliedParams}
             options={directoryOptions}
             optionsLoading={directoryLoading}
             optionsError={directoryError}
@@ -2559,16 +2612,23 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
             onRetry={usage.retry}
             hasChanges={usage.hasChanges}
             isRefreshing={usage.isRefreshing}
-            onExport={
+            exportReport={
               logsData
-                ? () => {
-                    void downloadOrganizationExport(
-                      buildAdminOrganizationLogsExportUrl(id, {
-                        ...logsParams,
-                        start_timestamp: logsData.range_start,
-                        end_timestamp: logsData.range_end - 1,
-                      })
-                    )
+                ? {
+                    title: t('Export transaction details'),
+                    file: t('Billing logs'),
+                    status: t('This export supports up to 20,000 records.'),
+                    url: buildAdminOrganizationLogsExportUrl(id, {
+                      ...logsParams,
+                      start_timestamp: logsData.range_start,
+                      end_timestamp: logsData.range_end - 1,
+                    }),
+                    ...organizationUsageExportScope(
+                      logsParams,
+                      logsData.range_start,
+                      logsData.range_end
+                    ),
+                    refresh: usage.retry,
                   }
                 : undefined
             }
@@ -2582,7 +2642,7 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
             ) : (
               <UsageLogCursorTable
                 rows={logsData?.items}
-                options={directoryOptions}
+                  previewTruncated={logsData?.preview_truncated}
               />
             )}
             <CursorPager
@@ -2608,6 +2668,7 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
         </div>
       ) : null}
       <MemberDialog
+        platform
         open={memberDialogOpen}
         onOpenChange={setMemberDialogOpen}
         isPending={addMutation.isPending}

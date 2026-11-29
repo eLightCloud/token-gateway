@@ -265,6 +265,7 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeSessionRevoke:              "",
 	VerificationScopeVideoEnhanceSettings:       "",
 	VerificationScopeVantageIntegrationSettings: "",
+	VerificationScopePlatformWalletRefund:       "",
 	VerificationScopeLogin:                      "",
 }
 

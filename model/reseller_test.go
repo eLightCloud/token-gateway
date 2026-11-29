@@ -7,6 +7,7 @@ import (
 	"github.com/pquerna/otp/totp"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -156,6 +157,328 @@ func TestResellerS1(t *testing.T) {
 	assert.Equal(t, "内部备注", customer.Remark)
 	assert.Equal(t, "+8613800138000", b.Phone)
 	assert.Equal(t, "agent_customer", customer.ResellerKind)
+	t.Run("finance wallet approval and daily snapshot", testPlatformWalletRefundDailyPilot)
+	t.Run("today billing preview follows a two-hour window", testScheduledBillingTodayPreview)
+	t.Run("wallet funds follow their own transaction dates", testWalletStatementCrossDayFunding)
+	t.Run("statement separates confirmation from reservation and covers the same refund across roles", func(t *testing.T) {
+		const request = "s1-phase3-cross-month"
+		chargeAt := time.Date(2026, 10, 1, 0, 0, 0, 0, time.FixedZone("Beijing", 8*3600)).Unix()
+		snapshot, err := common.Marshal(hosttypes.PersonalBillingFact{
+			OperationID: "bill-confirm", RequestID: request, Kind: "settle", UserID: customer.Id, AgentUserID: agent.Id,
+			BaseQuota: 60, CustomerTarget: 54, CustomerRatio: 900000, AgentTarget: 48, AgentRatio: 800000, PricingVersion: RealtimePricingVersion,
+			Usage: map[string]float64{"input_tokens": 120000, "output_tokens": 30000},
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Where("request_id = ?", request).Delete(&ResellerEvent{}).Error) })
+		require.NoError(t, db.Create(&[]ResellerEvent{
+			{OperationID: "bill-reserve", RequestID: request, Version: 1, Kind: "reserve", AgentUserID: agent.Id, CustomerUserID: customer.Id, OccurredAt: chargeAt - 1, ReserveDelta: 80},
+			{OperationID: "bill-confirm", RequestID: request, Version: 2, Kind: "settle", AgentUserID: agent.Id, CustomerUserID: customer.Id, OccurredAt: chargeAt, OriginalOperationID: "bill-confirm", BaseQuota: 60, CustomerDelta: 54, AgentTarget: 48, SpendDelta: 48, ReserveDelta: -80, Snapshot: string(snapshot)},
+			{OperationID: "bill-refund", RequestID: request, Version: 3, Kind: "refund", AgentUserID: agent.Id, CustomerUserID: customer.Id, OccurredAt: chargeAt + 86400, OriginalOperationID: "bill-confirm", CustomerDelta: -20, SpendDelta: -18},
+		}).Error)
+		operation := "settle:" + request
+		moneyLog := Log{UserId: customer.Id, CreatedAt: chargeAt, Type: LogTypeConsume, RequestId: request, BillingOperationId: &operation,
+			Quota: 54, Other: `{"money_snapshot":{"exchange_rate":"2","quota_per_unit":"10","amount":"10.80000000"}}`}
+		require.NoError(t, LOG_DB.Create(&moneyLog).Error)
+		t.Cleanup(func() { require.NoError(t, LOG_DB.Delete(&moneyLog).Error) })
+		scope := BillingStatementFilter{View: BillingStatementPlatform, Agent: agent.Id, From: chargeAt, Until: chargeAt + 2*86400, AsOf: chargeAt + 3*86400}
+		platform, err := ReadBillingStatement(t.Context(), scope, 1, true)
+		require.NoError(t, err)
+		require.Len(t, platform.Items, 2)
+		assert.EqualValues(t, 54, platform.Totals.Confirmed)
+		assert.EqualValues(t, 20, platform.Totals.Refund)
+		assert.EqualValues(t, 34, platform.Totals.Net)
+		assert.Nil(t, platform.Items[0].Pricing)
+		assert.Empty(t, platform.Items[0].HistoricalCNY)
+		assert.Equal(t, "10.80000000", platform.Items[1].HistoricalCNY)
+		pricing := &BillingStatementPricing{Source: "agent", Ratio: "0.9", Base: 60, Discount: 6}
+		assert.Equal(t, pricing, platform.Items[1].Pricing)
+		raw, err := GetTokenBillSummary(TokenBillFilters{
+			StartTimestamp: chargeAt, EndTimestamp: chargeAt + 2*86400, UserId: customer.Id, Perspective: TokenBillPerspectiveCustomer,
+		})
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, raw.HistoricalAmounts.Recorded)
+		assert.Equal(t, "10.8", raw.HistoricalAmounts.NetCNY().String())
+		scope.View, scope.Viewer, scope.Agent = BillingStatementAgent, agent.Id, 0
+		dealer, err := ReadBillingStatement(t.Context(), scope, 1, true)
+		require.NoError(t, err)
+		assert.Equal(t, platform.Totals, dealer.Totals)
+		require.Len(t, dealer.Items, 2)
+		assert.Equal(t, pricing, dealer.Items[1].Pricing)
+		scope.Customer = ordinary.Id
+		_, err = ReadBillingStatement(t.Context(), scope, 1, true)
+		require.True(t, IsBillingStatementForbidden(err))
+		scope.View, scope.Viewer, scope.Customer = BillingStatementSelf, customer.Id, ordinary.Id
+		own, err := ReadBillingStatement(t.Context(), scope, 1, true)
+		require.NoError(t, err)
+		require.Len(t, own.Items, 2)
+		assert.Equal(t, pricing, own.Items[1].Pricing)
+		assert.Equal(t, "10.80000000", own.Items[1].HistoricalCNY)
+		assert.EqualValues(t, 120000, own.Items[1].Usage["input_tokens"])
+		assert.Nil(t, own.Items[1].ProcurementPricing)
+		assert.Equal(t, "complete", own.Totals.CustomerDiscount.Status())
+		assert.EqualValues(t, 6, own.Totals.CustomerDiscount.Discount)
+		scope.View, scope.Viewer, scope.Customer = BillingStatementProcurement, agent.Id, 0
+		procurement, err := ReadBillingStatement(t.Context(), scope, 1, true)
+		require.NoError(t, err)
+		require.NotNil(t, procurement.Totals.ProcurementDiscount)
+		assert.EqualValues(t, 12, procurement.Totals.ProcurementDiscount.Discount)
+		assert.EqualValues(t, 48, procurement.Totals.ProcurementSpend)
+		assert.EqualValues(t, 18, procurement.Totals.ProcurementReturn)
+		assert.EqualValues(t, 4, procurement.Totals.Net-procurement.Totals.Procurement)
+		require.NotNil(t, procurement.Items[1].ProcurementPricing)
+		assert.Equal(t, "0.8", procurement.Items[1].ProcurementPricing.Ratio)
+		assert.Nil(t, procurement.Items[0].ProcurementPricing)
+		activity, err := QueryResellerBilling(db, agent.Id, ResellerBillingFilter{
+			CustomerID: customer.Id, From: scope.From, Until: scope.Until, Limit: 1,
+			IncludeReservations: true, DiscountSummary: true, After: 1, RequestID: request,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, activity.DiscountSummary)
+		assert.Equal(t, procurement.Totals.CustomerDiscount, activity.DiscountSummary.CustomerDiscount)
+		assert.Equal(t, procurement.Totals.ProcurementDiscount, activity.DiscountSummary.ProcurementDiscount)
+		t.Run("separate log proof is optional", func(t *testing.T) {
+			empty, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+			require.NoError(t, err)
+			pool, err := empty.DB()
+			require.NoError(t, err)
+			logDB := LOG_DB
+			LOG_DB = empty
+			t.Cleanup(func() {
+				LOG_DB = logDB
+				require.NoError(t, pool.Close())
+			})
+			unavailable, err := ReadBillingStatement(t.Context(), scope, 1, true)
+			require.NoError(t, err)
+			assert.Equal(t, procurement.Totals, unavailable.Totals)
+			require.Len(t, unavailable.Items, 2)
+			assert.Empty(t, unavailable.Items[1].HistoricalCNY)
+			assert.Equal(t, procurement.Items[1].ProcurementPricing, unavailable.Items[1].ProcurementPricing)
+		})
+		scope.View, scope.Viewer = BillingStatementSelf, customer.Id
+		scope.From = chargeAt + 86400
+		self, err := ReadBillingStatement(t.Context(), scope, 1, true)
+		require.NoError(t, err)
+		require.Len(t, self.Items, 1)
+		assert.EqualValues(t, -20, self.Totals.Net)
+		assert.Zero(t, self.Items[0].Agent)
+		assert.Empty(t, self.Items[0].Operation)
+		assert.Nil(t, self.Items[0].Procurement)
+	})
+
+	t.Run("direct refund uses the earlier verified receipt outside its day", func(t *testing.T) {
+		const request = "s1-direct-statement"
+		now := time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC).Unix()
+		t.Cleanup(func() {
+			require.NoError(t, db.Where("id = ?", request).Delete(&ResellerRequest{}).Error)
+			require.NoError(t, db.Where("operation_id IN ?", []string{"direct-confirm-fixture", "direct-refund-fixture", "direct-final-refund-fixture"}).Delete(&ResellerBillingReceipt{}).Error)
+		})
+		require.NoError(t, db.Create(&ResellerRequest{ID: request, CustomerUserID: ordinary.Id, OriginalOperationID: "direct-confirm-fixture"}).Error)
+		for _, fact := range []struct {
+			id, kind  string
+			quota, at int64
+		}{
+			{"direct-confirm-fixture", "settle", 54, now - 86400},
+			{"direct-refund-fixture", "refund", 34, now},
+			{"direct-final-refund-fixture", "refund", 0, now + 86400},
+		} {
+			body, err := common.Marshal(hosttypes.PersonalBillingFact{RequestID: request, OperationID: fact.id, Kind: fact.kind, UserID: ordinary.Id, CustomerTarget: fact.quota})
+			require.NoError(t, err)
+			require.NoError(t, db.Create(&ResellerBillingReceipt{OperationID: fact.id, OccurredAt: fact.at, Fact: string(body)}).Error)
+		}
+		side, err := ReadBillingStatement(t.Context(), BillingStatementFilter{View: BillingStatementSelf, Viewer: ordinary.Id, From: now, Until: now + 86400, AsOf: now + 86400}, 1, true)
+		require.NoError(t, err)
+		require.Len(t, side.Items, 1)
+		require.NotNil(t, side.Items[0].Quota)
+		assert.EqualValues(t, -20, *side.Items[0].Quota)
+		assert.EqualValues(t, 20, side.Totals.Refund)
+		assert.Zero(t, side.Totals.Review)
+		all, err := ReadBillingStatement(t.Context(), BillingStatementFilter{View: BillingStatementSelf, Viewer: ordinary.Id, From: now - 86400, Until: now + 2*86400, AsOf: now + 2*86400}, 1, true)
+		require.NoError(t, err)
+		assert.EqualValues(t, 54, all.Totals.Confirmed)
+		assert.EqualValues(t, 54, all.Totals.Refund)
+		assert.Zero(t, all.Totals.Net)
+	})
+	t.Run("direct refunds and pending counts agree across range and page", func(t *testing.T) {
+		const modelName = "s1-audit-refunds"
+		const at int64 = 1790700000
+		var requests []ResellerRequest
+		var receipts []ResellerBillingReceipt
+		add := func(fact hosttypes.PersonalBillingFact, stamp int64) {
+			body, err := common.Marshal(fact)
+			require.NoError(t, err)
+			receipts = append(receipts, ResellerBillingReceipt{OperationID: fact.OperationID, OccurredAt: stamp, Fact: string(body)})
+		}
+		for n := range 65 {
+			request := fmt.Sprintf("audit-request-%d", n)
+			original := "settle-" + request
+			requests = append(requests, ResellerRequest{ID: request, CustomerUserID: ordinary.Id, OriginalOperationID: original})
+			fact := hosttypes.PersonalBillingFact{UserID: ordinary.Id, OperationID: original, RequestID: request, Kind: "settle",
+				Model: modelName, CustomerTarget: 90, BaseQuota: 100, CustomerRatio: 900000, PricingSource: "user", PricingVersion: RealtimePricingVersion}
+			switch n {
+			case 1:
+				fact.BaseQuota, fact.CustomerRatio, fact.PricingSource = 90, 1000000, "system"
+			case 2:
+				fact.BaseQuota, fact.CustomerRatio = 75, 1200000
+			}
+			add(fact, at-2)
+			fact.Kind, fact.OperationID, fact.CustomerTarget = "refund", "refund-"+request, 70
+			add(fact, at)
+		}
+		const pending = "audit-pending"
+		requests = append(requests, ResellerRequest{ID: pending, CustomerUserID: ordinary.Id, State: "settled", Model: modelName, CreatedAt: at - 5, OccurredAt: at + 100})
+		add(hosttypes.PersonalBillingFact{UserID: ordinary.Id, RequestID: pending, OperationID: pending, Kind: "pending", Model: modelName}, at-5)
+		add(hosttypes.PersonalBillingFact{UserID: ordinary.Id, RequestID: pending, OperationID: "settle-" + pending, Kind: "settle", Model: modelName}, at+100)
+		require.NoError(t, db.CreateInBatches(&requests, 25).Error)
+		require.NoError(t, db.CreateInBatches(&receipts, 25).Error)
+		match, invalid, late := "settle:audit-request-0", "settle:audit-request-1", "settle:audit-request-2"
+		logs := []Log{
+			{UserId: ordinary.Id, ModelName: modelName, CreatedAt: at - 2, Type: LogTypeConsume, Quota: 90, RequestId: "audit-request-0", BillingOperationId: &match,
+				Other: `{"money_snapshot":{"exchange_rate":"7","quota_per_unit":"10","amount":"63.00000000"}}`},
+			{UserId: ordinary.Id, ModelName: modelName, CreatedAt: at - 2, Type: LogTypeConsume, Quota: 90, RequestId: "audit-request-1", BillingOperationId: &invalid,
+				Other: `{"money_snapshot":{"exchange_rate":"7","quota_per_unit":"10","amount":"99.00000000"}}`},
+			{UserId: ordinary.Id, ModelName: modelName, CreatedAt: at + 2, Type: LogTypeConsume, Quota: 90, RequestId: "audit-request-2", BillingOperationId: &late,
+				Other: `{"money_snapshot":{"exchange_rate":"7","quota_per_unit":"10","amount":"63.00000000"}}`},
+		}
+		require.NoError(t, LOG_DB.Create(&logs).Error)
+		t.Cleanup(func() {
+			require.NoError(t, db.Where("id LIKE ?", "audit-%").Delete(&ResellerRequest{}).Error)
+			require.NoError(t, db.Where("fact LIKE ?", `%"model":"s1-audit-refunds",%`).Delete(&ResellerBillingReceipt{}).Error)
+			require.NoError(t, LOG_DB.Where("billing_operation_id IN ?", []string{match, invalid, late}).Delete(&Log{}).Error)
+		})
+		scope := BillingStatementFilter{View: BillingStatementPlatform, Viewer: root.Id, Model: modelName, From: at - 2, Until: at + 1, AsOf: at + 1}
+		page, err := ReadBillingStatement(t.Context(), scope, 1, true)
+		require.NoError(t, err)
+		assert.Len(t, page.Items, BillingStatementPageSize)
+		assert.True(t, page.Next)
+		assert.EqualValues(t, 65*90, page.Totals.Confirmed)
+		assert.EqualValues(t, 65*20, page.Totals.Refund)
+		assert.EqualValues(t, 65*70, page.Totals.Net)
+		assert.EqualValues(t, 1, page.Totals.Pending)
+		assert.Zero(t, page.Totals.Review)
+		assert.Equal(t, map[string]BillingDiscountRateTotal{
+			"user/0.9": {Source: "user", Ratio: "0.9", Base: 6300, Charged: 5670, Discount: 630},
+			"system/1": {Source: "system", Ratio: "1", Base: 90, Charged: 90},
+			"user/1.2": {Source: "user", Ratio: "1.2", Base: 75, Charged: 90, Markup: 15},
+		}, page.Totals.CustomerDiscount.Rates)
+		file, err := ReadBillingStatement(t.Context(), scope, 0, true)
+		require.NoError(t, err)
+		assert.Len(t, file.Items, 130)
+		assert.Equal(t, page.Version, file.Version)
+		assert.Equal(t, page.Items, file.Items[:BillingStatementPageSize])
+		require.NotNil(t, file.Items[len(file.Items)-1].Pricing)
+		assert.EqualValues(t, 10, file.Items[len(file.Items)-1].Pricing.Discount)
+		for _, item := range file.Items {
+			if item.Kind == "settle" && item.Request == "audit-request-0" {
+				assert.Equal(t, "63.00000000", item.HistoricalCNY)
+			} else {
+				assert.Empty(t, item.HistoricalCNY, item.Request)
+			}
+		}
+		// A late fact can alter the exported row without changing any total.
+		require.NoError(t, db.Model(&ResellerBillingReceipt{}).Where("operation_id = ?", "refund-audit-request-0").Update("occurred_at", at-1).Error)
+		changed, err := ReadBillingStatement(t.Context(), scope, 2, true)
+		require.NoError(t, err)
+		assert.Equal(t, page.Totals, changed.Totals)
+		assert.NotEqual(t, page.Version, changed.Version)
+		scope.Request = "audit-request-0"
+		single, err := ReadBillingStatement(t.Context(), scope, 1, true)
+		require.NoError(t, err)
+		assert.EqualValues(t, 20, single.Totals.Refund)
+		scope.Request, scope.Until, scope.AsOf = pending, at+101, at+101
+		later, err := ReadBillingStatement(t.Context(), scope, 1, true)
+		require.NoError(t, err)
+		assert.Zero(t, later.Totals.Pending)
+	})
+
+	t.Run("only persisted direct task evidence is counted and an overwritten refund is isolated", func(t *testing.T) {
+		const taskID, modelName = "phase3-direct-task", "phase3-video"
+		const at = int64(1790784000)
+		quota := int64(17)
+		task := Task{TaskID: taskID, UserId: ordinary.Id, Properties: Properties{OriginModelName: modelName},
+			TaskInvoiceExpense: TaskInvoiceExpense{InvoiceExpenseApplied: true, InvoiceExpenseQuota: &quota, InvoiceExpenseConfirmedAt: at, InvoiceExpenseSource: "task-confirm:phase3"}}
+		require.NoError(t, db.Create(&task).Error)
+		log := Log{RequestId: "relay-request", UpstreamRequestId: "provider-request", UserId: ordinary.Id, CreatedAt: at - 1, Type: LogTypeConsume, ModelName: modelName,
+			Quota: 100, BillingSource: "wallet", Other: `{"is_task":true,"task_id":"phase3-direct-task"}`}
+		require.NoError(t, db.Create(&log).Error)
+		t.Cleanup(func() {
+			require.NoError(t, db.Delete(&log).Error)
+			require.NoError(t, db.Delete(&task).Error)
+		})
+		scope := BillingStatementFilter{View: BillingStatementSelf, Viewer: ordinary.Id, From: at - 1, Until: at + 1, AsOf: at + 1, Model: modelName}
+		first, err := ReadBillingStatement(t.Context(), scope, 1, true)
+		require.NoError(t, err)
+		require.Len(t, first.Items, 1)
+		assert.EqualValues(t, 17, first.Totals.Confirmed)
+		assert.Equal(t, taskID, first.Items[0].Request)
+		platform := BillingStatementFilter{View: BillingStatementPlatform, Viewer: root.Id, Customer: ordinary.Id, Model: modelName, From: at - 1, Until: at + 1, AsOf: at + 1}
+		for _, request := range []string{taskID, log.RequestId, log.UpstreamRequestId} {
+			platform.Request = request
+			result, err := ReadBillingStatement(t.Context(), platform, 1, true)
+			require.NoError(t, err)
+			require.Len(t, result.Items, 1)
+			assert.Equal(t, taskID, result.Items[0].Request)
+			assert.EqualValues(t, 17, result.Totals.Confirmed)
+			assert.Zero(t, result.Totals.Review)
+		}
+		platform.From, platform.Request = at, log.RequestId
+		settlementDay, err := ReadBillingStatement(t.Context(), platform, 0, true)
+		require.NoError(t, err)
+		assert.EqualValues(t, 17, settlementDay.Totals.Confirmed)
+		platform.Customer = customer.Id
+		unrelatedCustomer, err := ReadBillingStatement(t.Context(), platform, 1, true)
+		require.NoError(t, err)
+		assert.Empty(t, unrelatedCustomer.Items)
+		require.NoError(t, db.Model(&task).Updates(map[string]any{"invoice_expense_quota": 0, "invoice_expense_source": "task-refund:phase3"}).Error)
+		refund, err := ReadBillingStatement(t.Context(), scope, 1, true)
+		require.NoError(t, err)
+		require.Len(t, refund.Items, 1)
+		assert.Equal(t, "net", refund.Items[0].Kind)
+		assert.Zero(t, refund.Totals.Confirmed)
+		assert.Zero(t, refund.Totals.Refund)
+		assert.EqualValues(t, 1, refund.Totals.Review)
+	})
+	t.Run("organization membership only accepts ordinary users", func(t *testing.T) {
+		organization, err := CreateOrganization("s1-member-admission")
+		require.NoError(t, err)
+		for _, user := range []User{agent, customer} {
+			_, err = AddOrganizationMember(organization.Id, user.Id, OrganizationRoleMember)
+			require.ErrorContains(t, err, "Agents and agent customers cannot be added to organizations")
+			candidates, err := SearchOrganizationMemberCandidates(user.Username)
+			require.NoError(t, err)
+			require.Empty(t, candidates)
+		}
+		members, err := ListOrganizationMembers(organization.Id, true)
+		require.NoError(t, err)
+		require.Empty(t, members)
+
+		legacy := User{Username: "s1-legacy-ordinary", AffCode: "s1-legacy-ordinary", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+		require.NoError(t, db.Create(&legacy).Error)
+		require.NoError(t, db.Model(&legacy).Update("reseller_kind", nil).Error)
+		for _, user := range []User{ordinary, legacy} {
+			candidates, err := SearchOrganizationMemberCandidates(user.Username)
+			require.NoError(t, err)
+			require.Len(t, candidates, 1)
+			assert.Equal(t, user.Id, candidates[0].ID)
+		}
+		for _, keyword := range []string{"s1-", "s1-%"} {
+			candidates, err := SearchOrganizationMemberCandidates(keyword)
+			require.NoError(t, err)
+			require.Empty(t, candidates)
+		}
+		for page := 1; page <= 2; page++ {
+			users, total, err := QueryResellerAdministrativeUsers(ResellerAdminUserFilter{Kind: "ordinary", Keyword: "ordinary", Role: "1", Status: "1"}, &common.PageInfo{Page: page, PageSize: 1}, NewUserSortOptions("id", "asc"))
+			require.NoError(t, err)
+			require.EqualValues(t, 2, total)
+			require.Len(t, users, 1)
+			assert.Equal(t, []int{ordinary.Id, legacy.Id}[page-1], users[0].Id)
+		}
+		member, err := AddOrganizationMember(organization.Id, legacy.Id, OrganizationRoleMember)
+		require.NoError(t, err)
+		assert.Equal(t, legacy.Id, member.UserId)
+		candidates, err := SearchOrganizationMemberCandidates(legacy.Username)
+		require.NoError(t, err)
+		assert.Empty(t, candidates)
+	})
 	t.Run("customer sets a password without MFA and waits for owner enablement", func(t *testing.T) {
 		t.Setenv("SECURITY_COMPLETION_ENFORCED", "false")
 		input := ResellerCreateInput{Username: "s1-onboarding", Email: "onboarding@example.invalid", Phone: "13800138000"}
@@ -1030,8 +1353,28 @@ func testResellerBillingLifecycle(t *testing.T, rootID int) {
 	assert.EqualValues(t, 1000, customer.Quota)
 	assert.EqualValues(t, 10000, account.Balance)
 	assert.Zero(t, account.Reserved)
+	canceled := fact
+	canceled.RequestID = "s3-canceled-before-settlement"
+	canceled.OperationID = PersonalOperationID(canceled.RequestID, "reserve")
+	_, err = PreConsumeBillingBalances(BillingBalancePreConsumeParams{PersonalFact: &canceled, RequestId: canceled.RequestID, UserId: b.UserID, Amount: 90, BillingSource: "wallet"})
+	require.NoError(t, err)
+	release := canceled
+	release.Kind, release.OperationID = "refund", PersonalOperationID(canceled.RequestID, "refund")
+	release.BaseQuota, release.CustomerTarget, release.AgentTarget = 0, 0, 0
+	releasePayload, err := common.Marshal(release)
+	require.NoError(t, err)
+	_, err = EnsureTaskSettlementJournal(&TaskSettlementJournal{PersonalFact: string(releasePayload), RequestId: release.OperationID, Operation: TaskSettlementOperationRefund, UserId: b.UserID, BillingSource: "wallet", ExpectedQuota: 90, Delta: -90, LogDone: true})
+	require.NoError(t, err)
+	_, _, err = ApplyTaskSettlementJournal(release.OperationID)
+	require.NoError(t, err)
 	page, err := QueryResellerBilling(DB, a.UserID, ResellerBillingFilter{Until: common.GetTimestamp() + 1, Limit: 100})
 	require.NoError(t, err)
+	assert.True(t, slices.ContainsFunc(page.Items, func(row ResellerBillingRow) bool {
+		return row.RequestID == canceled.RequestID && row.Kind == "refund" && row.ActivityKind == "release" && row.CustomerDelta == 0
+	}))
+	assert.True(t, slices.ContainsFunc(page.Items, func(row ResellerBillingRow) bool {
+		return row.RequestID == fact.RequestID && row.Kind == "refund" && row.ActivityKind == "refund" && row.CustomerDelta == -54
+	}))
 	negatives := 0
 	for _, row := range page.Items {
 		if row.Kind == "settle" && row.Margin != nil && *row.Margin < 0 {
@@ -1137,4 +1480,341 @@ func testResellerDisplayBatch(t *testing.T, rootID int) {
 	require.NotEmpty(t, history)
 	require.Len(t, history[0].Models, 1)
 	assert.Equal(t, "1", history[0].Models[0].Min)
+}
+
+func testWalletStatementCrossDayFunding(t *testing.T) {
+	const request = "wallet-cross-day_%!funding"
+	const journalID = "wallet-cross-day-settlement"
+	const reserved = 90
+	const settled = 54
+	first, _, err := ParseBillingDailyPilotRange("2026-10-01", "2026-10-01")
+	require.NoError(t, err)
+	second := first + billingDaySeconds
+	user := User{Username: "wallet-cross-day", AffCode: "wallet-cross-day", Quota: 1000, Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, DB.Create(&user).Error)
+	reserve := hosttypes.PersonalBillingFact{RequestID: request, OperationID: PersonalOperationID(request, "reserve"), Kind: "reserve",
+		UserID: user.Id, Model: "wallet-cross-day-model", BaseQuota: 100, CustomerTarget: reserved, CustomerRatio: 900000, PricingVersion: RealtimePricingVersion}
+	settle := reserve
+	settle.OperationID, settle.Kind, settle.BaseQuota, settle.CustomerTarget = PersonalOperationID(request, "settle"), "settle", 60, settled
+	t.Cleanup(func() {
+		require.NoError(t, DB.Where("request_id = ?", journalID).Delete(&TaskSettlementJournal{}).Error)
+		require.NoError(t, DB.Where("operation_id IN ?", []string{reserve.OperationID, settle.OperationID}).Delete(&ResellerBillingReceipt{}).Error)
+		require.NoError(t, DB.Where("request_id = ?", request).Delete(&ResellerFundingSnapshot{}).Error)
+		require.NoError(t, DB.Where("id = ?", request).Delete(&ResellerRequest{}).Error)
+		require.NoError(t, LOG_DB.Where("user_id = ?", user.Id).Delete(&Log{}).Error)
+		require.NoError(t, DB.Unscoped().Delete(&User{}, user.Id).Error)
+	})
+	_, err = PreConsumeBillingBalances(BillingBalancePreConsumeParams{PersonalFact: &reserve, RequestId: request, UserId: user.Id, Amount: reserved, BillingSource: "wallet"})
+	require.NoError(t, err)
+	var quota int64
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", user.Id).Pluck("quota", &quota).Error)
+	assert.EqualValues(t, 910, quota)
+	payload, err := common.Marshal(settle)
+	require.NoError(t, err)
+	_, err = EnsureTaskSettlementJournal(&TaskSettlementJournal{RequestId: journalID, UserId: user.Id, BillingSource: "wallet", PersonalFact: string(payload),
+		Operation: TaskSettlementOperationSettle, ExpectedQuota: reserved, FinalQuota: settled, Delta: settled - reserved, LogDone: true})
+	require.NoError(t, err)
+	_, _, err = ApplyTaskSettlementJournal(journalID)
+	require.NoError(t, err)
+	require.NoError(t, DeleteTaskSettlementJournal(journalID))
+	require.NoError(t, DB.Model(&ResellerBillingReceipt{}).Where("operation_id = ?", reserve.OperationID).Update("occurred_at", second-1).Error)
+	require.NoError(t, DB.Model(&ResellerBillingReceipt{}).Where("operation_id = ?", settle.OperationID).Update("occurred_at", second).Error)
+	oldLogging := common.LogConsumeEnabled
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() { common.LogConsumeEnabled = oldLogging })
+	other := NewLogOther()
+	other.SetPublic("billing_source", "wallet")
+	require.NoError(t, RecordTaskBillingLog(RecordTaskBillingLogParams{OperationId: journalID, RequestId: request, UserId: user.Id, CreatedAt: second,
+		LogType: LogTypeConsume, ModelName: reserve.Model, Quota: settled, Other: other}))
+	filter := BillingStatementFilter{View: BillingStatementWallet, Viewer: user.Id, From: first, Until: second, AsOf: common.GetTimestamp()}
+	out, err := ReadBillingStatement(t.Context(), filter, 1, true)
+	require.NoError(t, err)
+	require.Len(t, out.Items, 1)
+	assert.Equal(t, "wallet_reserve", out.Items[0].Kind)
+	assert.EqualValues(t, reserved, out.Totals.WalletOut)
+	assert.Zero(t, out.Totals.WalletIn)
+	filter.From, filter.Until = second, second+billingDaySeconds
+	in, err := ReadBillingStatement(t.Context(), filter, 1, true)
+	require.NoError(t, err)
+	require.Len(t, in.Items, 1)
+	assert.Equal(t, "movement_return", in.Items[0].Kind)
+	assert.EqualValues(t, reserved-settled, in.Totals.WalletIn)
+	assert.Zero(t, in.Totals.WalletOut)
+	assert.EqualValues(t, 1000-settled, *in.Balance)
+
+	platformFilter := BillingStatementFilter{View: BillingStatementPlatform, From: first, Until: second + billingDaySeconds, AsOf: filter.AsOf, Request: request, Model: reserve.Model}
+	platform, err := ReadBillingStatement(t.Context(), platformFilter, 1, true)
+	require.NoError(t, err)
+	require.Len(t, platform.Items, 2)
+	assert.Equal(t, "wallet_reserve", platform.Items[1].Kind)
+	assert.Nil(t, platform.Items[1].Quota)
+	require.NotNil(t, platform.Items[1].WalletDelta)
+	assert.EqualValues(t, -reserved, *platform.Items[1].WalletDelta)
+	require.NotNil(t, platform.Items[0].WalletDelta)
+	assert.EqualValues(t, reserved-settled, *platform.Items[0].WalletDelta)
+	assert.EqualValues(t, settled, platform.Totals.Confirmed)
+	export, err := ReadBillingStatement(t.Context(), platformFilter, 0, true)
+	require.NoError(t, err)
+	assert.Equal(t, platform.Version, export.Version)
+	assert.Equal(t, platform.Items, export.Items)
+
+	third := second + billingDaySeconds
+	redeemed := Redemption{Key: "cross-day-used-redemption", UsedUserId: user.Id, Quota: 37, RedeemedTime: third, Status: common.RedemptionCodeStatusUsed}
+	checkin := Checkin{UserId: user.Id, CheckinDate: "2026-10-03", QuotaAwarded: 5, CreatedAt: third + 1}
+	require.NoError(t, DB.Create(&redeemed).Error)
+	require.NoError(t, DB.Delete(&redeemed).Error) // Cleaning up a used code does not remove its wallet credit.
+	require.NoError(t, DB.Create(&checkin).Error)
+	t.Cleanup(func() {
+		require.NoError(t, DB.Unscoped().Delete(&redeemed).Error)
+		require.NoError(t, DB.Delete(&checkin).Error)
+	})
+	filter.From, filter.Until = third, third+billingDaySeconds
+	funds, err := ReadBillingStatement(t.Context(), filter, 1, true)
+	require.NoError(t, err)
+	require.Len(t, funds.Items, 2)
+	assert.Equal(t, "checkin", funds.Items[0].Kind)
+	assert.Equal(t, "redemption", funds.Items[1].Kind)
+	assert.NotEqual(t, redeemed.Key, funds.Items[1].Request)
+	assert.EqualValues(t, 42, funds.Totals.WalletIn)
+	assert.Zero(t, funds.Totals.Review)
+}
+
+func testScheduledBillingTodayPreview(t *testing.T) {
+	ctx := t.Context()
+	today := BillingCalendarDay(time.Now())
+	yesterday := today.AddDate(0, 0, -1)
+	start := today.Unix()
+	t.Cleanup(func() {
+		require.NoError(t, DB.Delete(&BillingDailyPilotDay{}, "day_start IN ?", []int64{start, yesterday.Unix()}).Error)
+		require.NoError(t, DB.Delete(&ResellerEvent{}, "operation_id = ?", "scheduled-preview-regression").Error)
+	})
+	now := today.Add(2*time.Hour + 10*time.Minute)
+	work, err := FindBillingDailyPilotWork(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, yesterday.Unix(), work)
+	older := today.AddDate(0, 0, -40).Unix()
+	t.Cleanup(func() { require.NoError(t, DB.Delete(&BillingDailyPilotDay{}, "day_start = ?", older).Error) })
+	require.NoError(t, QueueBillingDailyPilotDays(ctx, older, older+billingDaySeconds, now))
+	require.NoError(t, DeferBillingDailyPilotDay(ctx, start, now.Add(time.Minute)))
+	require.NoError(t, DeferBillingDailyPilotDay(ctx, yesterday.Unix(), now.Add(time.Minute)))
+	work, err = FindBillingDailyPilotWork(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, older, work, "independent pending days survive two adjacent failures")
+	now = now.Add(time.Minute)
+	work, err = FindBillingDailyPilotWork(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, yesterday.Unix(), work)
+	require.NoError(t, BuildScheduledBillingDailyPilotDay(ctx, work, now, nil))
+	work, err = FindBillingDailyPilotWork(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, start, work)
+	require.NoError(t, DB.Create(&ResellerEvent{OperationID: "scheduled-preview-regression", RequestID: "scheduled-preview-regression", Kind: "settle", CustomerUserID: 10001, AgentUserID: 10002, CustomerDelta: 17, OccurredAt: now.Unix()}).Error)
+	require.ErrorIs(t, BuildScheduledBillingDailyPilotDay(ctx, work, now, func() bool { return false }), ErrOrganizationStatsYield)
+	require.NoError(t, BuildScheduledBillingDailyPilotDay(ctx, work, now, func() bool { return true }))
+	preview, err := ReadBillingDailyPilot(ctx, start, start+billingDaySeconds, 1)
+	require.NoError(t, err)
+	require.Len(t, preview.Days, 1)
+	assert.True(t, preview.Days[0].Preview)
+	assert.EqualValues(t, 17, preview.Total.Confirmed)
+	assert.Equal(t, now.Unix(), preview.AsOf)
+
+	require.NoError(t, QueueBillingDailyPilotDays(ctx, start, start+billingDaySeconds, now.Add(time.Second)))
+	next, err := FindBillingDailyPilotWork(ctx, now.Add(59*time.Minute))
+	require.NoError(t, err)
+	assert.NotEqual(t, start, next, "manual queue cannot bypass today's window")
+	next, err = FindBillingDailyPilotWork(ctx, today.Add(4*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, start, next)
+	reused, err := ReadBillingDailyPilot(ctx, start, start+billingDaySeconds, 0)
+	require.NoError(t, err)
+	assert.Equal(t, preview.Version, reused.Version)
+	assert.Equal(t, preview.Items, reused.Items)
+}
+
+func testPlatformWalletRefundDailyPilot(t *testing.T) {
+	ctx := t.Context()
+	root := User{Username: "wallet-refund-root", AffCode: "wallet-refund-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	buyer := User{Username: "wallet-refund-buyer", AffCode: "wallet-refund-buyer", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Quota: 1000, ResellerKind: "agent_customer"}
+	agent := User{Username: "wallet-refund-agent", AffCode: "wallet-refund-agent", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, ResellerKind: "agent"}
+	for _, user := range []*User{&root, &buyer, &agent} {
+		require.NoError(t, DB.Create(user).Error)
+	}
+	require.NoError(t, DB.Create(&ResellerIdentity{UserID: buyer.Id, Kind: "agent_customer", AgentUserID: agent.Id, Activation: "active"}).Error)
+	require.NoError(t, DB.Create(&ResellerAccount{UserID: agent.Id, Balance: 10000, Enabled: true}).Error)
+	const request, number = "test-finance-wallet-refund-request", "TEST-REFUND-0001"
+	const secondNumber, fullNumber = "TEST-REFUND-0002", "TEST-REFUND-0003"
+	day := time.Now().In(BillingDailyPilotZone).AddDate(0, 0, -3)
+	charge := time.Date(day.Year(), day.Month(), day.Day(), 10, 0, 0, 0, BillingDailyPilotZone).Unix()
+	refundAt := charge + billingDaySeconds
+	dayStart := charge - 10*3600
+	settleID := PersonalOperationID(request, "wallet-refund-approve-test-settle")
+	t.Cleanup(func() {
+		operations := []string{settleID}
+		journals := []string{settleID}
+		for _, value := range []string{number, secondNumber, fullNumber} {
+			id := PersonalOperationID(request, platformWalletRefundLogPrefix+value)
+			operations = append(operations, id)
+			journals = append(journals, platformWalletRefundLogPrefix+id)
+		}
+		require.NoError(t, DB.Where("request_id IN ?", journals).Delete(&TaskSettlementJournal{}).Error)
+		require.NoError(t, DB.Where("request_id = ?", request).Delete(&ResellerEvent{}).Error)
+		require.NoError(t, DB.Where("operation_id IN ?", operations).Delete(&ResellerBillingReceipt{}).Error)
+		require.NoError(t, DB.Where("request_id = ?", request).Delete(&ResellerFundingSnapshot{}).Error)
+		require.NoError(t, DB.Delete(&ResellerRequest{}, "id = ?", request).Error)
+		require.NoError(t, DB.Delete(&PlatformWalletRefund{}, "request_id = ?", request).Error)
+		require.NoError(t, DB.Where("day_start IN ?", []int64{dayStart, dayStart + billingDaySeconds}).Delete(&BillingDailyPilotDay{}).Error)
+		require.NoError(t, LOG_DB.Where("request_id = ?", request).Delete(&Log{}).Error)
+		require.NoError(t, DB.Delete(&ResellerIdentity{}, "user_id = ?", buyer.Id).Error)
+		require.NoError(t, DB.Delete(&ResellerAccount{}, "user_id = ?", agent.Id).Error)
+		require.NoError(t, DB.Unscoped().Delete(&User{}, "id IN ?", []int{root.Id, buyer.Id, agent.Id}).Error)
+	})
+	fact := hosttypes.PersonalBillingFact{
+		RequestID: request, OperationID: settleID, Kind: "settle", UserID: buyer.Id, AgentUserID: agent.Id,
+		Model: "wallet-refund-model", ChannelID: 1, CustomerRatio: 900000, AgentRatio: 800000,
+		BaseQuota: 100, CustomerTarget: 90, AgentTarget: 80, PricingVersion: RealtimePricingVersion,
+	}
+	payload, err := common.Marshal(fact)
+	require.NoError(t, err)
+	_, err = EnsureTaskSettlementJournal(&TaskSettlementJournal{
+		RequestId: settleID, UserId: buyer.Id, BillingSource: "wallet", PersonalFact: string(payload), Operation: TaskSettlementOperationSettle,
+		FinalQuota: 90, Delta: 90, LogDone: true,
+	})
+	require.NoError(t, err)
+	_, _, err = ApplyTaskSettlementJournal(settleID)
+	require.NoError(t, err)
+	require.NoError(t, DeleteTaskSettlementJournal(settleID))
+	require.NoError(t, DB.Model(&ResellerRequest{}).Where("id = ?", request).Update("occurred_at", charge).Error)
+	require.NoError(t, DB.Model(&ResellerEvent{}).Where("request_id = ?", request).Update("occurred_at", charge).Error)
+	require.NoError(t, DB.Model(&ResellerBillingReceipt{}).Where("operation_id = ?", settleID).Update("occurred_at", charge).Error)
+	require.NoError(t, BuildBillingDailyPilotDay(ctx, dayStart))
+	require.NoError(t, BuildBillingDailyPilotDay(ctx, dayStart+billingDaySeconds))
+	before, err := ReadBillingDailyPilot(ctx, dayStart, dayStart+2*billingDaySeconds, 1)
+	require.NoError(t, err)
+	require.NotEmpty(t, before.Version)
+	assert.EqualValues(t, 90, before.Total.Confirmed)
+	assert.EqualValues(t, 0, before.Total.Refund)
+	assert.EqualValues(t, 10, before.Total.Discount)
+	filter := BillingStatementFilter{View: BillingStatementWallet, Viewer: buyer.Id, From: dayStart, Until: dayStart + 2*billingDaySeconds, AsOf: common.GetTimestamp()}
+	walletBefore, err := ReadBillingStatement(ctx, filter, 1, true)
+	require.NoError(t, err)
+	require.NotEmpty(t, walletBefore.Version)
+
+	remaining := 60
+	requestBody := PlatformWalletRefundInput{RequestID: request, Number: number, EffectiveAt: refundAt, RemainingBase: &remaining}
+	preview, err := QuotePlatformWalletRefund(requestBody)
+	require.NoError(t, err)
+	assert.EqualValues(t, 36, preview.RefundQuota)
+	requestBody.RequestVersion = preview.RequestVersion
+	_, _, err = ApprovePlatformWalletRefund(buyer.Id, requestBody)
+	require.ErrorIs(t, err, ErrResellerForbidden)
+	approval, journal, err := ApprovePlatformWalletRefund(root.Id, requestBody)
+	require.NoError(t, err)
+	require.NotNil(t, journal)
+	assert.Equal(t, number, approval.Number)
+	assert.EqualValues(t, 36, approval.RefundQuota)
+	assert.EqualValues(t, refundAt, approval.EffectiveAt)
+
+	replay, pending, err := ApprovePlatformWalletRefund(root.Id, requestBody)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	assert.Equal(t, *approval, *replay)
+	changed := 50
+	conflict := requestBody
+	conflict.RemainingBase = &changed
+	_, _, err = ApprovePlatformWalletRefund(root.Id, conflict)
+	require.ErrorIs(t, err, ErrResellerConflict)
+
+	// The wallet includes the approval whether the separate log is pending or delivered.
+	for _, logDelivered := range []bool{false, true} {
+		if logDelivered {
+			var log RecordTaskBillingLogParams
+			require.NoError(t, common.UnmarshalJsonStr(journal.LogPayload, &log))
+			log.OperationId = journal.RequestId
+			require.NoError(t, RecordTaskBillingLog(log))
+			require.NoError(t, RecordTaskBillingLog(log))
+			require.NoError(t, MarkTaskSettlementLogDone(journal.RequestId))
+			require.NoError(t, DeleteTaskSettlementJournal(journal.RequestId))
+		}
+		wallet, err := ReadBillingStatement(ctx, filter, 1, true)
+		require.NoError(t, err)
+		require.Len(t, wallet.Items, 2)
+		assert.Equal(t, number, wallet.Items[0].RefundNumber)
+		assert.Equal(t, request, wallet.Items[0].Request)
+		assert.EqualValues(t, 36, wallet.Totals.WalletIn)
+		assert.EqualValues(t, 90, wallet.Totals.WalletOut)
+		assert.NotEqual(t, walletBefore.Version, wallet.Version)
+		file, err := ReadBillingStatement(ctx, filter, 0, true)
+		require.NoError(t, err)
+		assert.Equal(t, wallet.Version, file.Version)
+		assert.Equal(t, wallet.Items, file.Items)
+		require.NotNil(t, wallet.Balance)
+		assert.EqualValues(t, 946, *wallet.Balance)
+	}
+	replay, pending, err = ApprovePlatformWalletRefund(root.Id, requestBody)
+	require.NoError(t, err)
+	assert.Nil(t, pending)
+	assert.Equal(t, *approval, *replay)
+	var event ResellerEvent
+	require.NoError(t, DB.Where("request_id = ? AND kind = ?", request, "refund").First(&event).Error)
+	assert.EqualValues(t, -36, event.CustomerDelta)
+	assert.Zero(t, event.SpendDelta)
+	platform, err := ReadBillingStatement(ctx, BillingStatementFilter{View: BillingStatementPlatform, Viewer: root.Id, Agent: agent.Id,
+		From: dayStart, Until: dayStart + 2*billingDaySeconds, Request: request, AsOf: filter.AsOf}, 1, true)
+	require.NoError(t, err)
+	require.Len(t, platform.Items, 2)
+	assert.Equal(t, number, platform.Items[0].RefundNumber)
+	assert.EqualValues(t, 54, platform.Totals.Net)
+	assert.EqualValues(t, 80, event.AgentTarget)
+
+	unchanged, err := ReadBillingDailyPilot(ctx, dayStart, dayStart+2*billingDaySeconds, 1)
+	require.NoError(t, err)
+	assert.Equal(t, before.Version, unchanged.Version, "reading a report never reconciles source events")
+	require.NoError(t, CheckBillingDailyPilotDay(ctx, dayStart+billingDaySeconds, time.Now()))
+	stale, err := ReadBillingDailyPilot(ctx, dayStart, dayStart+2*billingDaySeconds, 1)
+	require.NoError(t, err)
+	require.Len(t, stale.Days, 2)
+	assert.Equal(t, "ready", stale.Days[0].Status)
+	assert.Equal(t, "stale", stale.Days[1].Status)
+	assert.Empty(t, stale.Version)
+	require.NoError(t, BuildBillingDailyPilotDay(ctx, dayStart+billingDaySeconds))
+	after, err := ReadBillingDailyPilot(ctx, dayStart, dayStart+2*billingDaySeconds, 1)
+	require.NoError(t, err)
+	require.NotEmpty(t, after.Version)
+	assert.NotEqual(t, before.Version, after.Version)
+	assert.Equal(t, before.Days[0], after.Days[0])
+	assert.EqualValues(t, 90, after.Total.Confirmed)
+	assert.EqualValues(t, 36, after.Total.Refund)
+	assert.EqualValues(t, 2, after.Total.Records)
+
+	nextBase := 20
+	next := PlatformWalletRefundInput{RequestID: request, Number: secondNumber, EffectiveAt: refundAt + 60,
+		RemainingBase: &nextBase, RequestVersion: requestBody.RequestVersion}
+	_, _, err = ApprovePlatformWalletRefund(root.Id, next)
+	require.ErrorIs(t, err, ErrResellerConflict)
+	next.RequestVersion = 0
+	nextQuote, err := QuotePlatformWalletRefund(next)
+	require.NoError(t, err)
+	assert.EqualValues(t, 36, nextQuote.RefundQuota)
+	next.RequestVersion = nextQuote.RequestVersion
+	_, _, err = ApprovePlatformWalletRefund(root.Id, next)
+	require.NoError(t, err)
+
+	zero := 0
+	final := PlatformWalletRefundInput{RequestID: request, Number: fullNumber, EffectiveAt: refundAt + 120, RemainingBase: &zero}
+	finalQuote, err := QuotePlatformWalletRefund(final)
+	require.NoError(t, err)
+	assert.EqualValues(t, 18, finalQuote.RefundQuota)
+	final.RequestVersion = finalQuote.RequestVersion
+	_, _, err = ApprovePlatformWalletRefund(root.Id, final)
+	require.NoError(t, err)
+	replay, _, err = ApprovePlatformWalletRefund(root.Id, requestBody)
+	require.NoError(t, err)
+	assert.Equal(t, *approval, *replay)
+	require.NoError(t, DB.First(&buyer, buyer.Id).Error)
+	assert.EqualValues(t, 1000, buyer.Quota)
+	var settled ResellerRequest
+	require.NoError(t, DB.First(&settled, "id = ?", request).Error)
+	assert.Equal(t, "refunded", settled.State)
+	require.NotNil(t, settled.AgentQuota)
+	assert.EqualValues(t, 80, *settled.AgentQuota)
 }

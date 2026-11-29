@@ -1,6 +1,6 @@
 const USD_FORMATTER = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 4,
-  maximumFractionDigits: 4,
+  maximumFractionDigits: 6,
 })
 
 export function formatOrganizationInvoiceUSD(

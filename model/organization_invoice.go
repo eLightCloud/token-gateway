@@ -19,6 +19,7 @@ const (
 	organizationInvoiceFallbackCategoryPrefix     = "model."
 	OrganizationInvoiceGenerationStatusGenerating = "generating"
 	OrganizationInvoiceGenerationStatusReady      = "ready"
+	OrganizationInvoiceGenerationStatusOutOfScope = "out_of_scope"
 )
 
 var organizationInvoiceLocation = time.FixedZone(OrganizationInvoiceTimezone, 8*60*60)
@@ -78,23 +79,28 @@ type OrganizationInvoiceModelRow struct {
 }
 
 type OrganizationInvoice struct {
-	RecalculationToken  string                             `json:"recalculation_token,omitempty"`
-	PreviousPublication bool                               `json:"previous_publication,omitempty"`
-	CoveragePeriod      OrganizationInvoicePeriod          `json:"coverage_period"`
-	ExpenseCoverage     OrganizationInvoiceExpenseCoverage `json:"expense_coverage"`
-	EvidenceAsOf        int64                              `json:"evidence_as_of"`
-	WalletWarning       string                             `json:"wallet_warning,omitempty"`
-	GenerationStatus    string                             `json:"generation_status"`
-	SourceAsOf          int64                              `json:"source_as_of"`
-	CalculationVersion  int                                `json:"calculation_version"`
-	Revision            int                                `json:"revision"`
-	Period              OrganizationInvoicePeriod          `json:"period"`
-	Currency            string                             `json:"currency"`
-	Accounts            []OrganizationInvoiceAccount       `json:"accounts"`
-	CategoryRows        []OrganizationInvoiceCategoryRow   `json:"category_rows"`
-	ModelRows           []OrganizationInvoiceModelRow      `json:"model_rows"`
-	GrossTotalQuota     int64                              `json:"gross_total_quota"`
-	GrossTotalAmountUSD string                             `json:"gross_total_amount_usd"`
+	presentationQuotaPerUSD string
+	publicationReference    organizationInvoicePublicationReference
+	publicationToken        string
+	Discounts               *OrganizationInvoiceDiscounts      `json:"discounts,omitempty"`
+	Export                  *OrganizationInvoiceDelivery       `json:"export,omitempty"`
+	RecalculationToken      string                             `json:"recalculation_token,omitempty"`
+	PreviousPublication     bool                               `json:"previous_publication,omitempty"`
+	CoveragePeriod          OrganizationInvoicePeriod          `json:"coverage_period"`
+	ExpenseCoverage         OrganizationInvoiceExpenseCoverage `json:"expense_coverage"`
+	EvidenceAsOf            int64                              `json:"evidence_as_of"`
+	WalletWarning           string                             `json:"wallet_warning,omitempty"`
+	GenerationStatus        string                             `json:"generation_status"`
+	SourceAsOf              int64                              `json:"source_as_of"`
+	CalculationVersion      int                                `json:"calculation_version"`
+	Revision                int                                `json:"revision"`
+	Period                  OrganizationInvoicePeriod          `json:"period"`
+	Currency                string                             `json:"currency"`
+	Accounts                []OrganizationInvoiceAccount       `json:"accounts"`
+	CategoryRows            []OrganizationInvoiceCategoryRow   `json:"category_rows"`
+	ModelRows               []OrganizationInvoiceModelRow      `json:"model_rows"`
+	GrossTotalQuota         int64                              `json:"gross_total_quota"`
+	GrossTotalAmountUSD     string                             `json:"gross_total_amount_usd"`
 	// Build reports the blocking month, stage, and coarse progress while the
 	// requested snapshot itself is still generating (typically an earlier
 	// dependency month). It is nil on ready responses.

@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"time"
 
@@ -181,4 +182,21 @@ func mergeOrganizationInvoiceWalletFlows(target, value map[int]organizationInvoi
 		target[id] = f
 	}
 	return nil
+}
+
+// Recent consumption can publish while the first historical month establishes
+// the baseline. This prevents the recent worker from freezing a later month.
+func organizationInvoiceEarlierBaselineRequired(ctx context.Context, summary OrganizationInvoicePeriodSummary) (bool, error) {
+	if summary.Priority != organizationInvoiceRollingPriority && summary.Priority != organizationInvoiceRecentPriority {
+		return false, nil
+	}
+	if _, err := GetOrganizationInvoiceBaseline(summary.OrganizationId); !errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, err
+	}
+	org, err := GetOrganizationById(summary.OrganizationId)
+	if err != nil {
+		return false, err
+	}
+	first, err := OrganizationInvoiceFirstBillingAt(ctx, *org)
+	return first > 0 && first < organizationInvoiceMonthStartContaining(summary.PeriodStart), err
 }

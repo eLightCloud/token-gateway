@@ -127,7 +127,7 @@ func migrateReseller(db *gorm.DB) error {
 	if err := db.AutoMigrate(&RealtimePricingHead{}, &RealtimePricingRule{}, &RealtimePricingHistory{}, &RealtimePricingState{}); err != nil {
 		return err
 	}
-	return db.AutoMigrate(&UserSecurityState{}, &SecurityRecoveryRecord{}, &ResellerIdentity{}, &ResellerAccount{}, &ResellerQuotaAdjustment{}, &ResellerConfigHead{}, &ResellerModelConfig{}, &ResellerConfigRevision{}, &ResellerFundingSnapshot{}, &ResellerBillingReceipt{}, &ResellerProjection{}, &ResellerRequest{}, &ResellerEvent{})
+	return db.AutoMigrate(&UserSecurityState{}, &SecurityRecoveryRecord{}, &ResellerIdentity{}, &ResellerAccount{}, &ResellerQuotaAdjustment{}, &ResellerConfigHead{}, &ResellerModelConfig{}, &ResellerConfigRevision{}, &ResellerFundingSnapshot{}, &ResellerBillingReceipt{}, &ResellerProjection{}, &ResellerRequest{}, &ResellerEvent{}, &PlatformWalletRefund{}, &BillingDailyPilotDay{})
 }
 
 func GetResellerIdentity(tx *gorm.DB, userID int) (*ResellerIdentity, error) {

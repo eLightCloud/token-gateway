@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { CalendarDays, Download, RefreshCw } from 'lucide-react'
+import { CalendarDays, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
@@ -49,25 +49,18 @@ import {
 } from '@/components/ui/table'
 import { useAuthStore } from '@/stores/auth-store'
 
-import {
-  downloadOrganizationExport,
-  getOrganizationSelf,
-  organizationKeys,
-} from './api'
-import {
-  getBeijingInvoiceDefaultRange,
-  getBeijingMonthDateRange,
-} from './beijing-time'
-import { FilterDraftNotice } from './filter-draft-notice'
-import { buildOrganizationInvoiceExportUrl } from './invoice-api'
+import { getOrganizationSelf, organizationKeys } from './api'
+import { getBeijingInvoiceDefaultRange } from './beijing-time'
 import { organizationInvoiceCategoryName } from './invoice-category'
+import { OrganizationInvoiceDiscountPanel } from './invoice-discount-panel'
+import { OrganizationInvoiceExportButton } from './invoice-export-button'
+import { OrganizationInvoiceFilterBar } from './invoice-filter-bar'
+import { OrganizationInvoiceFinancialHeader } from './invoice-financial-header'
 import { OrganizationInvoiceFinancialSummary } from './invoice-financial-summary'
 import { formatOrganizationInvoiceUSD } from './invoice-format'
-import { organizationInvoiceNeedsExpenseReview } from './invoice-presentation'
-import { OrganizationInvoiceReconciliation } from './invoice-reconciliation'
+import { OrganizationInvoiceOverview } from './invoice-overview'
 import type { OrganizationInvoice } from './invoice-types'
 import { OrganizationRecalculateButton } from './organization-recalculate-button'
-import { UsageDateRangeFields } from './usage-date-range'
 import { useOrganizationInvoiceQuery } from './use-organization-invoice-query'
 import { useUsageDateRange } from './use-usage-date-range'
 
@@ -318,7 +311,6 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
   // previous full month on the first day of a month when no complete day
   // exists yet.
   const currentRange = getBeijingInvoiceDefaultRange()
-  const previousRange = getBeijingMonthDateRange(Date.now(), -1)
   const dateRange = useUsageDateRange({
     initialRange: currentRange,
     required: true,
@@ -334,18 +326,11 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
   })
   const { invoiceQuery, params } = submitted
   const invoice = invoiceQuery.data?.data
-  const expenseNeedsReview = organizationInvoiceNeedsExpenseReview(invoice)
   const invoiceGenerating = invoice?.generation_status === 'generating'
+  const invoiceOutsideScope = invoice?.generation_status === 'out_of_scope'
   const invoiceLoading =
     invoiceQuery.isLoading ||
     (invoiceGenerating && !invoice?.previous_publication)
-  const sourceAsOf = invoice?.source_as_of
-    ? new Intl.DateTimeFormat(undefined, {
-        dateStyle: 'medium',
-        timeStyle: 'medium',
-        timeZone: 'Asia/Shanghai',
-      }).format((invoice.evidence_as_of || invoice.source_as_of) * 1000)
-    : undefined
   const invalidRange = !dateRange.isDateRangeValid
   let invoiceError: string | undefined
   if (invoiceQuery.error instanceof Error) {
@@ -354,95 +339,54 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
     invoiceError = invoiceQuery.data.message || t('Failed to load')
   }
 
-  const selectRange = (range: { startDate: string; endDate: string }) => {
-    dateRange.setStartDate(range.startDate)
-    dateRange.setEndDate(range.endDate)
-  }
-
   return (
-    <div className='space-y-4'>
-      <Card>
-        <CardContent className='flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between'>
-          <div className='flex flex-1 flex-wrap items-end gap-2'>
-            <UsageDateRangeFields
-              range={dateRange}
-              className='grid w-full grid-cols-2 gap-2 sm:w-96 sm:shrink-0'
-            />
-            <Button variant='outline' onClick={() => selectRange(currentRange)}>
-              {t('Current month')}
-            </Button>
-            <Button
-              variant='outline'
-              onClick={() => selectRange(previousRange)}
-            >
-              {t('Previous month')}
-            </Button>
-          </div>
-          <div className='flex flex-wrap gap-2'>
-            <Button
-              variant='outline'
-              disabled={invalidRange || submitted.isRefreshing}
-              onClick={submitted.refresh}
-              aria-busy={submitted.isRefreshing}
-            >
-              <RefreshCw data-icon='inline-start' />
-              {t('Query')}
-            </Button>
-            <OrganizationRecalculateButton
-              kind='invoice'
-              coveredUntil={invoice?.source_as_of}
-              organizationId={
-                props.organizationId ?? props.currentOrganizationId
-              }
-              scope={`${params.start_date} – ${params.end_date}`}
-              pending={submitted.isRecalculating}
-              disabled={
-                invalidRange ||
-                submitted.hasChanges ||
-                submitted.isRefreshing ||
-                invoiceGenerating ||
-                !invoice?.recalculation_token
-              }
-              onConfirm={submitted.recalculate}
-            />
-            <Button
-              variant='outline'
-              disabled={
-                invalidRange ||
-                submitted.hasChanges ||
-                submitted.isRefreshing ||
-                invoiceGenerating ||
-                !invoice
-              }
-              onClick={() =>
-                void downloadOrganizationExport(
-                  buildOrganizationInvoiceExportUrl(
-                    params,
-                    props.organizationId
-                  )
-                )
-              }
-            >
-              <Download data-icon='inline-start' />
-              {t('Export CSV')}
-            </Button>
-          </div>
-        </CardContent>
-        {submitted.hasChanges ? (
-          <CardContent className='pt-0'>
-            <FilterDraftNotice visible />
-          </CardContent>
-        ) : null}
-        {currentRange.currentMonthPending ? (
-          <CardContent className='pt-0'>
-            <p className='text-muted-foreground text-xs'>
-              {t(
-                'The current month has no completed day yet; the previous month invoice is shown.'
-              )}
-            </p>
-          </CardContent>
-        ) : null}
-      </Card>
+    <div className='space-y-3'>
+      <OrganizationInvoiceFilterBar
+        dateRange={dateRange}
+        currentRange={currentRange}
+        appliedRange={{
+          startDate: params.start_date,
+          endDate: params.end_date,
+        }}
+        hasChanges={submitted.hasChanges}
+      >
+        <Button
+          variant='outline'
+          disabled={invalidRange || submitted.isRefreshing}
+          onClick={submitted.refresh}
+          aria-busy={submitted.isRefreshing}
+        >
+          <RefreshCw data-icon='inline-start' />
+          {t('Query')}
+        </Button>
+        <OrganizationRecalculateButton
+          kind='invoice'
+          coveredUntil={invoice?.source_as_of}
+          organizationId={props.organizationId ?? props.currentOrganizationId}
+          scope={`${params.start_date} – ${params.end_date}`}
+          pending={submitted.isRecalculating}
+          disabled={
+            invalidRange ||
+            submitted.hasChanges ||
+            submitted.isRefreshing ||
+            invoiceGenerating ||
+            !invoice?.recalculation_token
+          }
+          onConfirm={submitted.recalculate}
+        />
+        <OrganizationInvoiceExportButton
+          invoice={invoice}
+          params={params}
+          organizationId={props.organizationId}
+          currentOrganizationId={props.currentOrganizationId}
+          authenticatedUserId={authenticatedUserId}
+          enabled={props.enabled !== false}
+          refresh={submitted.retry}
+          disabled={
+            invalidRange || submitted.hasChanges || submitted.isRefreshing
+          }
+        />
+      </OrganizationInvoiceFilterBar>
 
       {invoiceError ? (
         <Card>
@@ -453,7 +397,20 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
             className='min-h-64'
           />
         </Card>
-      ) : (
+      ) : null}
+      {invoiceOutsideScope ? (
+        <Card>
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>{t('No invoice for this period')}</EmptyTitle>
+              <EmptyDescription>
+                {t('Select dates within the organization’s billing period.')}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </Card>
+      ) : null}
+      {!invoiceError && !invoiceOutsideScope ? (
         <>
           {invoiceGenerating ? (
             <Card>
@@ -470,7 +427,11 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
                     ? ` · ${t('Showing the last published result')}`
                     : ''}
                 </p>
-                <p>{t('Use Query to check the latest progress.')}</p>
+                <p>
+                  {t(
+                    'This query will update automatically when processing finishes.'
+                  )}
+                </p>
                 {invoice?.build?.stage ? (
                   <p className='text-xs'>
                     {t(organizationInvoiceBuildStageLabel(invoice.build.stage))}
@@ -482,53 +443,17 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
               </CardContent>
             </Card>
           ) : null}
-          <OrganizationInvoiceReconciliation invoice={invoice} />
-          <div className='grid gap-4 md:grid-cols-2'>
-            <Card size='sm'>
-              <CardHeader>
-                <CardDescription>
-                  {t(
-                    expenseNeedsReview
-                      ? 'Confirmed usage subtotal'
-                      : 'Consumption total'
-                  )}
-                </CardDescription>
-                <CardTitle className='text-2xl tabular-nums'>
-                  {invoiceLoading ? (
-                    <Skeleton className='h-8 w-28' />
-                  ) : (
-                    `$${formatOrganizationInvoiceUSD(invoice?.gross_total_amount_usd ?? '0')}`
-                  )}
-                </CardTitle>
-              </CardHeader>
-            </Card>
-            <Card size='sm'>
-              <CardHeader>
-                <CardDescription>
-                  {t('Billing period (Beijing time)')}
-                </CardDescription>
-                <CardTitle className='text-base'>
-                  {invoice?.period.start_date ?? params.start_date} —{' '}
-                  {invoice?.period.end_date ?? params.end_date}
-                </CardTitle>
-                {sourceAsOf ? (
-                  <p className='text-muted-foreground text-xs'>
-                    {t('Updated at')}: {sourceAsOf}
-                  </p>
-                ) : null}
-              </CardHeader>
-            </Card>
-          </div>
+          <OrganizationInvoiceOverview
+            invoice={invoice}
+            params={params}
+            isLoading={invoiceLoading}
+          />
 
-          <Card>
-            <CardHeader>
-              <CardTitle>{t('Account financial summary')}</CardTitle>
-              <CardDescription>
-                {t(
-                  'All billing-period organization accounts, including accounts with no usage, are shown.'
-                )}
-              </CardDescription>
-            </CardHeader>
+          <Card className='gap-0 pt-1'>
+            <OrganizationInvoiceFinancialHeader
+              invoice={invoice}
+              isLoading={invoiceLoading}
+            />
             <CardContent className='px-0'>
               <OrganizationInvoiceFinancialSummary
                 invoice={invoice}
@@ -537,7 +462,7 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card size='sm' className='gap-1'>
             <CardHeader>
               <CardTitle>{t('Model category consumption summary')}</CardTitle>
             </CardHeader>
@@ -549,7 +474,7 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card size='sm' className='gap-1'>
             <CardHeader>
               <CardTitle>{t('AI model usage summary')}</CardTitle>
               <CardDescription>
@@ -562,8 +487,11 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
               <ModelInvoiceTable invoice={invoice} isLoading={invoiceLoading} />
             </CardContent>
           </Card>
+          {invoice?.generation_status === 'ready' ? (
+            <OrganizationInvoiceDiscountPanel invoice={invoice} />
+          ) : null}
         </>
-      )}
+      ) : null}
     </div>
   )
 }

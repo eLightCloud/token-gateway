@@ -59,6 +59,10 @@ func getOrganizationInvoice(c *gin.Context, organizationId int) {
 		common.ApiError(c, err)
 		return
 	}
+	if _, err := prepareOrganizationInvoiceDelivery(organizationId, invoice); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	common.ApiSuccess(c, invoice)
 }
 
@@ -90,6 +94,14 @@ func exportOrganizationInvoice(c *gin.Context, organizationId int) {
 	}
 	if invoice.GenerationStatus != model.OrganizationInvoiceGenerationStatusReady {
 		common.ApiErrorMsg(c, "organization invoice is still generating")
+		return
+	}
+	if format := c.Query("format"); format != "" {
+		if format != model.OrganizationInvoiceExportFormat && format != model.OrganizationInvoiceLegacyExportFormat {
+			common.ApiErrorMsg(c, "Unsupported invoice export format")
+			return
+		}
+		exportOrganizationInvoiceReview(c, organizationId, invoice)
 		return
 	}
 	exportContext, err := model.GetOrganizationInvoiceExportContext(organizationId, invoice.Accounts)

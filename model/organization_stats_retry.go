@@ -22,6 +22,8 @@ type OrganizationStatsRetryState struct {
 	StatsProgressAt    int64  `json:"last_progress_at,omitempty"`
 }
 
+const organizationStatsResourceBusyReason = "resource_busy"
+
 type organizationStatsRetryKey struct{}
 
 func WithOrganizationStatsRetry(ctx context.Context, state OrganizationStatsRetryState, revision int) context.Context {
@@ -81,7 +83,12 @@ func RecordOrganizationStatsAttempt(ctx context.Context, kind string, id int64, 
 		}
 		now := common.GetTimestamp()
 		updates := map[string]any{"stats_retry_revision": revision, "stats_attempted_at": now}
-		if units > 0 || published {
+		if yielded && reason == organizationStatsResourceBusyReason && units == 0 {
+			updates["stats_retry_at"], updates["stats_retry_reason"] = now+60, reason
+			if state.StatsRetryRevision != revision {
+				updates["stats_no_progress"], updates["stats_retry_blocked"] = 0, false
+			}
+		} else if units > 0 || published {
 			updates["stats_no_progress"], updates["stats_retry_at"], updates["stats_retry_blocked"], updates["stats_retry_reason"], updates["stats_progress_at"] = 0, 0, false, "", now
 		} else if yielded {
 			attempts := 1

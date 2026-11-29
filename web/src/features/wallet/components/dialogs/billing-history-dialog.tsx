@@ -45,7 +45,7 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatCurrencyFromUSD } from '@/lib/currency'
+import { formatBillQuota } from '@/lib/billing-amount'
 import { formatNumber } from '@/lib/format'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
@@ -99,7 +99,7 @@ export function BillingHistoryDialog({
       <Dialog
         open={open}
         onOpenChange={onOpenChange}
-        title={t('Billing History')}
+        title={t('Top-up history')}
         description={t(
           'View your topup transaction records and payment history'
         )}
@@ -245,22 +245,28 @@ export function BillingHistoryDialog({
                         </div>
                         <div className='space-y-1'>
                           <Label className='text-muted-foreground text-xs'>
-                            {t('Amount')}
+                            {t('Credited amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {formatCurrencyFromUSD(record.amount, {
-                              digitsLarge: 2,
-                              digitsSmall: 2,
-                              abbreviate: false,
-                            })}
+                            {record.credited_quota
+                              ? formatBillQuota(record.credited_quota)
+                              : '—'}
                           </div>
+                          {!record.credited_quota && record.status === 'success' && (
+                            <div className='text-muted-foreground text-xs'>
+                              {t('Credited quota was not recorded')}
+                            </div>
+                          )}
                         </div>
                         <div className='space-y-1'>
                           <Label className='text-muted-foreground text-xs'>
-                            {t('Payment')}
+                            {t('Order payment amount')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
                             {formatNumber(record.money)}
+                          </div>
+                          <div className='text-muted-foreground text-xs'>
+                            {t('Payment currency was not recorded')}
                           </div>
                         </div>
                       </div>

@@ -107,12 +107,38 @@ describe('usage log CSV export', () => {
       '16',
       '1906',
       '15',
-      '$0.5',
+      '0.5',
+      'USD',
       '3s',
       '203.0.113.9',
       'req-1',
       '',
+      'Historical exchange rate unavailable',
+      '',
     ])
+  })
+
+  test('refund exports signed amounts and retains the recorded CNY snapshot', async () => {
+    const t = await chineseTranslator()
+    const header = getLogCsvHeader(false, t)
+    const row = getLogCsvRow(
+      {
+        ...consumeLog,
+        type: 6,
+        other: JSON.stringify({
+          money_snapshot: {
+            exchange_rate: '7.3',
+            quota_per_unit: '500000',
+            amount: '-3.65000000',
+          },
+        }),
+      },
+      false,
+      t
+    )
+    expect(row[header.indexOf('Recorded consumption amount')]).toBe('-0.5')
+    expect(row[header.indexOf('Historical CNY amount')]).toBe('-3.65000000')
+    expect(row[header.indexOf('Historical conversion note')]).toBe('')
   })
 
   test('cache write cell counts OpenAI 12-hour writes once as part of the total', async () => {

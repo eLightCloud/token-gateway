@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -673,6 +674,10 @@ func fetchOrganizationBillingExport(organizationId int, filters model.Organizati
 // writeOrganizationBillingSections 写入分段表头和聚合额度。明细和历史金额
 // 由调用方按导出类型从实时日志或已发布的用量快照写入。
 func writeOrganizationBillingSections(writer *csv.Writer, data organizationBillingExportData) {
+	writeOrganizationBillingSectionsWithText(writer, data, func(s string) string { return s })
+}
+
+func writeOrganizationBillingSectionsWithText(writer *csv.Writer, data organizationBillingExportData, escape func(string) string) {
 	_ = writer.Write([]string{"# 账单汇总"})
 	_ = writer.Write([]string{"指标", "数值"})
 	_ = writer.Write([]string{"汇总金额口径", "历史金额取逐笔快照，分组保留原始额度"})
@@ -690,8 +695,8 @@ func writeOrganizationBillingSections(writer *csv.Writer, data organizationBilli
 	_ = writer.Write([]string{"用户名", "显示名", "消费金额", "币种", "消费额度(quota)", "请求数", "输入Token", "输出Token"})
 	for _, item := range data.Members {
 		_ = writer.Write([]string{
-			model.OrganizationBillingUsername(item.Username, item.UserId),
-			model.MaskOrganizationBillingName(item.DisplayName),
+			escape(model.OrganizationBillingUsername(item.Username, item.UserId)),
+			escape(model.MaskOrganizationBillingName(item.DisplayName)),
 			"",
 			"",
 			strconv.FormatInt(item.TotalQuota, 10),
@@ -713,10 +718,10 @@ func writeOrganizationBillingSections(writer *csv.Writer, data organizationBilli
 			billingExpr = item.Pricing.BillingExpr
 		}
 		_ = writer.Write([]string{
-			item.ModelName,
+			escape(item.ModelName),
 			"",
 			"",
-			organizationModelPricingLabel(item.Pricing),
+			escape(organizationModelPricingLabel(item.Pricing)),
 			strconv.FormatInt(item.TotalQuota, 10),
 			strconv.Itoa(item.RequestCount),
 			strconv.Itoa(item.PromptTokens),
@@ -724,7 +729,7 @@ func writeOrganizationBillingSections(writer *csv.Writer, data organizationBilli
 			modelRatio,
 			modelPrice,
 			billingMode,
-			billingExpr,
+			escape(billingExpr),
 		})
 	}
 	_ = writer.Write([]string{""})
@@ -733,7 +738,7 @@ func writeOrganizationBillingSections(writer *csv.Writer, data organizationBilli
 	_ = writer.Write([]string{"渠道", "消费金额", "币种", "消费额度(quota)", "请求数", "输入Token", "输出Token"})
 	for _, item := range data.Channels {
 		_ = writer.Write([]string{
-			item.ChannelName,
+			escape(item.ChannelName),
 			"",
 			"",
 			strconv.FormatInt(item.TotalQuota, 10),
@@ -864,8 +869,8 @@ func writeOrganizationBillingLogsCsvRows(writer *csv.Writer, logs []*model.Log) 
 	}
 }
 
-func writeOrganizationBillingDisplayLogsCsvHeader(writer *csv.Writer) {
-	_ = writer.Write([]string{
+func writeOrganizationBillingDisplayLogsCsvHeader(writer *csv.Writer, formats ...bool) {
+	fields := []string{
 		"时间",
 		"用户",
 		"模型",
@@ -876,7 +881,12 @@ func writeOrganizationBillingDisplayLogsCsvHeader(writer *csv.Writer) {
 		historicalExchangeRateColumn,
 		historicalAmountColumn,
 		service.HistoricalBillAmountSourceColumn,
-	})
+	}
+	if len(formats) > 0 && formats[0] {
+		fields = append(fields, service.BillingHistoricalConversionColumn)
+		fields = append(fields, service.BillingDiscountCSVHeaders(false)...)
+	}
+	_ = writer.Write(fields)
 }
 
 func writeOrganizationBillingDisplayLogsCsvRows(
@@ -884,8 +894,9 @@ func writeOrganizationBillingDisplayLogsCsvRows(
 	logs []*model.Log,
 	location *time.Location,
 	amountFormatter service.BillingExportAmountFormatter,
+	prices []*model.BillingStatementPricing,
 ) {
-	for _, item := range logs {
+	for i, item := range logs {
 		amount, rate, cny := historicalOrganizationBillRow(item, amountFormatter)
 		createdAt := "-"
 		if item.CreatedAt > 0 {
@@ -899,10 +910,10 @@ func writeOrganizationBillingDisplayLogsCsvRows(
 		if modelName == "" {
 			modelName = "-"
 		}
-		_ = writer.Write([]string{
+		fields := []string{
 			createdAt,
-			username,
-			modelName,
+			service.BillingCSVText(username),
+			service.BillingCSVText(modelName),
 			amount,
 			amountFormatter.Currency,
 			strconv.Itoa(item.PromptTokens),
@@ -910,7 +921,13 @@ func writeOrganizationBillingDisplayLogsCsvRows(
 			rate,
 			cny,
 			amountFormatter.HistoricalBillAmountSource(rate),
-		})
+		}
+		if prices != nil {
+			price := prices[i]
+			fields = append(fields, service.BillingHistoricalConversionStatus(cny != "", true))
+			fields = append(fields, service.BillingDiscountCSVValues("", model.BillingLogDiscountStatus(*item, price), price, false)...)
+		}
+		_ = writer.Write(fields)
 	}
 }
 
@@ -1019,16 +1036,27 @@ func exportOrganizationBillingDisplayLogs(c *gin.Context, organizationId int, fi
 	}
 	location := organizationBillingLogExportLocation(c)
 	filters = defaultOrganizationBillingLogExportRange(filters, location, time.Now())
-	streamOrganizationBillingLogsCsv(
-		c,
-		organizationId,
-		filters,
-		fmt.Sprintf("organization-%d-billing-logs.csv", organizationId),
-		writeOrganizationBillingDisplayLogsCsvHeader,
-		func(writer *csv.Writer, logs []*model.Log) {
-			writeOrganizationBillingDisplayLogsCsvRows(writer, logs, location, amountFormatter)
-		},
-	)
+	sendCompleteBillingCSV(c, fmt.Sprintf("organization-%d-billing-logs.csv", organizationId), func(ctx context.Context, writer *csv.Writer) error {
+		logs, err := model.ReadOrganizationBillingDisplayExport(ctx, organizationId, filters)
+		if err != nil {
+			return err
+		}
+		if c.Query("format") == service.BillingDisplayCSVFormat {
+			formatter, err := service.NewBillingDisplayAmountFormatter()
+			if err != nil {
+				return err
+			}
+			return writeOrganizationDisplayBillingCSV(ctx, writer, logs, location, formatter)
+		}
+		unified := c.Query("format") == service.BillingDiscountCSVFormat
+		var prices []*model.BillingStatementPricing
+		if unified {
+			prices = model.BillingLogCustomerDiscounts(ctx, logs)
+		}
+		writeOrganizationBillingDisplayLogsCsvHeader(writer, unified)
+		writeOrganizationBillingDisplayLogsCsvRows(writer, logs, location, amountFormatter, prices)
+		return writer.Error()
+	})
 }
 
 // exportOrganizationBilling 导出包含全部账单表的多段 CSV，复用账单筛选与角色范围。

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -13,6 +14,14 @@ func RecalculateOrganizationInvoice(ctx context.Context, organizationId int, per
 	}
 	if err := model.RecalculateOrganizationInvoicePeriods(ctx, organizationId, periods, token); err != nil {
 		return nil, err
+	}
+	if token != "" {
+		for _, p := range periods {
+			if _, _, err := model.RegisterOrganizationInvoiceSummary(organizationId, p, false, common.GetTimestamp()); err != nil {
+				return nil, err
+			}
+		}
+		EnqueueOrganizationInvoiceBuild()
 	}
 	return GetOrganizationInvoice(organizationId, period, false)
 }

@@ -244,8 +244,10 @@ export function ResellerWorkspacePage({
           retry={() => void query.refetch()}
         />
         {query.data && user && (
-          <div className='space-y-4'>
-            {user.account && <ProcurementSummary account={user.account} />}
+          <div className='space-y-3'>
+            {user.account && (
+              <ProcurementSummary account={user.account} compact />
+            )}
             {!admin && (
               <div className='flex flex-wrap items-center gap-2 text-sm'>
                 <Badge variant='outline'>

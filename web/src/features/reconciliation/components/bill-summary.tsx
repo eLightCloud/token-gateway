@@ -1,7 +1,11 @@
+import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import { useTranslation } from 'react-i18next'
 
+import { BillingDiscountTotal } from '@/components/billing/billing-discount'
 import { formatHistoricalCNY } from '@/components/billing/historical-billing'
 import { Skeleton } from '@/components/ui/skeleton'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatBillQuota } from '@/lib/billing-amount'
 
 import type { BillSummary } from '../types'
 
@@ -9,9 +13,9 @@ const numberFormatter = new Intl.NumberFormat()
 
 function SummaryMetric(props: { label: string; value: string }) {
   return (
-    <div className='min-w-0 px-4 py-4'>
+    <div className='min-w-0 px-3 py-2'>
       <p className='text-muted-foreground text-xs'>{props.label}</p>
-      <p className='mt-1 truncate text-xl font-semibold tracking-tight tabular-nums'>
+      <p className='mt-0.5 text-lg font-semibold tracking-tight wrap-anywhere tabular-nums'>
         {props.value}
       </p>
     </div>
@@ -21,8 +25,11 @@ function SummaryMetric(props: { label: string; value: string }) {
 export function BillSummaryPanel(props: {
   summary?: BillSummary
   isLoading: boolean
+  note?: string
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const money = (value: number) => formatBillQuota(value, locale)
   if (props.isLoading) {
     return <Skeleton className='h-32 w-full rounded-none' />
   }
@@ -34,38 +41,49 @@ export function BillSummaryPanel(props: {
   const hasHistory =
     history && (history.recorded > 0 || props.summary.record_count === 0)
   const isCustomer = props.summary.perspective === 'customer'
-  let description = t('Recorded consumption grouped by current API address')
-  if (isCustomer) {
-    description = t('Customer charges and refunds from billing records')
-  } else if (props.summary.perspective === 'upstream') {
-    description = t('Recorded consumption routed through upstream channels')
-  }
-
   return (
     <section className='border-border border-b'>
-      <div className='flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3'>
-        <div>
-          <h2 className='font-semibold'>{t('Overall usage')}</h2>
-          <p className='text-muted-foreground mt-0.5 text-xs'>{description}</p>
-        </div>
+      <div className='flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-3 py-2'>
+        <h2 className='font-semibold'>{t('Overall usage')}</h2>
+        <p className='text-muted-foreground text-xs'>
+          <BillingAmountBasis />
+        </p>
+        {props.note && (
+          <p className='text-muted-foreground text-xs'>{props.note}</p>
+        )}
         {isCustomer ? (
-          <p className='text-muted-foreground text-xs tabular-nums'>
-            {t('Consumption')}:{' '}
-            {hasHistory ? formatHistoricalCNY(history.consume_cny) : '—'} ·{' '}
-            {t('Refund')}:{' '}
-            {hasHistory ? formatHistoricalCNY(history.refund_cny) : '—'}
+          <p className='text-muted-foreground text-xs tabular-nums sm:ml-auto'>
+            {t('Consumption')}: {money(props.summary.consume_quota)} ·{' '}
+            {t('Refund')}: {money(Math.abs(props.summary.refund_quota))}
           </p>
         ) : null}
       </div>
-      <div className='divide-border grid grid-cols-2 divide-x sm:grid-cols-3 xl:grid-cols-5'>
+      <div className='divide-border grid grid-cols-2 divide-x min-[480px]:grid-cols-3 xl:grid-cols-5'>
         <SummaryMetric
-          label={t('Recorded historical amount')}
-          value={
-            hasHistory && history.net_cny !== undefined
-              ? formatHistoricalCNY(history.net_cny)
-              : '—'
+          label={
+            isCustomer
+              ? t('Recorded net expense')
+              : t('Platform recorded consumption')
           }
+          value={money(props.summary.net_quota)}
         />
+        {hasHistory && history.net_cny !== undefined ? (
+          <SummaryMetric
+            label={t('Recorded historical amount')}
+            value={formatHistoricalCNY(history.net_cny)}
+          />
+        ) : null}
+        {isCustomer ? (
+          <div className='px-4 py-2'>
+            <p className='text-muted-foreground text-xs'>
+              {t('Customer discount')}
+            </p>
+            <BillingDiscountTotal
+              coverage={props.summary.customer_discount}
+              format={money}
+            />
+          </div>
+        ) : null}
         <SummaryMetric
           label={isCustomer ? t('Bill records') : t('Consumption records')}
           value={numberFormatter.format(props.summary.record_count)}

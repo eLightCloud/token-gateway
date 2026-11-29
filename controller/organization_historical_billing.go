@@ -17,7 +17,7 @@ func historicalOrganizationBillRow(log *model.Log, formatter service.BillingExpo
 	if log.Type == model.LogTypeRefund && quota > 0 {
 		quota = -quota
 	}
-	return formatter.HistoricalRow(model.LogMoneySnapshot(log.Other), quota)
+	return formatter.HistoricalRow(model.VerifiedBillingLogMoneySnapshot(log.Type, quota, log.Other), quota)
 }
 
 type organizationHistoricalTotals struct {

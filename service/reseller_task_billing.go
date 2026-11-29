@@ -114,7 +114,7 @@ func settlePersonalTask(ctx context.Context, task *model.Task, base int, refund 
 		logType = model.LogTypeRefund
 		logQuota = -delta
 	}
-	params := model.RecordTaskBillingLogParams{UserId: task.UserId, LogType: logType, Content: reason, ChannelId: task.ChannelId, ModelName: taskModelName(task), Quota: logQuota, TokenId: task.PrivateData.TokenId, Group: task.Group, Other: taskBillingOther(task), NodeName: task.PrivateData.NodeName}
+	params := model.RecordTaskBillingLogParams{UserId: task.UserId, LogType: logType, Content: reason, ChannelId: task.ChannelId, ModelName: taskModelName(task), Quota: logQuota, TokenId: task.PrivateData.TokenId, Group: task.Group, RequestId: fact.RequestID, Other: taskBillingOther(task), NodeName: task.PrivateData.NodeName}
 	if fact.Saturated {
 		attachQuotaSaturationToOther(params.Other, customerClamp)
 		attachQuotaSaturationToOther(params.Other, agentClamp)

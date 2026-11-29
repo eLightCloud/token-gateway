@@ -24,7 +24,9 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -51,7 +53,12 @@ function FiltersHarness() {
       showMemberFilter={false}
       showChannelFilter={false}
       onRefresh={() => {}}
-      onExport={() => {}}
+      exportReport={{
+        title: 'Export usage',
+        file: 'Usage summary',
+        range: '2026-10-01',
+        url: '/example.csv',
+      }}
     />
   )
 }
@@ -73,6 +80,11 @@ async function renderRange(element = <FiltersHarness />) {
   return { i18n, client, ...view }
 }
 
+async function openCustomPeriod() {
+  fireEvent.click(await screen.findByRole('button', { name: /^Filters/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+}
+
 describe('organization usage date ranges', () => {
   beforeEach(() => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-18T16:30:00Z'))
@@ -81,6 +93,36 @@ describe('organization usage date ranges', () => {
   afterEach(() => {
     useAuthStore.getState().auth.setUser(null)
     vi.restoreAllMocks()
+  })
+
+  test('a monthly report keeps filters collapsed and reveals only the selected period controls', async () => {
+    const user = userEvent.setup()
+    await renderRange()
+    const filters = screen.getByRole('button', { name: 'Filters' })
+    expect(filters).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      screen.queryByRole('group', { name: 'Period mode' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Export' })).toBeVisible()
+
+    filters.focus()
+    await user.keyboard('{Enter}')
+    expect(filters).toHaveAttribute('aria-expanded', 'true')
+    await user.click(screen.getByRole('button', { name: 'By month' }))
+    expect(screen.getByLabelText('Month (Beijing time)')).toBeVisible()
+    expect(screen.queryByLabelText(/^Start date/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Custom' }))
+    const start = screen.getByLabelText('Start date (Beijing Time)')
+    fireEvent.change(start, { target: { value: '2026-10-08' } })
+    await user.click(filters)
+    expect(start).not.toBeVisible()
+    await user.click(filters)
+    expect(start).toBeVisible()
+    expect(start).toHaveValue('2026-10-08')
+    expect(
+      screen.queryByLabelText('Month (Beijing time)')
+    ).not.toBeInTheDocument()
   })
 
   test.each([undefined, 1])(
@@ -96,17 +138,14 @@ describe('organization usage date ranges', () => {
         <OrganizationInvoicePanel organizationId={organizationId} />
       )
       await waitFor(() => expect(view.client.isFetching()).toBe(0))
-      const start = screen.getByLabelText(/^Start date/)
-      const end = screen.getByLabelText(/^End date/)
-      expect(start.closest('[data-slot="field-group"]')).toHaveClass(
-        'grid',
-        'grid-cols-2',
-        'w-full',
-        'sm:w-96',
-        'sm:shrink-0'
+      await openCustomPeriod()
+      const fields = within(
+        screen.getByRole('group', { name: 'Billing period (Beijing time)' })
       )
-      expect(start.closest('[data-slot="card-content"]')).toHaveClass(
-        'sm:flex-wrap'
+      const start = fields.getByLabelText('Start date')
+      const end = fields.getByLabelText('End date')
+      expect(start.closest('[data-slot="field-group"]')).toHaveClass(
+        'min-[360px]:grid-cols-2'
       )
       expect(end).toHaveAttribute('max', '2026-10-19')
       get.mockClear()
@@ -138,6 +177,7 @@ describe('organization usage date ranges', () => {
 
   test('reversed dates show an accessible inline error and disable actions until corrected', async () => {
     await renderRange()
+    await openCustomPeriod()
     const start = screen.getByLabelText('Start date (Beijing Time)')
     const end = screen.getByLabelText('End date (Beijing Time)')
     fireEvent.change(end, { target: { value: '2026-10-17' } })
@@ -163,6 +203,7 @@ describe('organization usage date ranges', () => {
 
   test('future dates are blocked even when the other boundary is empty, using the Beijing day', async () => {
     await renderRange()
+    await openCustomPeriod()
     const start = screen.getByLabelText('Start date (Beijing Time)')
     const end = screen.getByLabelText('End date (Beijing Time)')
     expect(start).toHaveAttribute('max', '2026-10-19')
@@ -182,6 +223,7 @@ describe('organization usage date ranges', () => {
 
   test('validation feedback follows the selected interface language', async () => {
     const { i18n } = await renderRange()
+    await openCustomPeriod()
     fireEvent.change(screen.getByLabelText('Start date (Beijing Time)'), {
       target: { value: '2026-11-01' },
     })
@@ -229,6 +271,7 @@ describe('organization usage date ranges', () => {
           })
         )
       }
+      await openCustomPeriod()
       const start = await screen.findByLabelText('Start date (Beijing Time)')
       const end = screen.getByLabelText('End date (Beijing Time)')
       fireEvent.change(end, { target: { value: '2026-10-17' } })
