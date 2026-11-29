@@ -58,7 +58,7 @@ func aggregateOrganizationInvoiceWalletSource(ctx context.Context, scopes []orga
 		}
 		var rows []organizationInvoiceWalletAggregate
 		err := withOrganizationInvoiceHeavyLogQuery(ctx, func(tx *gorm.DB) error {
-			q := tx.Model(&Log{}).Where("type IN ?", []int{LogTypeConsume, LogTypeRefund}).Where("("+filter+")", args...)
+			q := excludeLegacyBillingDiagnostics(tx.Model(&Log{})).Where("type IN ?", []int{LogTypeConsume, LogTypeRefund}).Where("("+filter+")", args...)
 			if source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); ok && !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 				q = q.Where("id <= ?", source.logId)
 			}

@@ -34,7 +34,7 @@ func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
 	}
 	if strings.EqualFold(k, common.RequestIdKey) {
 		if c != nil && len(v) > 0 {
-			c.Set(common.UpstreamRequestIdKey, v[0])
+			c.Set(common.UpstreamRequestIdKey, common.BoundedUpstreamRequestID(v[0]))
 		}
 		return false
 	}

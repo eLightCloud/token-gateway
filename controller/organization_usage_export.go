@@ -50,7 +50,7 @@ func exportOrganizationUsageSnapshot(c *gin.Context, organizationId int, filters
 		return
 	}
 	scope := model.OrganizationUsageScope{UserId: filters.UserId, ModelName: filters.ModelName, ChannelId: filters.ChannelId}
-	if snapshot.OrganizationId != organizationId || snapshot.ScopeHash != model.OrganizationUsageScopeHash(scope) || snapshot.RangeStart != filters.StartTimestamp || snapshot.RangeEnd != filters.EndTimestamp || snapshot.Version != model.OrganizationUsageCalculationVersion || snapshot.PayloadGeneration != generation {
+	if snapshot.OrganizationId != organizationId || snapshot.ScopeHash != model.OrganizationUsageScopeHash(scope) || snapshot.RangeStart != filters.StartTimestamp || snapshot.RangeEnd != filters.EndTimestamp || snapshot.Version > model.OrganizationUsageCalculationVersion || snapshot.PayloadGeneration != generation {
 		common.ApiErrorMsg(c, "usage snapshot changed or does not match this query; refresh before exporting")
 		return
 	}
@@ -76,11 +76,33 @@ func exportOrganizationUsageSnapshot(c *gin.Context, organizationId int, filters
 	var buffer bytes.Buffer
 	buffer.WriteString("\xEF\xBB\xBF")
 	writer := csv.NewWriter(&buffer)
-	_ = writer.Write([]string{"# 快照", strconv.FormatInt(snapshot.Id, 10), "代次", strconv.Itoa(generation), "范围[start,end)", strconv.FormatInt(payload.RangeStart, 10), strconv.FormatInt(payload.RangeEnd, 10), "状态", snapshot.Status})
-	if c.Query("format") == service.BillingDisplayCSVFormat {
+	current := common.UsesCurrentBillingReportFormat(c.Query("format"))
+	if current {
+		if err := common.WriteBillingReportMetadata(writer, "报表", "组织用量", "组织编号", strconv.Itoa(organizationId),
+			"账期开始（北京时间）", common.BillingReportTime(payload.RangeStart), "账期结束（含）", common.BillingReportTime(payload.RangeEnd-1),
+			"实际覆盖截至（北京时间）", common.BillingReportTime(payload.CoveredUntil)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
+	status := snapshot.Status
+	if snapshot.Version < model.OrganizationUsageCalculationVersion {
+		status = "旧版已发布"
+	}
+	_ = writer.Write([]string{"# 快照", strconv.FormatInt(snapshot.Id, 10), "代次", strconv.Itoa(generation), "范围[start,end)", strconv.FormatInt(payload.RangeStart, 10), strconv.FormatInt(payload.RangeEnd, 10), "状态", status})
+	if current {
+		amounts, err := service.NewUSDBillingExportAmountFormatter(8)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		_ = writer.Write([]string{"消费合计", amounts.Amount(payload.TotalQuota), "金额单位", amounts.Currency,
+			"1 USD 对应额度", strconv.FormatFloat(common.QuotaPerUnit, 'f', -1, 64)})
+	}
+	if current || c.Query("format") == service.BillingDisplayCSVFormat {
 		writeOrganizationUsageDisplaySections(writer, data, showChannels)
 	} else {
-		writeOrganizationBillingSectionsWithText(writer, data, service.BillingCSVText)
+		writeOrganizationBillingSectionsWithText(writer, data, common.BillingCSVText)
 	}
 	if payload.HistoricalAmounts != nil {
 		totals := payload.HistoricalAmounts

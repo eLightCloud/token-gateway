@@ -1,11 +1,14 @@
 import { api } from '@/lib/api'
 
+import { billingReportFormat } from './report-format'
+
 export const reportChangedMessage =
   'The report has changed. Refresh the results before exporting.'
 
 export async function downloadBillingReport(
   url: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  original = false
 ): Promise<void> {
   const response = await api.get<Blob>(url, {
     responseType: 'blob',
@@ -34,6 +37,14 @@ export async function downloadBillingReport(
       : undefined
   if (!filename || !blob.size || !blob.type.includes('text/csv')) {
     throw new Error('Unable to generate the export. Please try again.')
+  }
+  if (!original) {
+    const prefix = await blob.slice(0, 128).text()
+    if (signal.aborted) return
+    const [key, format] = prefix.trimStart().split(/[,\r\n]/, 2)
+    if (key !== '文件格式版本' || format !== billingReportFormat) {
+      throw new Error(reportChangedMessage)
+    }
   }
   const href = URL.createObjectURL(blob)
   const link = document.createElement('a')

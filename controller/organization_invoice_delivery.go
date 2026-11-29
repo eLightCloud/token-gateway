@@ -34,7 +34,11 @@ func exportOrganizationInvoiceReview(c *gin.Context, org int, invoice *model.Org
 			return err
 		}
 		// The accepted publication was already decoded into this invoice.
-		return writeOrganizationInvoiceDeliveryFile(writer, details, invoice, nil, c.Query("format") == model.OrganizationInvoiceDiscountExportFormat, c.Query("format") == model.OrganizationInvoiceExportFormat)
+		format := c.Query("format")
+		if common.UsesCurrentBillingReportFormat(format) {
+			format = invoice.Export.Format
+		}
+		return writeOrganizationInvoiceDeliveryFile(writer, details, invoice, nil, format)
 	})
 }
 
@@ -50,22 +54,30 @@ func prepareOrganizationInvoiceDelivery(org int, invoice *model.OrganizationInvo
 	return details, nil
 }
 
-func writeOrganizationInvoiceDeliveryFile(writer *csv.Writer, details *model.OrganizationInvoiceExportContext, invoice *model.OrganizationInvoice, archive *model.OrganizationInvoiceArchive, unified bool, display ...bool) error {
+func writeOrganizationInvoiceDeliveryFile(writer *csv.Writer, details *model.OrganizationInvoiceExportContext, invoice *model.OrganizationInvoice, archive *model.OrganizationInvoiceArchive, format string) error {
 	scale, err := decimal.NewFromString(invoice.Export.QuotaPerUSD)
 	if err != nil || !scale.IsPositive() {
 		return fmt.Errorf("invalid organization invoice USD basis")
 	}
-	if err := writeOrganizationInvoiceCSV(writer, details, invoice, service.BillingCSVText); err != nil {
+	if format == common.BillingReportFormat {
+		if err := common.WriteBillingReportMetadata(writer, "报表", "组织费用账单"); err != nil {
+			return err
+		}
+	}
+	if err := writeOrganizationInvoiceCSV(writer, details, invoice, common.BillingCSVText); err != nil {
 		return err
 	}
 	amount := func(quota int64) string { return decimal.NewFromInt(quota).DivRound(scale, 10).StringFixed(6) }
-	return writeOrganizationInvoiceDeliveryControls(writer, invoice, amount, archive, unified, len(display) > 0 && display[0])
+	return writeOrganizationInvoiceDeliveryControls(writer, invoice, amount, archive, format)
 }
 
-func writeOrganizationInvoiceDeliveryControls(writer *csv.Writer, invoice *model.OrganizationInvoice, amount func(int64) string, archive *model.OrganizationInvoiceArchive, formats ...bool) error {
-	unified := len(formats) > 0 && formats[0]
-	display := len(formats) > 1 && formats[1]
-	zone := time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)
+func writeOrganizationInvoiceDeliveryControls(writer *csv.Writer, invoice *model.OrganizationInvoice, amount func(int64) string, archive *model.OrganizationInvoiceArchive, format string) error {
+	unified := format == model.OrganizationInvoiceDiscountExportFormat
+	current := format == common.BillingReportFormat
+	display := current || format == model.OrganizationInvoiceHistoricalDisplayExportFormat
+	legacyUSD := format == model.OrganizationInvoiceUSDDisplayExportFormat
+	usdOnly := legacyUSD || (current && archive != nil)
+	zone := common.BeijingBillingLocation
 	formatTime := func(ts int64) string {
 		if ts <= 0 {
 			return ""
@@ -82,17 +94,14 @@ func writeOrganizationInvoiceDeliveryControls(writer *csv.Writer, invoice *model
 		_ = writer.Write([]string{"交付编号", archive.Number, "替代交付编号", archive.Supersedes})
 	}
 	_ = writer.Write([]string{"实际覆盖起点", formatTime(invoice.CoveragePeriod.StartTimestamp), "实际覆盖终点（含）", formatTime(invoice.CoveragePeriod.EndTimestamp), "数据截至", formatTime(invoice.SourceAsOf)})
-	format := model.OrganizationInvoiceLegacyExportFormat
-	if unified {
-		format = model.OrganizationInvoiceDiscountExportFormat
-	}
-	if display {
-		format = model.OrganizationInvoiceExportFormat
-	}
 	_ = writer.Write([]string{"余额观测时间", formatTime(invoice.Export.BalanceObservedAt), "文件版本", format, "账单版次", invoice.Export.Version})
-	_ = writer.Write([]string{"账单 USD", "1 USD 对应额度", invoice.Export.QuotaPerUSD, "历史金额", "按原交易额度及汇率换算为 CNY"})
+	basis := []string{"账单 USD", "1 USD 对应额度", invoice.Export.QuotaPerUSD}
+	if !usdOnly {
+		basis = append(basis, "历史金额", "按原交易额度及汇率换算为 CNY")
+	}
+	_ = writer.Write(basis)
 	expenseLabel := "本期已确认费用（账单 USD，沿用主表口径）"
-	if display {
+	if display || usdOnly {
 		expenseLabel = "消费金额（账单 USD）"
 	}
 	_ = writer.Write([]string{expenseLabel, amount(invoice.GrossTotalQuota)})
@@ -102,10 +111,12 @@ func writeOrganizationInvoiceDeliveryControls(writer *csv.Writer, invoice *model
 	}
 	accounts := make(map[int]string, len(invoice.Accounts))
 	for _, account := range invoice.Accounts {
-		accounts[account.UserId] = service.BillingCSVText(model.OrganizationBillingUsername(account.Username, account.UserId))
+		accounts[account.UserId] = common.BillingCSVText(model.OrganizationBillingUsername(account.Username, account.UserId))
 	}
-	if display {
-		writeOrganizationDiscountDisplayCSV(writer, d, accounts, amount)
+	if legacyUSD {
+		writeOrganizationUSDDiscountCSV(writer, d, accounts, amount)
+	} else if display {
+		writeOrganizationDiscountDisplayCSV(writer, d, accounts, amount, current, !usdOnly)
 	} else {
 		var rows, historicalRows int64
 		var base, charged, savings, markup, roundedSavings, roundedMarkup decimal.Decimal
@@ -168,7 +179,7 @@ func writeOrganizationInvoiceDeliveryControls(writer *csv.Writer, invoice *model
 				diff := row.HistoricalBase.Sub(row.HistoricalCharged)
 				history = []string{row.HistoricalBase.StringFixed(6), decimal.Max(decimal.Zero, diff).StringFixed(6), decimal.Max(decimal.Zero, diff.Neg()).StringFixed(6), row.HistoricalCharged.StringFixed(6)}
 			}
-			record := []string{accounts[row.UserID], service.BillingCSVText(row.Model), label, ratio, count(row.Records, 10),
+			record := []string{accounts[row.UserID], common.BillingCSVText(row.Model), label, ratio, count(row.Records, 10),
 				amount(row.Base), amount(max(0, row.Base-row.Charged)), amount(max(0, row.Charged-row.Base)), amount(row.Charged), count(row.HistoricalRecords, 10)}
 			record = append(record, history...)
 			if unified {
@@ -182,17 +193,25 @@ func writeOrganizationInvoiceDeliveryControls(writer *csv.Writer, invoice *model
 	if !d.RefundsAvailable {
 		_ = writer.Write([]string{"状态", "退款证据不完整，待核对"})
 	}
-	_ = writer.Write([]string{"账号", "资金发生时间（北京时间）", "原单 Request ID", "类别", "金额（账单 USD）", "金额（历史 CNY）"})
+	refundHeader := []string{"账号", "资金发生时间（北京时间）", "原单 Request ID", "类别", "金额（账单 USD）"}
+	if !usdOnly {
+		refundHeader = append(refundHeader, "金额（历史 CNY）")
+	}
+	_ = writer.Write(refundHeader)
 	for _, row := range d.Refunds {
 		kind := "资金返还，类别待核对"
 		if row.Kind == "settled" {
 			kind = "已关联结算后退款"
 		}
-		historical := ""
-		if value, err := decimal.NewFromString(row.HistoricalCNY); err == nil {
-			historical = value.StringFixed(6)
+		record := []string{accounts[row.UserID], formatTime(row.Date), common.BillingCSVText(row.RequestID), kind, amount(row.Quota)}
+		if !usdOnly {
+			historical := ""
+			if value, err := decimal.NewFromString(row.HistoricalCNY); err == nil {
+				historical = value.StringFixed(6)
+			}
+			record = append(record, historical)
 		}
-		_ = writer.Write([]string{accounts[row.UserID], formatTime(row.Date), service.BillingCSVText(row.RequestID), kind, amount(row.Quota), historical})
+		_ = writer.Write(record)
 	}
 	if invoice.Period.StartDate != invoice.Period.EndDate {
 		_ = writer.Write([]string{""})
@@ -203,7 +222,7 @@ func writeOrganizationInvoiceDeliveryControls(writer *csv.Writer, invoice *model
 		_ = writer.Write([]string{"账号", "资金发生日（北京时间）", "来源编号", "资金类型", "净流入（账单 USD）", "原因"})
 		for _, row := range d.FundingBridge {
 			kind := map[string]string{"topup": "充值", "adjustment": "额度调整", "checkin": "签到", "redemption": "兑换", "subscription": "余额购买订阅"}[row.Kind]
-			_ = writer.Write([]string{accounts[row.UserID], row.Date, service.BillingCSVText(row.Reference), kind, amount(row.Quota), "发生日账单账户范围不含该账号"})
+			_ = writer.Write([]string{accounts[row.UserID], row.Date, common.BillingCSVText(row.Reference), kind, amount(row.Quota), "发生日账单账户范围不含该账号"})
 		}
 	}
 	return nil

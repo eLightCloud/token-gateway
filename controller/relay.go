@@ -218,6 +218,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 
+		if billingErr := relay.PrepareLegacyPaidGroupBilling(c, relayInfo); billingErr != nil {
+			newAPIError = billingErr
+			break
+		}
 		if billingErr := service.PreparePersonalChannelBilling(c, relayInfo); billingErr != nil {
 			newAPIError = billingErr
 			break

@@ -271,7 +271,7 @@ func (d *OrganizationInvoiceDiscounts) CustomerCoverage() *BillingDiscountCovera
 	return &total
 }
 
-func (t *BillingStatementTotal) recordOriginalResellerDiscount(row *BillingStatementRow, event ResellerEvent, procurement bool) {
+func (t *BillingStatementTotal) recordOriginalResellerDiscount(row *BillingStatementRow, event ResellerEvent, procurement, customerBill bool) {
 	if event.OriginalOperationID != "" && event.OriginalOperationID != event.OperationID {
 		row.PricingStatus = "not_applicable"
 		return
@@ -280,7 +280,11 @@ func (t *BillingStatementTotal) recordOriginalResellerDiscount(row *BillingState
 	if common.UnmarshalJsonStr(event.Snapshot, &fact) == nil {
 		row.attachResellerDiscounts(event, fact, procurement)
 	}
-	t.CustomerDiscount.Observe(row.Pricing, event.CustomerDelta)
+	if customerBill {
+		observeCustomerBillDiscount(&t.CustomerDiscount, row.Pricing, event.CustomerDelta, customerBillReceiptClaimsDiscount(fact))
+	} else {
+		t.CustomerDiscount.Observe(row.Pricing, event.CustomerDelta)
+	}
 	if procurement {
 		if t.ProcurementDiscount == nil {
 			t.ProcurementDiscount = &BillingDiscountCoverage{}
@@ -319,7 +323,7 @@ func readResellerActivityDiscounts(query *gorm.DB, procurement bool) (*BillingSt
 		}
 		total.Confirmed += event.CustomerDelta
 		row := BillingStatementRow{Quota: &event.CustomerDelta}
-		total.recordOriginalResellerDiscount(&row, event, procurement)
+		total.recordOriginalResellerDiscount(&row, event, procurement, false)
 	}
 	total.Net = total.Confirmed - total.Refund
 	return total, rows.Err()

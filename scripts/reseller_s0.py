@@ -178,7 +178,9 @@ def database_matrix(output, postgres_image, selected, full_startup):
                 result["image_id"] = digest
                 port = 3306 if kind == "mysql" else 5432
                 options = ["-e", "MYSQL_ROOT_PASSWORD=s0-synthetic", "-e", "MYSQL_DATABASE=s0_baseline"] if kind == "mysql" else ["-e", "POSTGRES_USER=s0", "-e", "POSTGRES_PASSWORD=s0-synthetic", "-e", "POSTGRES_DB=s0_baseline"]
-                command(["docker", "run", "--pull=never", "--rm", "-d", "--name", name, "--label", "token-gateway.test=s0", "--platform", "linux/" + metadata["Architecture"], "-p", f"127.0.0.1::{port}", *options, image])
+                # The gateway requires a Chinese-capable schema. MySQL 5.7 defaults to latin1.
+                server_args = ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"] if kind == "mysql" else []
+                command(["docker", "run", "--pull=never", "--rm", "-d", "--name", name, "--label", "token-gateway.test=s0", "--platform", "linux/" + metadata["Architecture"], "-p", f"127.0.0.1::{port}", *options, image, *server_args])
                 owned = True
                 ready = ["mysql", "--protocol=TCP", "-h127.0.0.1", "-uroot", "-ps0-synthetic", "-N", "-e", "SELECT 1"] if kind == "mysql" else ["pg_isready", "-h127.0.0.1", "-U", "s0", "-d", "s0_baseline"]
                 deadline = time.monotonic() + 180

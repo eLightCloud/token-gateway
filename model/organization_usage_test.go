@@ -132,6 +132,10 @@ func TestOrganizationUsageDeliverySurvivesAcknowledgementFailure(t *testing.T) {
 	const org, user = 714, 885
 	start := organizationUsageTestMonthStart(2026, 10)
 	seedOrganizationUsageMember(t, org, user, start, 0)
+	require.NoError(t, DB.AutoMigrate(&ChannelBillDay{}))
+	actualDay := BillingCalendarDay(time.Unix(start, 0)).Unix()
+	require.NoError(t, DB.Create(&ChannelBillDay{Day: actualDay, Generation: "delivery-day"}).Error)
+	t.Cleanup(func() { require.NoError(t, DB.Delete(&ChannelBillDay{}, "day_start = ?", actualDay).Error) })
 	log := &Log{UserId: user, CreatedAt: start + 1, Type: LogTypeConsume, Quota: 42, PromptTokens: 7, CompletionTokens: 3, ModelName: "model"}
 	prepared, err := prepareOrganizationUsageDelivery(log)
 	require.NoError(t, err)
@@ -158,6 +162,9 @@ func TestOrganizationUsageDeliverySurvivesAcknowledgementFailure(t *testing.T) {
 	assert.EqualValues(t, 1, count)
 	require.NoError(t, DB.Model(&OrganizationUsageDelivery{}).Count(&count).Error)
 	assert.Zero(t, count)
+	var channelDay ChannelBillDay
+	require.NoError(t, DB.Take(&channelDay, "day_start = ?", actualDay).Error)
+	assert.Positive(t, channelDay.ConsumptionDirtyAt)
 	ready := runOrganizationUsageTestBuild(t, org, start, start+86400)
 	var payload OrganizationUsageSummaryPayload
 	require.NoError(t, common.Unmarshal(ready.SummaryPayload, &payload))
@@ -187,6 +194,17 @@ func TestOrganizationUsageRetirementAndExpiredLeases(t *testing.T) {
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	require.NoError(t, DB.Model(&OrganizationUsageSlice{}).Where("organization_id = ?", org).Count(&count).Error)
 	assert.Zero(t, count)
+	require.NoError(t, DB.AutoMigrate(&OrganizationInvoiceLogRetention{}))
+	retention := OrganizationInvoiceLogRetention{Id: 1, ClearedBefore: start + 1}
+	require.NoError(t, DB.Create(&retention).Error)
+	t.Cleanup(func() { require.NoError(t, DB.Delete(&retention).Error) })
+	ready.Id, ready.Version, ready.UpdatedAt = 0, OrganizationUsageCalculationVersion-1, 1
+	require.NoError(t, DB.Create(ready).Error)
+	_, err = CleanupOrganizationUsageArtifacts(now)
+	require.NoError(t, err)
+	kept, err := GetOrganizationUsageSnapshot(t.Context(), ready.Id)
+	require.NoError(t, err)
+	assert.Equal(t, ready.SummaryPayload, kept.SummaryPayload)
 	registered, err := RegisterOrganizationUsageSnapshot(context.Background(), OrganizationUsageRequest{OrganizationId: org, RangeStart: start, EffectiveEnd: start + 86400})
 	require.NoError(t, err)
 	claimed, owner, err := ClaimNextOrganizationUsageBuild(context.Background(), 0)
@@ -271,12 +289,21 @@ func TestOrganizationUsageDatabaseMatrix(t *testing.T) {
 				legacy := OrganizationUsageSlice{OrganizationId: 799, SliceStart: 1, SliceEnd: 2, Version: 1, MemberHash: "legacy", Revision: 3}
 				require.NoError(t, DB.Create(&legacy).Error)
 				require.NoError(t, DB.Migrator().DropColumn(&OrganizationUsageSlice{}, "source_revision"))
+				cell := OrganizationUsageCell{SliceId: legacy.Id, UserId: 799, ModelName: "legacy-model", Quota: 456, RequestCount: 1}
+				require.NoError(t, DB.Create(&cell).Error)
+				require.NoError(t, DB.Migrator().DropColumn(&OrganizationUsageCell{}, "historical_cny"))
+				require.NoError(t, DB.Migrator().DropColumn(&OrganizationUsageCell{}, "historical_count"))
 				require.NoError(t, EnsureOrganizationUsageTables())
 				require.NoError(t, EnsureOrganizationUsageTables())
 				var preserved OrganizationUsageSlice
 				require.NoError(t, DB.First(&preserved, legacy.Id).Error)
 				assert.Equal(t, legacy.MemberHash, preserved.MemberHash)
 				assert.Equal(t, legacy.Revision, preserved.Revision)
+				var legacyCell OrganizationUsageCell
+				require.NoError(t, DB.First(&legacyCell, cell.Id).Error)
+				assert.EqualValues(t, 456, legacyCell.Quota)
+				assert.Zero(t, legacyCell.HistoricalCount)
+				assert.Empty(t, legacyCell.HistoricalCNY)
 				assert.True(t, DB.Migrator().HasIndex(&OrganizationUsageSlice{}, "idx_org_usage_slice_range"))
 				duplicate := legacy
 				duplicate.Id = 0
@@ -411,6 +438,9 @@ func TestOrganizationUsageBuildPublishesConservedRollup(t *testing.T) {
 	seedOrganizationUsageLog(t, 801, "gpt-4", 1, 100, 10, 5, monthStart+86400+12*3600)
 	seedOrganizationUsageLog(t, 801, "gpt-4", 2, 50, 20, 8, monthStart+2*86400+12*3600)
 	seedOrganizationUsageLog(t, 802, "glm-4", 1, 200, 40, 30, monthStart+5*86400+12*3600)
+	require.NoError(t, LOG_DB.Create(&Log{UserId: 801, ChannelId: 1, CreatedAt: monthStart + 86401,
+		Type: LogTypeConsume, TokenName: "Model test", Content: "Model test", Quota: 999,
+	}).Error)
 
 	for channelID, other := range map[int]string{
 		1: `{"money_snapshot":{"exchange_rate":"7.3","quota_per_unit":"500000","amount":"0.00146000"}}`,
@@ -491,6 +521,33 @@ func TestOrganizationUsageBuildPublishesConservedRollup(t *testing.T) {
 	assert.Equal(t, int64(50), channelQuota[2])
 	assert.False(t, payload.ModelsTruncated)
 	assert.False(t, payload.ChannelsTruncated)
+
+	// Reuse the published coverage under a narrower filter. No source log
+	// reads are allowed even though the amount uses the original money facts.
+	const sourceGuard = "organization_usage_filtered_no_source_read"
+	require.NoError(t, LOG_DB.Callback().Row().Before("gorm:row").Register(sourceGuard, func(tx *gorm.DB) {
+		if tx.Statement.Table == "logs" {
+			tx.AddError(errors.New("filtered rollup read source logs"))
+		}
+	}))
+	defer func() { require.NoError(t, LOG_DB.Callback().Row().Remove(sourceGuard)) }()
+	req := OrganizationUsageRequest{OrganizationId: organizationId, RangeStart: monthStart, EffectiveEnd: rangeEnd,
+		Scope: OrganizationUsageScope{UserId: 801, ModelName: "gpt-4", ChannelId: 2}}
+	filtered, err := RegisterOrganizationUsageSnapshot(t.Context(), req)
+	require.NoError(t, err)
+	claimed, owner, err := ClaimNextOrganizationUsageBuild(t.Context(), 0)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.Equal(t, filtered.Id, claimed.Id)
+	require.NoError(t, RunOrganizationUsageBuild(t.Context(), claimed, owner))
+	saved, err := GetOrganizationUsageSnapshot(t.Context(), filtered.Id)
+	require.NoError(t, err)
+	var narrowed OrganizationUsageSummaryPayload
+	require.NoError(t, common.Unmarshal(saved.SummaryPayload, &narrowed))
+	require.NotNil(t, narrowed.HistoricalAmounts)
+	assert.Equal(t, "0.0008", narrowed.HistoricalAmounts.NetCNY().String())
+	assert.EqualValues(t, 50, narrowed.TotalQuota)
+	assert.EqualValues(t, 1, narrowed.RequestCount)
 }
 
 func TestOrganizationUsageHistoricalCoverageRejectsUnverifiableTotals(t *testing.T) {

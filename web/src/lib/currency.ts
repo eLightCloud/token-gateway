@@ -635,3 +635,31 @@ export function formatLocalCurrencyAmount(
 
   return formatCurrencyValue(amount, merged, meta)
 }
+
+// The endpoint sends exact decimal strings. Group their integer portion
+// without rounding a large ledger total through a floating-point number.
+export function formatExactUSD(value?: string, locale?: string): string {
+  if (!value) return '—'
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value)
+  if (!match) return '—'
+  const [, sign, units, decimal = ''] = match
+  const formatter = new Intl.NumberFormat(locale)
+  const separator =
+    formatter.formatToParts(1.1).find((part) => part.type === 'decimal')
+      ?.value ?? '.'
+  const fraction = decimal.replace(/0+$/, '').padEnd(2, '0')
+  const integer = BigInt(units)
+  const negative = sign && (integer !== 0n || fraction !== '00')
+  return `${negative ? '−' : ''}$${formatter.format(integer)}${separator}${fraction}`
+}
+
+/** Fixed USD usage display, independent of the configured display currency. */
+export function createUsageUSDFormatter(locale?: string) {
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'USD',
+    currencyDisplay: 'narrowSymbol',
+    maximumFractionDigits: 8,
+    minimumFractionDigits: 0,
+  }).format
+}

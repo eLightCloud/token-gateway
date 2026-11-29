@@ -136,6 +136,7 @@ func setupOrganizationE2E(t *testing.T) (organizationE2EFixture, *gin.Engine) {
 		&model.OrganizationMember{},
 		&model.OrganizationBillingSettlementRule{},
 		&model.OrganizationInvoicePeriodSummary{},
+		&model.OrganizationInvoiceTaskChange{},
 		&model.OrganizationInvoiceBaseline{},
 		&model.OrganizationInvoiceAccountBaseline{},
 		&model.OrganizationInvoiceUsageShard{},
@@ -147,7 +148,7 @@ func setupOrganizationE2E(t *testing.T) (organizationE2EFixture, *gin.Engine) {
 		&model.OrganizationUsageSnapshot{}, &model.OrganizationUsageSourceRevision{}, &model.OrganizationUsageDelivery{},
 		&model.HeavyStatsPermit{},
 		&model.OrganizationInvoiceLogRetention{},
-		&model.TaskSettlementJournal{},
+		&model.TaskSettlementJournal{}, &model.WalletMovement{},
 		&model.WalletReminder{},
 		&model.SystemTask{},
 		&model.SystemTaskLock{},
@@ -329,6 +330,7 @@ func registerOrganizationE2ERoutes(router *gin.Engine) {
 		adminOrganizationRoute.GET("/:id/billing/summary", AdminGetOrganizationBillingSummary)
 		adminOrganizationRoute.POST("/:id/billing/usage/recalculate", AdminRecalculateOrganizationUsage)
 		adminOrganizationRoute.GET("/:id/billing/channels", AdminGetOrganizationBillingChannels)
+		adminOrganizationRoute.GET("/:id/billing/logs/display-export", AdminExportOrganizationBillingDisplayLogs)
 		adminOrganizationRoute.GET("/:id/invoice", AdminGetOrganizationInvoice)
 		adminOrganizationRoute.POST("/:id/invoice/recalculate", AdminRecalculateOrganizationInvoice)
 		adminOrganizationRoute.GET("/:id/invoice/export", AdminExportOrganizationInvoice)
@@ -951,7 +953,7 @@ func TestOrganizationE2EBillingStartExportsBackfill(t *testing.T) {
 	// BOM + 表头 + 5 条消费日志。
 	assert.GreaterOrEqual(t, strings.Count(logsBody, "\n"), 6)
 
-	displayLogsExport := performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, "/api/organization/current/billing/logs/display-export?timezone_offset=-480&"+backfillWindow, nil)
+	displayLogsExport := performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, "/api/organization/current/billing/logs/display-export?format=legacy&timezone_offset=-480&"+backfillWindow, nil)
 	require.Equal(t, http.StatusOK, displayLogsExport.Code)
 	displayLogsBody := displayLogsExport.Body.String()
 	assert.Contains(t, displayLogsBody, "时间,用户,模型,消费金额,币种,提示词 Token,补全 Token")
@@ -990,6 +992,111 @@ func TestOrganizationE2EBillingStartExportsBackfill(t *testing.T) {
 	assert.NotContains(t, memberFullBody, "# 渠道用量")
 	assert.NotContains(t, memberFullBody, "fallback-openai")
 	assert.NotContains(t, memberFullBody, "primary-openai")
+}
+
+func TestOrganizationE2EUSDCSVExports(t *testing.T) {
+	fixture, router := setupOrganizationE2E(t)
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	require.NoError(t, model.DB.Create(&model.OrganizationInvoiceBaseline{OrganizationId: fixture.Organization.Id, StartMonth: 202607}).Error)
+	require.NoError(t, model.DB.Create(&[]model.OrganizationInvoiceAccountBaseline{
+		{OrganizationId: fixture.Organization.Id, UserId: 1001},
+		{OrganizationId: fixture.Organization.Id, UserId: 1002},
+	}).Error)
+	settings := operation_setting.GetGeneralSetting()
+	previousScale, previousDisplay, previousRate := common.QuotaPerUnit, settings.QuotaDisplayType, operation_setting.USDExchangeRate
+	t.Cleanup(func() {
+		common.QuotaPerUnit, settings.QuotaDisplayType, operation_setting.USDExchangeRate = previousScale, previousDisplay, previousRate
+	})
+	common.QuotaPerUnit, settings.QuotaDisplayType, operation_setting.USDExchangeRate = 500000, operation_setting.QuotaDisplayTypeCNY, 7
+	zone := common.BeijingBillingLocation
+	day := time.Date(2026, 7, 10, 0, 0, 0, 0, zone)
+	positiveOperation, zeroOperation := "settle:csv-positive", "settle:csv-zero"
+	require.NoError(t, model.LOG_DB.Create(&[]model.Log{
+		{UserId: 1001, Username: "org-admin", CreatedAt: day.Unix() + 1, Type: model.LogTypeConsume, ModelName: "csv-positive", Quota: 450,
+			RequestId: "csv-positive", BillingOperationId: &positiveOperation,
+			Other: `{"base_quota":500,"personal_ratio":0.9,"pricing_source":"organization","pricing_version":2,"money_snapshot":{"exchange_rate":"7","quota_per_unit":"500000","amount":"0.00630000"}}`},
+		{UserId: 1001, Username: "org-admin", CreatedAt: day.Unix() + 2, Type: model.LogTypeConsume, ModelName: "csv-zero", Quota: 500,
+			RequestId: "csv-zero", BillingOperationId: &zeroOperation,
+			Other: `{"base_quota":500,"personal_ratio":1,"pricing_source":"system","pricing_version":2}`},
+		{UserId: 1001, Username: "org-admin", CreatedAt: day.Unix() + 3, Type: model.LogTypeConsume, ModelName: "csv-legacy", Quota: 264},
+		{UserId: 1001, Username: "org-admin", CreatedAt: day.AddDate(0, 0, 1).Unix() + 1, Type: model.LogTypeConsume, ModelName: "csv-no-discount", Quota: 264},
+	}).Error)
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		service.RunSystemTaskRunner(model.WithOrganizationStatsAdmission(ctx, func() bool { return true }))
+	}()
+	t.Cleanup(func() { cancel(); <-stopped })
+
+	checkUSD := func(body string) {
+		t.Helper()
+		for _, value := range []string{"CNY", "人民币", "历史换算", "历史优惠无法核对"} {
+			assert.NotContains(t, body, value)
+		}
+	}
+
+	logQuery := fmt.Sprintf("?format=billing-v3&start_timestamp=%d&end_timestamp=%d", day.Unix(), day.AddDate(0, 0, 1).Unix()-1)
+	for _, scope := range []struct {
+		base string
+		user int
+	}{
+		{"/api/organization/current", 1001},
+		{fmt.Sprintf("/api/admin/organizations/%d", fixture.Organization.Id), 1000},
+	} {
+		logs := performOrganizationE2ERequest(t, router, fixture, scope.user, http.MethodGet, scope.base+"/billing/logs/display-export"+logQuery, nil)
+		require.Equal(t, "text/csv; charset=utf-8", logs.Header().Get("Content-Type"), logs.Body.String())
+		checkUSD(logs.Body.String())
+		reader := csv.NewReader(strings.NewReader(strings.TrimPrefix(logs.Body.String(), "\xEF\xBB\xBF")))
+		records, err := reader.ReadAll()
+		require.NoError(t, err)
+		require.Len(t, records, 4)
+		assert.Equal(t, []string{"时间（北京时间）", "账号", "模型", "输入 Token", "输出 Token", "优惠金额", "日志记录金额", "金额单位", "原始计费额度"}, records[0])
+		assert.Equal(t, []string{"", "0.00052800", "USD", "264"}, records[1][5:])
+		assert.Equal(t, []string{"", "0.00100000", "USD", "500"}, records[2][5:])
+		assert.Equal(t, []string{"0.00010000", "0.00090000", "USD", "450"}, records[3][5:])
+		latest := performOrganizationE2ERequest(t, router, fixture, scope.user, http.MethodGet,
+			scope.base+"/billing/logs/display-export"+strings.Replace(logQuery, "format=billing-v3&", "", 1), nil)
+		require.Equal(t, "text/csv; charset=utf-8", latest.Header().Get("Content-Type"))
+		reader = csv.NewReader(strings.NewReader(strings.TrimPrefix(latest.Body.String(), "\ufeff")))
+		reader.FieldsPerRecord = -1
+		records, err = reader.ReadAll()
+		require.NoError(t, err)
+		require.Len(t, records, 5)
+		assert.Equal(t, []string{"文件格式版本", common.BillingReportFormat}, records[0][:2])
+		assert.Equal(t, []string{"账期结束（含）", day.Format(time.DateOnly) + " 23:59:59"}, records[0][8:10])
+		assert.Equal(t, []string{"", "0.00052800", "USD", "历史优惠无法核对", "", "缺历史换算依据", "264"}, records[2][5:])
+		assert.Equal(t, []string{"0.00000000", "0.00100000", "USD", "", "", "缺历史换算依据", "500"}, records[3][5:])
+		assert.Contains(t, records[4][9], "0.0063")
+
+		for _, date := range []string{"2026-07-10", "2026-07-11"} {
+			query := "?start_date=" + date + "&end_date=" + date
+			invoice := requireOrganizationE2EInvoiceReady(t, router, fixture, scope.user, scope.base+"/invoice"+query)
+			require.NotNil(t, invoice.Export)
+			require.Equal(t, common.BillingReportFormat, invoice.Export.Format)
+			exportURL := scope.base + "/invoice/export" + query
+			download := performOrganizationE2ERequest(t, router, fixture, scope.user, http.MethodGet,
+				exportURL+"&version="+invoice.Export.Version, nil)
+			require.Equal(t, "text/csv; charset=utf-8", download.Header().Get("Content-Type"), download.Body.String())
+			body := download.Body.String()
+			assert.Contains(t, body, "币种,USD")
+			assert.Contains(t, body, "文件格式版本,"+common.BillingReportFormat)
+			assert.Contains(t, body, "# 计价详情")
+			if date == "2026-07-10" {
+				stale := performOrganizationE2ERequest(t, router, fixture, scope.user, http.MethodGet, exportURL+"&version=outdated", nil)
+				assert.Contains(t, stale.Body.String(), errBillingExportVersionChanged.Error())
+				assert.Contains(t, body, "优惠金额（账单 USD）,0.000100")
+				assert.Contains(t, body, "csv-positive,组织约定价,0.9,0.001000,0.000100,0.000900")
+				assert.Contains(t, body, "csv-zero,基础计价,1,0.001000,0.000000,0.001000,,,缺历史换算依据")
+				assert.Contains(t, body, "0.006300")
+			} else {
+				assert.Contains(t, body, "优惠金额（账单 USD）,,计价说明,历史优惠无法核对")
+				assert.Contains(t, body, "消费金额（账单 USD）,0.000528")
+			}
+		}
+	}
 }
 
 func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
@@ -1137,12 +1244,12 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 		}
 	}
 	legacyExport := performOrganizationE2ERequest(t, router, fixture, 1000, http.MethodGet,
-		fmt.Sprintf("/api/admin/organizations/%d/invoice/export?%s", organizationId, invoiceQuery), nil)
+		fmt.Sprintf("/api/admin/organizations/%d/invoice/export?format=legacy&%s", organizationId, invoiceQuery), nil)
 	require.Equal(t, http.StatusOK, legacyExport.Code)
 	assert.Contains(t, legacyExport.Body.String(), "消费合计")
 	assert.NotContains(t, legacyExport.Body.String(), "0.001355")
 
-	rechargeTime := time.Date(2026, 7, 15, 12, 0, 0, 0, time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)).Unix()
+	rechargeTime := time.Date(2026, 7, 15, 12, 0, 0, 0, common.BeijingBillingLocation).Unix()
 	require.NoError(t, model.DB.Create(&[]model.TopUp{
 		{
 			UserId:          1001,
@@ -1226,7 +1333,7 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 		fixture,
 		1001,
 		http.MethodGet,
-		"/api/organization/current/invoice/export?"+invoiceQuery,
+		"/api/organization/current/invoice/export?format=legacy&"+invoiceQuery,
 		nil,
 	)
 	require.Equal(t, http.StatusOK, exportResponse.Code)
@@ -1460,7 +1567,7 @@ func TestOrganizationE2EUsageSnapshotScopesAndChannelProjection(t *testing.T) {
 	exportURL := fmt.Sprintf("/api/organization/current/billing/usage/export?%s&snapshot_id=%d&generation=%d", billingWindow, ready.SnapshotId, ready.PayloadGeneration)
 	exportResponse := performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, exportURL, nil)
 	require.Equal(t, "text/csv; charset=utf-8", exportResponse.Header().Get("Content-Type"))
-	assert.Contains(t, exportResponse.Body.String(), "消费额度(quota),420")
+	assert.Contains(t, exportResponse.Body.String(), "计费额度,420")
 	assert.Contains(t, exportResponse.Body.String(), "已记录金额小计（CNY）,"+money.Amount+"00")
 	assert.Contains(t, exportResponse.Body.String(), "缺少历史汇率的明细数,2")
 	displayExport := performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, exportURL+"&format="+service.BillingDisplayCSVFormat, nil)
@@ -1480,6 +1587,68 @@ func TestOrganizationE2EUsageSnapshotScopesAndChannelProjection(t *testing.T) {
 	assert.False(t, decodeOrganizationE2EResponse(t, wrongScope).Success)
 	wrongView := performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, exportURL+"&type=6", nil)
 	assert.False(t, decodeOrganizationE2EResponse(t, wrongView).Success)
+
+	t.Run("retains the exact published version during upgrade", func(t *testing.T) {
+		record := model.DB.Model(&model.OrganizationUsageSnapshot{}).Where("id = ?", ready.SnapshotId)
+		require.NoError(t, record.Update("version", model.OrganizationUsageCalculationVersion-1).Error)
+		t.Cleanup(func() { require.NoError(t, record.Update("version", model.OrganizationUsageCalculationVersion).Error) })
+		var occupied *model.OrganizationUsageSnapshot
+		for _, paused := range []bool{true, false} {
+			if paused {
+				t.Setenv("ORGANIZATION_USAGE_PAUSED", "true")
+			} else {
+				t.Setenv("ORGANIZATION_USAGE_PAUSED", "false")
+				t.Setenv("ORGANIZATION_USAGE_MAX_BUILDING_PER_ORG", "1")
+				var err error
+				occupied, err = model.RegisterOrganizationUsageSnapshot(t.Context(), model.OrganizationUsageRequest{
+					OrganizationId: fixture.Organization.Id, RangeStart: ready.RangeStart, EffectiveEnd: ready.RangeEnd,
+					Scope: model.OrganizationUsageScope{ModelName: "upgrade-queue-occupant"},
+				})
+				require.NoError(t, err)
+				require.NotNil(t, occupied)
+				t.Cleanup(func() { require.NoError(t, model.DB.Delete(occupied).Error) })
+			}
+			res := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, 1001,
+				http.MethodGet, "/api/organization/current/billing/usage?"+billingWindow, nil))
+			waiting := decodeOrganizationE2EData[organizationUsageResponse](t, res)
+			assert.Zero(t, waiting.SnapshotId)
+			require.NotNil(t, waiting.Payload)
+			assert.EqualValues(t, 420, waiting.Payload.TotalQuota)
+			assert.Equal(t, ready.SnapshotId, waiting.PayloadSnapshotId)
+			assert.Equal(t, ready.PayloadGeneration, waiting.PayloadGeneration)
+		}
+
+		require.NoError(t, model.DB.Delete(occupied).Error)
+		cleared := &model.OrganizationInvoiceLogRetention{Id: 1, ClearedBefore: ready.RangeStart + 1}
+		require.NoError(t, model.DB.Create(cleared).Error)
+		t.Cleanup(func() { require.NoError(t, model.DB.Delete(cleared).Error) })
+		response := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet,
+			"/api/organization/current/billing/usage?"+billingWindow, nil))
+		target := decodeOrganizationE2EData[organizationUsageResponse](t, response)
+		require.NotZero(t, target.SnapshotId)
+		assert.Equal(t, ready.SnapshotId, target.PayloadSnapshotId)
+		persisted, owner, err := model.ClaimNextOrganizationUsageBuild(t.Context(), 0)
+		require.NoError(t, err)
+		require.NotNil(t, persisted)
+		require.Equal(t, target.SnapshotId, persisted.Id)
+		t.Cleanup(func() { require.NoError(t, model.DB.Delete(persisted).Error) })
+		require.ErrorIs(t, model.RunOrganizationUsageBuild(t.Context(), persisted, owner), model.ErrOrganizationUsageBuildDataFailed)
+		response = requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet,
+			"/api/organization/current/billing/usage?"+billingWindow, nil))
+		failed := decodeOrganizationE2EData[organizationUsageResponse](t, response)
+		assert.Equal(t, model.OrganizationUsageStatusFailed, failed.Status)
+		assert.Contains(t, failed.Error, "cleared")
+		require.NotNil(t, failed.Payload)
+		assert.EqualValues(t, 420, failed.Payload.TotalQuota)
+		assert.Equal(t, ready.SnapshotId, failed.PayloadSnapshotId)
+
+		exported := performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, exportURL, nil)
+		require.Equal(t, "text/csv; charset=utf-8", exported.Header().Get("Content-Type"))
+		assert.Contains(t, exported.Body.String(), "旧版已发布")
+		assert.Contains(t, exported.Body.String(), "计费额度,420")
+		forbidden := performOrganizationE2ERequest(t, router, fixture, 1002, http.MethodGet, exportURL, nil)
+		assert.False(t, decodeOrganizationE2EResponse(t, forbidden).Success)
+	})
 
 	// A member without billing-channel permission is scoped to their own
 	// usage and must not receive channel facts through the snapshot.
@@ -1567,7 +1736,7 @@ func TestOrganizationE2EUsageSnapshotScopesAndChannelProjection(t *testing.T) {
 }
 
 func TestOrganizationUsageCurrentBucketBoundaries(t *testing.T) {
-	beijing := time.FixedZone("Asia/Shanghai", 8*3600)
+	beijing := common.BeijingBillingLocation
 	now := time.Date(2026, 10, 18, 14, 2, 37, 0, beijing).Unix()
 	day := time.Date(2026, 10, 18, 0, 0, 0, 0, beijing).Unix()
 	for _, test := range []struct {

@@ -69,6 +69,7 @@ import { useModelCatalog } from '../hooks/use-model-catalog'
 import type { ParsedTaskTier, ParsedTier } from '../lib/billing-expr'
 import { formatBillingCondition } from '../lib/billing-expression/condition-display'
 import { getTierCachePricingMode } from '../lib/cache-pricing'
+import { getCatalogEndpointLabels } from '../lib/catalog-endpoints'
 import {
   formatTaskUsageUnitPrice,
   getDynamicPriceEntries,
@@ -525,7 +526,7 @@ function ModelBackendProviderSection(props: { model: PricingModel }) {
   const { t } = useTranslation()
   const model = props.model
   const groups = normalizeCatalogItems(model.enable_groups)
-  const endpoints = normalizeCatalogItems(model.supported_endpoint_types)
+  const endpoints = normalizeCatalogItems(getCatalogEndpointLabels(model, t))
   const tags = parseTags(model.tags)
   const cells: React.ReactNode[] = []
 

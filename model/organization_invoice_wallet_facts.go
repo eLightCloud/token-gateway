@@ -90,7 +90,7 @@ func forEachOrganizationInvoiceWalletFact(ctx context.Context, org int, scopes [
 		return query.
 			Where("user_id IN ?", userIds).
 			Where("created_at >= ? AND created_at < ?", period.StartTimestamp, endExclusive).
-			Where("type IN ?", []int{LogTypeConsume, LogTypeRefund})
+			Scopes(excludeLegacyBillingDiagnostics).Where("type IN ?", []int{LogTypeConsume, LogTypeRefund})
 	}
 	structuredColumns := []string{"id", "user_id", "created_at", "type", "quota", "billing_source"}
 	if err := aggregateOrganizationInvoiceWalletSource(ctx, scopes, period, true, metrics, recordFact); err != nil {

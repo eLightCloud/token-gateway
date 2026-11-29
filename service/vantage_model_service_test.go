@@ -290,7 +290,7 @@ func TestVantageModelServiceClickHouse(t *testing.T) {
 		common.IsMasterNode = priorMaster
 	})
 	require.NoError(t, model.LOG_DB.Exec("TRUNCATE TABLE logs").Error)
-	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.TaskSettlementJournal{}, &model.SystemTask{}, &model.SystemTaskLock{}, &model.SubscriptionPreConsumeRecord{}))
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.TaskSettlementJournal{}, &model.WalletMovement{}, &model.SystemTask{}, &model.SystemTaskLock{}, &model.SubscriptionPreConsumeRecord{}))
 	var token model.Token
 	require.NoError(t, db.Where("user_id = ?", person.Account.InternalUserId).First(&token).Error)
 	initial := getUserQuota(t, person.Account.InternalUserId)

@@ -16,24 +16,15 @@ export function filtersForBillGroup(
   if (
     filters.dimension === 'channel' ||
     filters.dimension === 'channel_model' ||
-    filters.dimension === 'user_channel' ||
-    filters.dimension === 'upstream_channel' ||
-    filters.dimension === 'upstream_channel_model'
+    filters.dimension === 'user_channel'
   ) {
     next.channelId = row.channel_id ?? 0
   }
   if (
     filters.dimension === 'user_model' ||
-    filters.dimension === 'channel_model' ||
-    filters.dimension === 'upstream_channel_model'
+    filters.dimension === 'channel_model'
   ) {
     next.modelName = row.model_name ?? ''
-  }
-  if (
-    filters.dimension === 'upstream_channel' ||
-    filters.dimension === 'upstream_channel_model'
-  ) {
-    next.apiAddress = row.api_address || '__unknown__'
   }
 
   return next
@@ -50,8 +41,6 @@ export function billDetailBreakdownDimension(
       return 'user_channel'
     case 'channel':
       return 'channel_model'
-    case 'upstream_channel':
-      return 'upstream_channel_model'
     default:
       return undefined
   }

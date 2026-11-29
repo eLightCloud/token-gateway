@@ -68,29 +68,16 @@ type organizationInvoiceSource struct {
 	coverage             map[organizationInvoiceTimeSlice]OrganizationInvoiceExpenseCoverage
 }
 
-func invalidateOrganizationInvoiceUserEvidenceTx(tx *gorm.DB, userId int, origin int64) error {
-	// Lightweight task-only invalidation; it is never added to the ordinary
-	// request charging hot path. Installations without invoice tables have no
-	// invoice artifacts to invalidate (e.g. standalone billing tools).
-	if !tx.Migrator().HasTable(&OrganizationInvoicePeriodSummary{}) {
-		return nil
-	}
-	orgs := tx.Model(&OrganizationMember{}).Select("organization_id").Where("user_id = ?", userId)
-	if err := tx.Model(&OrganizationInvoicePeriodSummary{}).Where("organization_id IN (?) AND period_end >= ?", orgs, origin).Scopes(excludeOpenDailyInvoicePreview).Updates(map[string]any{"status": OrganizationInvoiceSummaryStatusInvalidated, "payload": nil, "wallet_payload": nil, "error": "task expense evidence changed", "updated_at": common.GetTimestamp()}).Error; err != nil {
-		return err
-	}
-	if tx.Migrator().HasTable(&OrganizationInvoiceDayCache{}) {
-		return tx.Model(&OrganizationInvoiceDayCache{}).Where("organization_id IN (?) AND (? <= 0 OR (start_at <= ? AND end_at > ?))", orgs, origin, origin, origin).Updates(map[string]any{"usage": nil, "coverage": nil}).Error
-	}
-	return nil
-}
-
 func organizationInvoiceDayCacheIdentity(ctx context.Context, organizationId int, slice organizationInvoiceTimeSlice) (*OrganizationInvoiceDayCache, error) {
 	source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource)
 	if !ok {
 		return nil, nil
 	}
-	row := &OrganizationInvoiceDayCache{OrganizationId: organizationId, StartAt: slice.start, EndAt: slice.endExclusive, ScopeHash: source.scopeHash, Version: OrganizationInvoiceSummaryCalculationVersion}
+	return loadOrganizationInvoiceDayCache(ctx, organizationId, slice, source, source.scopeHash)
+}
+
+func loadOrganizationInvoiceDayCache(ctx context.Context, organizationId int, slice organizationInvoiceTimeSlice, source *organizationInvoiceSource, scopeHash string) (*OrganizationInvoiceDayCache, error) {
+	row := &OrganizationInvoiceDayCache{OrganizationId: organizationId, StartAt: slice.start, EndAt: slice.endExclusive, ScopeHash: scopeHash, Version: OrganizationInvoiceSummaryCalculationVersion}
 	err := DB.WithContext(ctx).Where("organization_id = ? AND start_at = ? AND end_at = ? AND scope_hash = ? AND version = ?", row.OrganizationId, row.StartAt, row.EndAt, row.ScopeHash, row.Version).First(row).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err

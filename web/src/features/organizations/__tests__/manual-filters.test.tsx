@@ -22,7 +22,14 @@ import {
   focusManager,
   onlineManager,
 } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -30,6 +37,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import en from '@/i18n/locales/en.json'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   AdminOrganizationDetailPage,
@@ -63,6 +71,14 @@ const payload = {
   calculation_version: 1,
 }
 
+const legacyLog = {
+  id: 1,
+  created_at: 1792166401,
+  model_name: 'legacy-model',
+  quota: 264,
+  pricing_status: 'missing',
+}
+
 type OrganizationResponse = { data: { success: boolean; data: unknown } }
 
 function deferredOrganizationResponse() {
@@ -77,8 +93,8 @@ function deferredOrganizationResponse() {
 }
 
 function openCustomPeriod() {
-  const filters = screen.getByRole('button', { name: /^Filters/ })
-  if (filters.getAttribute('aria-expanded') === 'false') {
+  const filters = screen.queryByRole('button', { name: /^Filters/ })
+  if (filters?.getAttribute('aria-expanded') === 'false') {
     fireEvent.click(filters)
   }
   fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
@@ -86,7 +102,13 @@ function openCustomPeriod() {
 
 async function renderPage(
   page: string,
-  initialResponse?: 'building' | 'invoice generating' | 'truncated log preview'
+  initialResponse?:
+    | 'building'
+    | 'invoice generating'
+    | 'truncated log preview'
+    | 'legacy logs'
+    | 'priced logs',
+  invoiceExportFormat?: string
 ) {
   let initialUsagePending = initialResponse === 'building'
   let invoiceRequests = 0
@@ -102,8 +124,9 @@ async function renderPage(
     let data: unknown = { id: 1, name: 'Test organization', status: 1 }
     if (url.pathname === '/api/organization/self') {
       data = { organization: data, member: { role: 'admin' } }
-    } else if (url.pathname.endsWith('/members')) data = []
-    else if (url.pathname.includes('/billing/usage')) {
+    } else if (url.pathname.endsWith('/members')) {
+      data = [{ user_id: 8, username: 'member-without-usage' }]
+    } else if (url.pathname.includes('/billing/usage')) {
       const building = initialUsagePending
       initialUsagePending = false
       data = {
@@ -116,8 +139,46 @@ async function renderPage(
         payload: building ? undefined : payload,
       }
     } else if (url.pathname.includes('/billing/logs/')) {
+      let items: unknown[] = []
+      if (initialResponse === 'legacy logs') items = [legacyLog]
+      if (initialResponse === 'priced logs') {
+        items = [
+          legacyLog,
+          {
+            id: 2,
+            created_at: 1792166402,
+            model_name: 'discounted-model',
+            quota: 450,
+            pricing_status: 'verified',
+            pricing: {
+              ratio: '0.9',
+              base_quota: 500,
+              discount_quota: 50,
+              markup_quota: 0,
+            },
+            money_snapshot: {
+              amount: '0.0063',
+              exchange_rate: '7',
+              quota_per_unit: '500000',
+            },
+          },
+          {
+            id: 3,
+            created_at: 1792166403,
+            model_name: 'full-price-model',
+            quota: 500,
+            pricing_status: 'verified',
+            pricing: {
+              ratio: '1',
+              base_quota: 500,
+              discount_quota: 0,
+              markup_quota: 0,
+            },
+          },
+        ]
+      }
       data = {
-        items: [],
+        items,
         has_more: initialResponse !== 'truncated log preview',
         next_cursor:
           initialResponse === 'truncated log preview' ? undefined : 'page-2',
@@ -135,6 +196,7 @@ async function renderPage(
           ? undefined
           : {
               version: 'fixture-version',
+              format: invoiceExportFormat,
               kind: 'review',
               quota_per_usd: '500000',
               balance_observed_at: 1790000000,
@@ -187,7 +249,11 @@ async function renderPage(
       })
     )
   }
-  fireEvent.click(await screen.findByRole('button', { name: /^Filters/ }))
+  if (page.startsWith('admin') || page === 'invoice admin') {
+    await screen.findByRole('group', { name: 'Period mode' })
+  } else {
+    fireEvent.click(await screen.findByRole('button', { name: /^Filters/ }))
+  }
   await waitFor(() => expect(client.isFetching()).toBe(0))
   return { requests, get, client, i18n, ...view }
 }
@@ -206,6 +272,53 @@ describe('manually submitted organization filters', () => {
     focusManager.setFocused(undefined)
     onlineManager.setOnline(true)
   })
+
+  test.each(['admin billing', 'invoice admin'])(
+    '%s shows only the date controls and applies the selected month on Query',
+    async (page) => {
+      const view = await renderPage(page)
+      expect(
+        screen.queryByRole('button', { name: /^Filters/ })
+      ).not.toBeInTheDocument()
+      expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'By month' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      )
+      expect(screen.getByRole('button', { name: 'By day' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Custom' })).toBeVisible()
+      expect(
+        screen.getByRole('button', { name: 'Current month' })
+      ).toBeVisible()
+
+      view.requests.length = 0
+      fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
+      expect(screen.getByLabelText('Month (Beijing time)')).toHaveValue(
+        '2026-09'
+      )
+      expect(view.requests).toEqual([])
+      fireEvent.click(screen.getByRole('button', { name: 'Query' }))
+      await waitFor(() => expect(view.client.isFetching()).toBe(0))
+      expect(view.requests).toHaveLength(1)
+      const { searchParams } = view.requests[0]
+      if (page === 'invoice admin') {
+        expect(searchParams.get('start_date')).toBe('2026-09-01')
+        expect(searchParams.get('end_date')).toBe('2026-09-30')
+      } else {
+        expect(searchParams.get('start_timestamp')).toBe(
+          String(Date.parse('2026-09-01T00:00:00+08:00') / 1000)
+        )
+        expect(searchParams.get('end_timestamp')).toBe(
+          String(Date.parse('2026-10-01T00:00:00+08:00') / 1000)
+        )
+      }
+      expect(searchParams.has('user_id')).toBe(false)
+      expect(searchParams.has('model_name')).toBe(false)
+      expect(searchParams.has('channel')).toBe(false)
+      view.unmount()
+      view.client.clear()
+    }
+  )
 
   test.each(['admin logs', 'current logs'])(
     '%s labels a truncated preview and still offers export',
@@ -363,7 +476,7 @@ describe('manually submitted organization filters', () => {
     }
   )
 
-  test.each(['admin billing', 'current billing', 'admin logs', 'current logs'])(
+  test.each(['current billing', 'admin logs', 'current logs'])(
     '%s follows only submitted conditions while filters remain drafts',
     async (page) => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
@@ -544,7 +657,7 @@ describe('manually submitted organization filters', () => {
     view.client.clear()
   })
 
-  test.each(['admin billing', 'current billing', 'admin logs', 'current logs'])(
+  test.each(['current billing', 'admin logs', 'current logs'])(
     '%s submits all selected filters only on Query and preserves displayed data while editing',
     async (page) => {
       const view = await renderPage(page)
@@ -625,10 +738,179 @@ describe('manually submitted organization filters', () => {
     }
   )
 
+  test.each([
+    {
+      backend: 'legacy',
+      advertisedFormat: undefined,
+      downloadedFormat: 'reconciliation-v3',
+      downloadable: false,
+    },
+    {
+      backend: 'current',
+      advertisedFormat: 'billing-v5',
+      downloadedFormat: 'billing-v5',
+      downloadable: true,
+    },
+  ])(
+    'checks the field version of the invoice review CSV from a $backend backend',
+    async ({ advertisedFormat, downloadedFormat, downloadable }) => {
+      vi.mocked(Date.now).mockReturnValue(Date.parse('2026-11-01T08:00:00Z'))
+      const view = await renderPage(
+        'invoice admin',
+        undefined,
+        advertisedFormat
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout'] })
+      const csvText = [
+        '文件格式版本',
+        downloadedFormat,
+        '报表',
+        '组织费用账单',
+      ].join(',')
+      const csv = new Blob([csvText], { type: 'text/csv' })
+      vi.spyOn(csv, 'slice').mockReturnValue({
+        text: async () => csvText,
+      } as Blob)
+      const createObjectURL = vi.fn(() => 'blob:invoice')
+      vi.stubGlobal(
+        'URL',
+        class extends URL {
+          static createObjectURL = createObjectURL
+          static revokeObjectURL = vi.fn()
+        }
+      )
+      const download = vi
+        .spyOn(HTMLAnchorElement.prototype, 'click')
+        .mockImplementation(() => {})
+      try {
+        view.get.mockImplementationOnce(async (path) => {
+          const url = new URL(path, 'http://localhost')
+          expect(url.searchParams.has('format')).toBe(false)
+          return {
+            data: csv,
+            headers: {
+              'content-disposition': 'attachment; filename="invoice.csv"',
+            },
+          }
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Export' }))
+        const dialog = screen.getByRole('dialog', { name: 'Export bill' })
+        expect(
+          within(dialog).getByText('Invoice review copy · CSV')
+        ).toBeVisible()
+        await act(async () => {
+          fireEvent.click(
+            within(dialog).getByRole('button', { name: 'Start export' })
+          )
+        })
+        if (downloadable) {
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+          expect(download).toHaveBeenCalledOnce()
+          expect(createObjectURL).toHaveBeenCalledWith(csv)
+        } else {
+          expect(
+            screen.getByRole('button', { name: 'Refresh results' })
+          ).toBeVisible()
+          expect(download).not.toHaveBeenCalled()
+        }
+        const url = new URL(
+          view.get.mock.lastCall?.[0] ?? '',
+          'http://localhost'
+        )
+        expect(url.pathname).toBe('/api/admin/organizations/1/invoice/export')
+        expect(url.searchParams.get('start_date')).toBe('2026-10-01')
+        expect(url.searchParams.get('end_date')).toBe('2026-10-31')
+        expect(url.searchParams.get('version')).toBe('fixture-version')
+      } finally {
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+        view.unmount()
+        view.client.clear()
+      }
+    }
+  )
+
+  test('a log page distinguishes missing historical pricing from zero discount', async () => {
+    const view = await renderPage('admin logs', 'legacy logs')
+    expect(await screen.findByText('$0.000528')).toBeVisible()
+    expect(
+      screen.queryByRole('columnheader', {
+        name: en.translation['Customer discount'],
+      })
+    ).toBeVisible()
+    expect(
+      screen.getByText(en.translation['Missing historical pricing evidence'])
+    ).toBeVisible()
+    view.unmount()
+    view.client.clear()
+  })
+
+  test.each(['admin logs', 'current logs'])(
+    '%s displays recorded USD and distinguishes discounts and missing conversion',
+    async (page) => {
+      const { config, setConfig } = useSystemConfigStore.getState()
+      setConfig({
+        currency: {
+          ...config.currency,
+          quotaDisplayType: 'CNY',
+          usdExchangeRate: 7,
+        },
+      })
+      try {
+        const view = await renderPage(page, 'priced logs')
+        const legacy = within(
+          await screen.findByRole('row', { name: /legacy-model/ })
+        )
+        expect(legacy.getByText('$0.000528')).toBeVisible()
+        expect(legacy.getAllByRole('cell')[4]).toHaveTextContent(
+          en.translation['Missing historical pricing evidence']
+        )
+        const discounted = within(
+          screen.getByRole('row', { name: /discounted-model/ })
+        )
+        expect(discounted.getByText('$0.0009')).toBeVisible()
+        expect(discounted.getByText('$0.0001')).toBeVisible()
+        const fullPrice = within(
+          screen.getByRole('row', { name: /full-price-model/ })
+        )
+        expect(fullPrice.getByText('$0.001')).toBeVisible()
+        expect(fullPrice.getAllByRole('cell')[4]).toHaveTextContent(
+          /\$0(?:\.0+)?/
+        )
+        expect(
+          legacy.getByText(
+            en.translation['Historical exchange rate unavailable']
+          )
+        ).toBeVisible()
+        expect(
+          screen.getByRole('columnheader', { name: 'Historical CNY amount' })
+        ).toBeVisible()
+        view.unmount()
+        view.client.clear()
+      } finally {
+        setConfig({ currency: config.currency })
+      }
+    }
+  )
+
   test.each(['admin logs', 'current logs'])(
     '%s preserves the old page while editing and Query requests only the new first page',
     async (page) => {
       const view = await renderPage(page)
+      if (page === 'admin logs') {
+        expect(
+          screen.queryByRole('button', { name: /^Filters/ })
+        ).not.toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Custom' })).toBeVisible()
+        expect(screen.getByRole('combobox', { name: 'User' })).toBeVisible()
+        expect(
+          screen.getByRole('option', { name: 'member-without-usage' })
+        ).toBeInTheDocument()
+        expect(screen.getByRole('combobox', { name: 'Model' })).toBeVisible()
+        expect(
+          screen.queryByRole('combobox', { name: 'Channel' })
+        ).not.toBeInTheDocument()
+      }
       fireEvent.click(screen.getByRole('button', { name: 'Next' }))
       await waitFor(() =>
         expect(
@@ -639,6 +921,9 @@ describe('manually submitted organization filters', () => {
       )
       await waitFor(() => expect(view.client.isFetching()).toBe(0))
       view.requests.length = 0
+      fireEvent.change(screen.getByRole('combobox', { name: 'User' }), {
+        target: { value: page === 'admin logs' ? '8' : '7' },
+      })
       fireEvent.change(screen.getByRole('combobox', { name: 'Model' }), {
         target: { value: 'gpt-4' },
       })
@@ -652,6 +937,9 @@ describe('manually submitted organization filters', () => {
       )
       expect(logs).toHaveLength(1)
       expect(logs[0].searchParams.has('cursor')).toBe(false)
+      expect(logs[0].searchParams.get('user_id')).toBe(
+        page === 'admin logs' ? '8' : '7'
+      )
       expect(logs[0].searchParams.get('model_name')).toBe('gpt-4')
       view.unmount()
       view.client.clear()
@@ -804,8 +1092,7 @@ describe('manually submitted organization filters', () => {
       </I18nextProvider>
     )
     fireEvent.click(await screen.findByRole('tab', { name: 'Billing' }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Filters/ }))
-    await screen.findByRole('combobox', { name: 'Model' })
+    await screen.findByRole('group', { name: 'Period mode' })
     await act(async () =>
       pending.resolve({
         data: {
@@ -898,8 +1185,7 @@ describe('manually submitted organization filters', () => {
       await vi.advanceTimersByTimeAsync(60000)
     })
     expect(screen.queryByText('old-tracking-member')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
-    expect(screen.getByRole('combobox', { name: 'Model' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'By month' })).toBeEnabled()
     view.unmount()
     view.client.clear()
   })
@@ -935,7 +1221,7 @@ describe('manually submitted organization filters', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Query' }))
       await waitFor(() => expect(view.client.isFetching()).toBe(0))
       expect(screen.queryByText('Usage trend')).not.toBeInTheDocument()
-      expect(screen.getByRole('combobox', { name: 'Model' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled()
       view.requests.length = 0
       vi.mocked(Date.now).mockReturnValue(Date.parse('2026-10-18T09:00:00Z'))
       await act(async () => {
@@ -953,7 +1239,7 @@ describe('manually submitted organization filters', () => {
         status === 'building' ? '7' : null
       )
       expect(view.requests[0].searchParams.has('refresh')).toBe(false)
-      expect(screen.getByRole('combobox', { name: 'Model' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled()
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60000)
       })
@@ -1292,11 +1578,75 @@ describe('manually submitted organization filters', () => {
     }
   )
 
+  test('recalculation refreshes a retained daily invoice when its replacement is published', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const view = await renderPage('invoice current')
+    expect(await screen.findByText('$0.0577')).toBeVisible()
+    const original = view.get.getMockImplementation()
+    if (!original) throw new Error('Request fixture is missing')
+    const build = { status: 'generating', stage: 'pending' }
+    const pending = {
+      success: true,
+      data: {
+        generation_status: 'ready',
+        gross_total_amount_usd: '0.0577',
+        period: { start_date: '2026-10-01', end_date: '2026-10-17' },
+        accounts: [],
+        category_rows: [],
+        model_rows: [],
+        build,
+      },
+    }
+    let replacementReady = false
+    view.get.mockImplementation(async (...args) => {
+      const response = (await original(...args)) as {
+        data: { success: boolean; data: Record<string, unknown> }
+      }
+      if (!String(args[0]).includes('/invoice?')) return response
+      return {
+        data: {
+          ...response.data,
+          data: replacementReady
+            ? { ...response.data.data, gross_total_amount_usd: '0.1200' }
+            : { ...response.data.data, build },
+        },
+      }
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({ data: pending })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Force recalculation' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Confirm recalculation' })
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    )
+    expect(screen.getByText('$0.0577')).toBeVisible()
+    expect(screen.getByText(/Showing the last published result/)).toBeVisible()
+    const before = view.requests.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+    expect(view.requests).toHaveLength(before + 1)
+    expect(screen.getByText('$0.0577')).toBeVisible()
+
+    replacementReady = true
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+    expect(await screen.findByText('$0.1200')).toBeVisible()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000)
+    })
+    expect(view.requests).toHaveLength(before + 2)
+    view.unmount()
+    view.client.clear()
+  })
+
   test('returning to the invoice tab preserves its submitted period and pending edits without querying', async () => {
     const view = await renderPage('admin billing')
     fireEvent.click(screen.getByRole('tab', { name: 'Invoice' }))
     await waitFor(() => expect(view.client.isFetching()).toBe(0))
-    fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
     fireEvent.click(screen.getByRole('button', { name: 'Query' }))
     await waitFor(() => expect(view.client.isFetching()).toBe(0))

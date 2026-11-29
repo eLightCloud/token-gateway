@@ -1,5 +1,6 @@
 {
   "translation.Account columns show gross USD amounts. Settlement factors apply only to category totals.": "Les colonnes de comptes affichent les montants bruts en USD. Les facteurs ne concernent que les totaux par catégorie.",
+  "translation.API address × channel": "Adresse API × canal",
   "translation.Channel discounts": "Remises par canal",
   "translation.Configure factors": "Configurer les facteurs",
   "translation.Discount history": "Historique des remises",
@@ -18,5 +19,6 @@
   "translation.Token bill": "Facture Token",
   "translation.Token bill exported": "Facture Token exportée",
   "translation.Unable to export token bill": "Impossible d’exporter la facture Token",
-  "translation.Unable to load token bill": "Impossible de charger la facture Token"
+  "translation.Unable to load token bill": "Impossible de charger la facture Token",
+  "translation.Upstream × model": "Fournisseur × modèle"
 }

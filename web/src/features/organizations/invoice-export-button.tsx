@@ -7,8 +7,8 @@ import {
   type BillingExportReport,
 } from '@/features/billing-export/report-export-button'
 import { api } from '@/lib/api'
+import { formatTimestampInBeijingTime } from '@/lib/beijing-time'
 
-import { formatTimestampInBeijingTime } from './beijing-time'
 import {
   buildOrganizationInvoiceExportUrl,
   organizationInvoiceBasePath,
@@ -72,7 +72,7 @@ export function OrganizationInvoiceExportButton(props: {
       url: buildOrganizationInvoiceExportUrl(
         props.params,
         props.organizationId,
-        delivery.version
+        delivery
       ),
     })
     if (
@@ -114,12 +114,18 @@ export function OrganizationInvoiceExportButton(props: {
           : t('Official original {{number}}', { number: original.number })
       } · ${formatTimestampInBeijingTime(original.issued_at)}`,
       url: `${base}/originals/${original.number}`,
+      original: true,
     })
   }
   const first = files[0]
   return (
     <BillingExportButton
       disabled={props.disabled}
+      triggerLabel={
+        first?.original
+          ? t('Official original {{number}}', { number: originals[0].number })
+          : undefined
+      }
       report={
         first
           ? {

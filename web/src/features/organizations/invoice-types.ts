@@ -126,6 +126,7 @@ export type OrganizationInvoiceExpenseCoverage = {
 export type OrganizationInvoice = {
   export?: {
     version: string
+    format?: string
     kind: 'review'
     quota_per_usd: string
     customer_discount?: import('@/components/billing/billing-discount').BillingDiscountCoverage

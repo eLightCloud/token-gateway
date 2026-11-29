@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -85,6 +86,27 @@ func ensureTaskSettlementJournalTx(tx *gorm.DB, journal *TaskSettlementJournal) 
 	}
 	if journal.Delta != journal.FinalQuota-journal.ExpectedQuota {
 		return nil, fmt.Errorf("task settlement delta does not match quota fact")
+	}
+
+	if journal.EntityType == TaskSettlementEntityMidjourney && journal.Operation == TaskSettlementOperationRefund &&
+		strings.HasPrefix(journal.RequestId, "legacy-midjourney-refund:") {
+		movement, err := settlementWalletMovement(journal)
+		if err != nil {
+			return nil, err
+		}
+		replayed, err := walletMovementReplayTx(tx, movement)
+		if err != nil {
+			return nil, err
+		}
+		if replayed {
+			atTarget, err := taskSettlementEntityAtTarget(tx, journal)
+			if err != nil {
+				return nil, err
+			}
+			if !atTarget {
+				return nil, fmt.Errorf("%w: Midjourney wallet was refunded before task state was persisted", ErrTaskSettlementJournalConflict)
+			}
+		}
 	}
 
 	create := *journal
@@ -233,6 +255,21 @@ func ApplyTaskSettlementJournal(requestId string, transaction ...*gorm.DB) (*Tas
 			}
 			alreadyAtTarget = false
 		}
+		movement, err := settlementWalletMovement(&stored)
+		if err != nil {
+			return err
+		}
+		if !alreadyAtTarget {
+			replayed, err := walletMovementReplayTx(tx, movement)
+			if err != nil {
+				return err
+			}
+			if replayed && stored.EntityType == TaskSettlementEntityMidjourney && stored.Operation == TaskSettlementOperationRefund {
+				// A pre-upgrade wallet-only refund cannot prove token or usage updates.
+				return fmt.Errorf("%w: Midjourney refund has a wallet receipt but the task still carries a quota", ErrTaskSettlementJournalConflict)
+			}
+			alreadyAtTarget = replayed
+		}
 		if !alreadyAtTarget {
 			if stored.Operation == TaskSettlementOperationReserve {
 				if err := reserveTaskSettlementBalancesTx(tx, &stored); err != nil {
@@ -250,6 +287,9 @@ func ApplyTaskSettlementJournal(requestId string, transaction ...*gorm.DB) (*Tas
 				return err
 			}
 			if err := applyTaskSettlementUsageTx(tx, &stored); err != nil {
+				return err
+			}
+			if err := recordWalletMovementTx(tx, movement); err != nil {
 				return err
 			}
 			appliedNow = true
@@ -416,10 +456,11 @@ func applyTaskSettlementUsageTx(tx *gorm.DB, journal *TaskSettlementJournal) err
 	if !journal.ApplyUsage {
 		return nil
 	}
-	if err := tx.Model(&User{}).Where("id = ?", journal.UserId).Updates(map[string]interface{}{
-		"used_quota":    gorm.Expr("used_quota + ?", journal.UsageDelta),
-		"request_count": gorm.Expr("request_count + ?", 1),
-	}).Error; err != nil {
+	updates := map[string]any{"used_quota": gorm.Expr("used_quota + ?", journal.UsageDelta)}
+	if journal.Operation != TaskSettlementOperationRefund || journal.EntityType != TaskSettlementEntityMidjourney {
+		updates["request_count"] = gorm.Expr("request_count + ?", 1)
+	}
+	if err := tx.Model(&User{}).Where("id = ?", journal.UserId).Updates(updates).Error; err != nil {
 		return err
 	}
 	if journal.ChannelId <= 0 {

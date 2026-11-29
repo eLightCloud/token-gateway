@@ -59,6 +59,7 @@ test('selecting official issuance runs its confirmed action and keeps original d
   await i18n.init({ lng: 'en', resources: { en: { translation: {} } } })
   const download = vi.mocked(downloadBillingReport)
   download.mockClear()
+  const review = vi.fn(async () => {})
   const issue = vi.fn(async () => {})
   render(
     <I18nextProvider i18n={i18n}>
@@ -68,10 +69,11 @@ test('selecting official issuance runs its confirmed action and keeps original d
           file: 'Review copy',
           range: '2026-10-14',
           url: '/review.csv',
+          run: review,
           files: [
-            { file: 'Review copy', url: '/review.csv' },
+            { file: 'Review copy', url: '/review.csv', run: review },
             { file: 'Issue official invoice', url: '/issue', run: issue },
-            { file: 'Original', url: '/original.csv' },
+            { file: 'Original', url: '/original.csv', original: true },
           ],
         }}
       />
@@ -96,8 +98,10 @@ test('selecting official issuance runs its confirmed action and keeps original d
   await waitFor(() =>
     expect(download).toHaveBeenCalledWith(
       '/original.csv',
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      true
     )
   )
   expect(issue).toHaveBeenCalledOnce()
+  expect(review).not.toHaveBeenCalled()
 })

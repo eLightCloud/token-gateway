@@ -19,7 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   beijingDateBoundaryToUnix,
   formatTimestampInBeijingTime,
-} from './beijing-time'
+} from '@/lib/beijing-time'
+
 import type {
   OrganizationInvoice,
   OrganizationInvoicePeriod,

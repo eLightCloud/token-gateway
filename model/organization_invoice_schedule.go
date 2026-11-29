@@ -42,6 +42,32 @@ func ScheduleOrganizationInvoicePeriod(ctx context.Context, org int, period Orga
 	if pending {
 		return summary, pending, prioritizeOrganizationInvoiceBuild(summary, priority)
 	}
+	if summary.Status == OrganizationInvoiceSummaryStatusReady && summary.Finalized &&
+		summary.WalletBuildVersion == OrganizationInvoiceWalletBuildVersion &&
+		summary.FundingCheckedAt <= now.Add(-organizationInvoiceFundingCheckInterval).Unix() {
+		var stored struct{ FundingEvidence []byte }
+		read := DB.WithContext(ctx).Model(&OrganizationInvoicePeriodSummary{}).
+			Where("id = ? AND revision = ? AND status = ?", summary.Id, summary.Revision, summary.Status).
+			Select("funding_evidence").Find(&stored)
+		if read.Error != nil {
+			return summary, false, read.Error
+		}
+		if read.RowsAffected == 0 {
+			return adoptOrganizationInvoiceRegistration(org, period, ErrOrganizationInvoiceBuildSuperseded)
+		}
+		summary.FundingEvidence = stored.FundingEvidence
+		changed, err := recheckOrganizationInvoiceFunding(ctx, summary, now)
+		if err != nil {
+			return summary, false, err
+		}
+		if changed {
+			summary, pending, err = RegisterOrganizationInvoiceSummary(org, period, false, now.Unix())
+			if err != nil || !pending {
+				return summary, pending, err
+			}
+			return summary, true, prioritizeOrganizationInvoiceBuild(summary, priority)
+		}
+	}
 	// Earlier versions counted a resource refusal as "boundary". Reopen
 	// those previews once on the next window or at their final close.
 	legacyBlocked := summary.Status == OrganizationInvoiceSummaryStatusFailed && !summary.Finalized &&

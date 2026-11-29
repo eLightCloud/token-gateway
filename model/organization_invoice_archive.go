@@ -145,16 +145,19 @@ func SaveOrganizationInvoiceArchive(ctx context.Context, archive *OrganizationIn
 		}
 		var rows []OrganizationInvoicePeriodSummary
 		if err := lockForUpdate(organizationInvoiceRecalculationRows(tx, org.Id, periods)).
-			Select("id", "period_start", "period_end", "revision", "status", "finalized", "wallet_dependency_pending").Find(&rows).Error; err != nil {
+			Select("id", "period_start", "period_end", "revision", "status", "finalized", "wallet_dependency_pending", "funding_evidence").Find(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) != len(periods) || organizationInvoiceRecalculationToken(org.Id, periods, rows) != invoice.RecalculationToken {
 			return ErrOrganizationInvoiceArchiveChanged
 		}
-		for _, row := range rows {
-			if !row.Finalized || row.WalletDependencyPending || row.Status != OrganizationInvoiceSummaryStatusReady {
-				return ErrOrganizationInvoiceIssueBlocked
-			}
+		if pending, err := hasOrganizationInvoiceTaskChanges(tx, org.Id, archive.PeriodEnd); err != nil {
+			return err
+		} else if pending {
+			return ErrOrganizationInvoiceArchiveChanged
+		}
+		if err := verifyOrganizationInvoiceIssueFunding(tx, org.Id, invoice.Period, rows); err != nil {
+			return err
 		}
 		archive.Sequence = latest.Sequence + 1
 		return tx.Create(archive).Error

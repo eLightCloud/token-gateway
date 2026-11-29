@@ -58,9 +58,13 @@ func separateStatementHistoryIsOptional(filter BillingStatementFilter) bool {
 // Receipts and reseller events own the charge. The linked consume log can
 // explain its historical currency conversion but cannot change the charge.
 func (s *BillingStatement) addRowsWithHistoricalCNY(logs *gorm.DB, rows []BillingStatementRow, filter BillingStatementFilter) error {
-	evidence, err := readStatementHistoricalCNY(logs, rows, filter.AsOf)
-	if err != nil && !separateStatementHistoryIsOptional(filter) {
-		return err
+	var evidence map[string]*Log
+	if !filter.USDOnly {
+		var err error
+		evidence, err = readStatementHistoricalCNY(logs, rows, filter.AsOf)
+		if err != nil && !separateStatementHistoryIsOptional(filter) {
+			return err
+		}
 	}
 	for _, row := range rows {
 		if row.Kind == "settle" && row.PricingStatus != "not_applicable" && row.Quota != nil {

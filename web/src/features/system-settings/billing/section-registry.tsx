@@ -200,6 +200,9 @@ const BILLING_SECTIONS = [
     build: (settings: BillingSettings) => (
       <BillingReportSettings
         enabled={settings['billing_report_setting.daily_pilot_enabled']}
+        channelSnapshotEnabled={
+          settings['billing_report_setting.channel_bill_snapshot_enabled']
+        }
         issuanceEnabled={
           settings[
             'billing_report_setting.organization_invoice_issuance_enabled'

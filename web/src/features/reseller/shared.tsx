@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatTimestampInBeijingTime } from '@/features/organizations/beijing-time'
+import { formatTimestampInBeijingTime } from '@/lib/beijing-time'
 import { formatBillQuota } from '@/lib/billing-amount'
 import { cn } from '@/lib/utils'
 

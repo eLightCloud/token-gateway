@@ -11,6 +11,7 @@ import (
 // expense snapshot is usable even when an older wallet month needs repair.
 func readReadyOrganizationInvoicePeriods(org int, period model.OrganizationInvoicePeriod, periods []model.OrganizationInvoicePeriod, now int64, scheduled bool) (*model.OrganizationInvoice, bool, error) {
 	invoices := make([]*model.OrganizationInvoice, 0, len(periods))
+	var previewBuild *model.OrganizationInvoiceBuildInfo
 	for _, p := range periods {
 		summary, err := model.LookupOrganizationInvoiceSummary(org, p, true)
 		if err != nil {
@@ -25,6 +26,14 @@ func readReadyOrganizationInvoicePeriods(org int, period model.OrganizationInvoi
 		}
 		var invoice *model.OrganizationInvoice
 		if preview && summary.Status != model.OrganizationInvoiceSummaryStatusReady {
+			if previewBuild == nil && summary.Status == model.OrganizationInvoiceSummaryStatusBuilding {
+				previewBuild = &model.OrganizationInvoiceBuildInfo{
+					Status:   model.OrganizationInvoiceGenerationStatusGenerating,
+					Period:   p,
+					Stage:    summary.Stage,
+					Progress: model.OrganizationInvoiceBuildProgress(*summary),
+				}
+			}
 			summary.Status = model.OrganizationInvoiceSummaryStatusReady
 			invoice, _ = model.DecodeOrganizationInvoiceSummary(*summary)
 		} else {
@@ -42,6 +51,7 @@ func readReadyOrganizationInvoicePeriods(org int, period model.OrganizationInvoi
 	if err != nil {
 		return nil, false, err
 	}
+	invoice.Build = previewBuild
 	ctx, cancel := context.WithTimeout(context.Background(), organizationInvoiceSummaryReadTimeout)
 	defer cancel()
 	if err := model.RefreshOrganizationInvoiceCurrentBalances(ctx, invoice); err != nil {

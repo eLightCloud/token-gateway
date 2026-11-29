@@ -137,7 +137,7 @@ func TestXunfeiRealWebSocketReaderExitsAfterDrainTimeout(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	stream, err := xunfeiMakeRequest(dto.GeneralOpenAIRequest{}, "general", wsURL, "app")
+	stream, err := xunfeiMakeRequest(nil, nil, dto.GeneralOpenAIRequest{}, "general", wsURL, "app")
 	require.NoError(t, err)
 	select {
 	case <-requestRead:

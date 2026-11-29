@@ -1,5 +1,6 @@
 {
   "translation.Account columns show gross USD amounts. Settlement factors apply only to category totals.": "В столбцах аккаунтов указаны суммы до корректировки в USD. Коэффициенты применяются только к итогам категорий.",
+  "translation.API address × channel": "API-адрес × канал",
   "translation.Channel discounts": "Скидки по каналам",
   "translation.Configure factors": "Настроить коэффициенты",
   "translation.Discount history": "История скидок",
@@ -18,5 +19,6 @@
   "translation.Token bill": "Счёт Token",
   "translation.Token bill exported": "Счёт Token экспортирован",
   "translation.Unable to export token bill": "Не удалось экспортировать счёт Token",
-  "translation.Unable to load token bill": "Не удалось загрузить счёт Token"
+  "translation.Unable to load token bill": "Не удалось загрузить счёт Token",
+  "translation.Upstream × model": "Поставщик × модель"
 }

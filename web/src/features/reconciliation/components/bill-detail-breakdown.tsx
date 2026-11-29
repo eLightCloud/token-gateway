@@ -17,6 +17,7 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatBillQuota } from '@/lib/billing-amount'
 
+import { formatPlatformBillUSD } from '../customer-bill-money'
 import type { BillDimension, BillGroupRow, BillGroupsPage } from '../types'
 
 const numberFormatter = new Intl.NumberFormat()
@@ -30,13 +31,17 @@ function breakdownLabel(row: BillGroupRow, dimension: BillDimension): string {
 
 export function BillDetailBreakdown(props: {
   dimension: BillDimension
+  customer?: boolean
   page?: BillGroupsPage
   isLoading: boolean
   onPageChange: (page: number) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const money = (quota: number) => formatBillQuota(quota, locale)
+  const money = (quota: number) =>
+    props.customer
+      ? formatBillQuota(quota, locale)
+      : formatPlatformBillUSD(quota, locale)
   if (props.isLoading) {
     return <Skeleton className='m-4 h-40 w-auto' />
   }

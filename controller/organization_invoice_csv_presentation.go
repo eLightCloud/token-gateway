@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/csv"
+	"github.com/QuantumNous/new-api/common"
 	"time"
 
 	"github.com/QuantumNous/new-api/model"
@@ -109,7 +110,7 @@ func writeOrganizationInvoiceCSVHeaderNotes(writer *csv.Writer, invoice *model.O
 	coverage := []string{"实际覆盖", "实际覆盖依据不足"}
 	if p.StartDate != "" && p.EndDate != "" {
 		start, end := p.StartDate, p.EndDate
-		location := time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)
+		location := common.BeijingBillingLocation
 		if p.StartTimestamp > 0 {
 			at := time.Unix(p.StartTimestamp, 0).In(location)
 			if at.Hour() != 0 || at.Minute() != 0 || at.Second() != 0 {

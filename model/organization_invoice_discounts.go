@@ -7,7 +7,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/shopspring/decimal"
-	"gorm.io/gorm"
 )
 
 type OrganizationInvoiceDiscounts struct {
@@ -96,7 +95,7 @@ func buildOrganizationInvoiceDiscounts(ctx context.Context, org int, period Orga
 		projection.Reason = "source_unavailable"
 		return projection, sectionErr
 	}
-	if err := buildOrganizationInvoiceRefundEvidence(ctx, period, scopes, ids, source.logId, projection); err != nil && !errors.Is(err, errOrganizationInvoiceDiscountCapacity) {
+	if err := buildOrganizationInvoiceRefundEvidenceCached(ctx, org, period, scopes, ids, source, projection); err != nil && !errors.Is(err, errOrganizationInvoiceDiscountCapacity) {
 		if ctx.Err() != nil || IsOrganizationStatsYield(err) {
 			return nil, err
 		}
@@ -106,32 +105,7 @@ func buildOrganizationInvoiceDiscounts(ctx context.Context, org int, period Orga
 		projection.Status = "complete"
 		return projection, sectionErr
 	}
-	charges := make(map[organizationInvoiceDiscountKey]OrganizationInvoiceDiscountRow)
-	err = forEachOrganizationInvoiceKeysetBatch[organizationInvoiceExpenseLog](ctx,
-		[]string{"id", "user_id", "created_at", "type", "quota", "model_name", "other"},
-		func(q *gorm.DB) *gorm.DB {
-			return q.Where("user_id IN ? AND created_at >= ? AND created_at <= ? AND id <= ? AND type = ?", ids,
-				max(period.StartTimestamp, source.clearedBefore), period.EndTimestamp, source.logId, LogTypeConsume).
-				Where("other LIKE ? AND other LIKE ?", `%"base_quota"%`, `%"pricing_version"%`)
-		},
-		func(rows []organizationInvoiceExpenseLog) error {
-			for _, log := range rows {
-				if !organizationInvoiceSliceOwnsConsumption(byUser[log.UserId], organizationInvoiceTimeSlice{start: period.StartTimestamp, endExclusive: period.EndTimestamp + 1}, log.UserId, log.CreatedAt) {
-					continue
-				}
-				row, valid := organizationInvoiceDiscountEvidence(log)
-				if !valid {
-					continue
-				}
-				if len(charges) >= organizationInvoiceExportDetailLimit {
-					return errOrganizationInvoiceDiscountCapacity
-				}
-				if err := mergeOrganizationInvoiceDiscountRow(charges, row); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
+	charges, err := collectOrganizationInvoiceChargeDiscounts(ctx, org, period, ids, byUser, source)
 	if errors.Is(err, errOrganizationInvoiceDiscountCapacity) {
 		projection.Reason = "capacity"
 		return projection, sectionErr

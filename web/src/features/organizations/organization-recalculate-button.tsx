@@ -21,8 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
-
-import { formatTimestampInBeijingTime } from './beijing-time'
+import { formatTimestampInBeijingTime } from '@/lib/beijing-time'
 
 export function OrganizationRecalculateButton(props: {
   disabled?: boolean

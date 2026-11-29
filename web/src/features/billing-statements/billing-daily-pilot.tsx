@@ -1,29 +1,26 @@
-import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  BillingDiscountTotal,
-  billingDiscountCSVFormat,
-} from '@/components/billing/billing-discount'
+import { BillingDiscountTotal } from '@/components/billing/billing-discount'
+import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import { BillingFilterPanel } from '@/components/billing/billing-filter-panel'
+import { BillingPeriodControls } from '@/components/billing/billing-period-controls'
+import { useBillingDateRange } from '@/components/billing/use-billing-date-range'
 import { StaticDataTable } from '@/components/data-table'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { BillingExportButton } from '@/features/billing-export/report-export-button'
-import {
-  beijingDateBoundaryToUnix,
-  formatTimestampInBeijingTime,
-  unixTimestampToBeijingDateInput,
-} from '@/features/organizations/beijing-time'
-import { organizationReportRange } from '@/features/organizations/billing-export-reports'
-import { OrganizationReportPeriodControls } from '@/features/organizations/report-period-controls'
-import { getBeijingUsageDefaultRange } from '@/features/organizations/usage-default-range'
-import { useUsageDateRange } from '@/features/organizations/use-usage-date-range'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import {
+  beijingDateBoundaryToUnix,
+  formatBeijingDateRange,
+  formatTimestampInBeijingTime,
+  getBeijingMonthToDateRange,
+  unixTimestampToBeijingDateInput,
+} from '@/lib/beijing-time'
 import { formatBillQuota } from '@/lib/billing-amount'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -91,8 +88,8 @@ function BillingDailyReport() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const money = (n: number) => formatBillQuota(n, locale)
-  const currentMonth = getBeijingUsageDefaultRange()
-  const range = useUsageDateRange({
+  const currentMonth = getBeijingMonthToDateRange()
+  const range = useBillingDateRange({
     initialRange: currentMonth,
     required: true,
   })
@@ -141,7 +138,7 @@ function BillingDailyReport() {
     onError: (error) => handleServerError(error),
   })
   const reportRange = applied
-    ? organizationReportRange(
+    ? formatBeijingDateRange(
         beijingDateBoundaryToUnix(applied.from, false) ?? 0,
         (beijingDateBoundaryToUnix(applied.until, true) ?? 0) + 1
       )
@@ -153,7 +150,7 @@ function BillingDailyReport() {
           file: t('Daily billing summary'),
           range: reportRange,
           cutoff: formatTimestampInBeijingTime(data.as_of),
-          url: `${endpoint}/export?${params}&version=${data.version}&format=${billingDiscountCSVFormat}`,
+          url: `${endpoint}/export?${params}&version=${data.version}`,
           refresh: () => {
             void report.refetch()
           },
@@ -219,7 +216,7 @@ function BillingDailyReport() {
             </>
           }
         >
-          <OrganizationReportPeriodControls
+          <BillingPeriodControls
             compact
             range={range}
             currentMonth={currentMonth}
@@ -270,7 +267,9 @@ function BillingDailyReport() {
                 : ''}
               {t('Data as of')} {formatTimestampInBeijingTime(data.as_of)}
             </p>
-            <p className='text-muted-foreground text-xs'><BillingAmountBasis /></p>
+            <p className='text-muted-foreground text-xs'>
+              <BillingAmountBasis />
+            </p>
             <dl className='grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border px-3 py-2 sm:grid-cols-4'>
               {[
                 [t('Confirmed consumption'), data.total.confirmed],

@@ -515,7 +515,7 @@ func applyOrganizationLogFilters(tx *gorm.DB, member OrganizationMember, filters
 	if !ok {
 		return tx, false, nil
 	}
-	tx = tx.Where("user_id = ?", member.UserId).Where("created_at >= ?", start)
+	tx = excludeLegacyBillingDiagnostics(tx).Where("user_id = ?", member.UserId).Where("created_at >= ?", start)
 	if end > 0 {
 		if exclusiveEnd {
 			tx = tx.Where("created_at < ?", end)

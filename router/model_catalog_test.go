@@ -510,4 +510,66 @@ func TestModelCatalogVisibility(t *testing.T) {
 		assert.Equal(t, "false", persisted.Value)
 		assertCatalog(t, "", "", domestic, foreign, unknown)
 	})
+
+	t.Run("Seedance shows video entry points or disabled status only in the catalog", func(t *testing.T) {
+		require.NoError(t, db.AutoMigrate(&model.SeedanceEnhanceConfig{}))
+		const seedance = "doubao-seedance-2-0-260128"
+		const enhanced = seedance + "-enhance"
+		videoChannel := model.Channel{
+			Name: "Seedance catalog test", Group: "default", Models: seedance,
+			Type: constant.ChannelTypeDoubaoVideo, Status: common.ChannelStatusEnabled,
+		}
+		require.NoError(t, db.Create(&videoChannel).Error)
+		require.NoError(t, db.Create(&[]model.Ability{
+			{Group: "default", Model: seedance, ChannelId: videoChannel.Id, Enabled: true},
+			{Group: "default", Model: enhanced, ChannelId: videoChannel.Id, Enabled: true},
+		}).Error)
+		model.InvalidatePricingCache()
+
+		var response struct {
+			Data []struct {
+				ModelName string                  `json:"model_name"`
+				RawTypes  []constant.EndpointType `json:"supported_endpoint_types"`
+				Display   *struct {
+					Endpoints []common.EndpointInfo `json:"endpoints"`
+					Status    string                `json:"status"`
+				} `json:"catalog_endpoint_display"`
+			}
+		}
+		for _, path := range []string{catalog, original} {
+			result := call(t, http.MethodGet, path, rootToken, nil)
+			require.Equal(t, http.StatusOK, result.Code)
+			response.Data = nil
+			require.NoError(t, common.Unmarshal(result.Body.Bytes(), &response))
+			found := 0
+			for _, entry := range response.Data {
+				if entry.ModelName != seedance && entry.ModelName != enhanced {
+					assert.Nil(t, entry.Display)
+					continue
+				}
+				found++
+				assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, entry.RawTypes)
+				if path == original {
+					assert.Nil(t, entry.Display)
+					continue
+				}
+				require.NotNil(t, entry.Display)
+				if entry.ModelName == enhanced {
+					assert.Equal(t, "disabled", entry.Display.Status)
+					assert.Empty(t, entry.Display.Endpoints)
+					continue
+				}
+				assert.Empty(t, entry.Display.Status)
+				var paths []string
+				for _, endpoint := range entry.Display.Endpoints {
+					paths = append(paths, endpoint.Path)
+				}
+				assert.Equal(t, []string{
+					"/v1/videos", "/v1/responses", "/v1/video/generations",
+					"/api/v3/contents/generations/tasks", "/doubao/api/v3/contents/generations/tasks",
+				}, paths)
+			}
+			assert.Equal(t, 2, found)
+		}
+	})
 }

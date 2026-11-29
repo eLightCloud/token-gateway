@@ -12,9 +12,9 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { formatTimestampInBeijingTime } from '@/features/organizations/beijing-time'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { formatTimestampInBeijingTime } from '@/lib/beijing-time'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'

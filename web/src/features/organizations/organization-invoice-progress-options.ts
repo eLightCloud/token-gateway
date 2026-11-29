@@ -21,13 +21,22 @@ import type { QueryState, UseQueryOptions } from '@tanstack/react-query'
 import type { OrganizationInvoice } from './invoice-types'
 import type { ApiResponse } from './types'
 
+export function isOrganizationInvoiceGenerating(
+  invoice?: OrganizationInvoice
+): boolean {
+  return (
+    invoice?.generation_status === 'generating' ||
+    invoice?.build?.status === 'generating'
+  )
+}
+
 function isInvoiceGenerating(
   state: QueryState<ApiResponse<OrganizationInvoice>>
 ): boolean {
   return (
     state.status === 'success' &&
     state.data?.success === true &&
-    state.data.data?.generation_status === 'generating'
+    isOrganizationInvoiceGenerating(state.data.data)
   )
 }
 

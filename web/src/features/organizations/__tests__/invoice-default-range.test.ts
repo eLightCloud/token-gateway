@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, it } from 'vitest'
 
-import { getBeijingInvoiceDefaultRange } from '../beijing-time'
+import { getBeijingInvoiceDefaultRange } from '../invoice-default-range'
 
 // Beijing is UTC+8: a fixed UTC instant keeps every case deterministic
 // regardless of the machine running the test.

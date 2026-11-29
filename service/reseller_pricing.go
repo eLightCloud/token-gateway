@@ -154,7 +154,7 @@ func (s *BillingSession) reservePersonal(base int) error {
 	fact.CustomerTarget = int64(target)
 	delta := target - s.preConsumedQuota
 	if delta > 0 {
-		err = model.ReserveBillingBalances(model.BillingBalanceReserveParams{PersonalFact: fact, RequireAvailableQuota: true, UserId: s.relayInfo.UserId, Amount: int64(delta), BillingSource: s.funding.Source(), SubscriptionId: s.relayInfo.SubscriptionId, TokenId: s.relayInfo.TokenId, ApplyToken: !s.relayInfo.IsPlayground, TokenUnlimited: s.relayInfo.TokenUnlimited})
+		err = model.ReserveBillingBalances(model.BillingBalanceReserveParams{WalletOperation: "wallet-reserve:" + fact.OperationID, RequestID: fact.RequestID, ModelName: fact.Model, PersonalFact: fact, RequireAvailableQuota: true, UserId: s.relayInfo.UserId, Amount: int64(delta), BillingSource: s.funding.Source(), SubscriptionId: s.relayInfo.SubscriptionId, TokenId: s.relayInfo.TokenId, ApplyToken: !s.relayInfo.IsPlayground, TokenUnlimited: s.relayInfo.TokenUnlimited})
 	} else {
 		err = model.RecordPersonalReservation(fact)
 	}

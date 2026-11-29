@@ -13,6 +13,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { Pricing } from '..'
 import { ModelDetails } from '../components/model-details'
 import { useModelCatalog } from '../hooks/use-model-catalog'
+import { withVerifiedCatalogEndpoints } from '../lib/verified-catalog-endpoints'
 
 vi.mock('@/hooks/use-status', () => ({
   useStatus: () => ({ status: undefined }),
@@ -123,6 +124,59 @@ const exampleCatalog = {
   ],
   vendors: [],
 }
+
+test('API details keep Chat and list a verified image edit entry', async () => {
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url !== '/api/pricing/catalog') {
+      return { data: { success: true, data: {} } }
+    }
+    return {
+      data: {
+        ...exampleCatalog,
+        data: [
+          {
+            ...exampleCatalog.data[0],
+            model_name: 'gpt-image-2',
+            supported_endpoint_types: ['image-generation', 'openai'],
+          },
+        ],
+        supported_endpoint: {
+          'image-generation': { path: '/v1/images/generations' },
+          openai: { path: '/v1/chat/completions' },
+        },
+      },
+    }
+  })
+  const client = new QueryClient()
+  render(
+    <QueryClientProvider client={client}>
+      <Pricing />
+    </QueryClientProvider>
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Details' }))
+  expect(await screen.findByText('/v1/images/edits')).toBeVisible()
+  fireEvent.click(await screen.findByRole('tab', { name: 'API' }))
+  expect(await screen.findByText('POST /v1/images/edits')).toBeVisible()
+  expect(screen.getByRole('tab', { name: /^openai$/ })).toBeVisible()
+})
+
+test('Kimi K2.6 Messages is listed only when a verified group is usable', () => {
+  const model = {
+    ...exampleCatalog.data[0],
+    id: 1,
+    model_name: 'kimi-k2.6',
+    quota_type: 0,
+    supported_endpoint_types: ['openai'],
+  }
+  expect(withVerifiedCatalogEndpoints(model)).toBe(model)
+  expect(
+    withVerifiedCatalogEndpoints({
+      ...model,
+      enable_groups: ['default', '内部组'],
+    }).catalog_endpoint_display?.additional_endpoints
+  ).toEqual([{ path: '/v1/messages', type: 'anthropic' }])
+})
 
 test.each([
   { name: 'catalog list', Component: Pricing, status: 403 },

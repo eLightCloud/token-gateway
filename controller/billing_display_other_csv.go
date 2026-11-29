@@ -3,12 +3,12 @@ package controller
 import (
 	"context"
 	"encoding/csv"
+	"github.com/QuantumNous/new-api/common"
 	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/shopspring/decimal"
 )
 
 func writeOrganizationDisplayBillingCSV(ctx context.Context, w *csv.Writer, logs []*model.Log, zone *time.Location, amounts service.BillingExportAmountFormatter) error {
@@ -22,8 +22,8 @@ func writeOrganizationDisplayBillingCSV(ctx context.Context, w *csv.Writer, logs
 		if historical == "" {
 			historicalNote = "缺历史换算依据"
 		}
-		_ = w.Write([]string{time.Unix(log.CreatedAt, 0).In(zone).Format(time.DateTime), service.BillingCSVText(model.OrganizationBillingUsername(log.Username, log.UserId)),
-			service.BillingCSVText(log.ModelName), strconv.Itoa(log.PromptTokens), strconv.Itoa(log.CompletionTokens), discount, amounts.Amount(int64(log.Quota)),
+		_ = w.Write([]string{time.Unix(log.CreatedAt, 0).In(zone).Format(time.DateTime), common.BillingCSVText(model.OrganizationBillingUsername(log.Username, log.UserId)),
+			common.BillingCSVText(log.ModelName), strconv.Itoa(log.PromptTokens), strconv.Itoa(log.CompletionTokens), discount, amounts.Amount(int64(log.Quota)),
 			amounts.Currency, note, historical, historicalNote, strconv.Itoa(log.Quota)})
 	}
 	return w.Error()
@@ -50,7 +50,7 @@ func writeBillingDisplayDailyCSV(w *csv.Writer, report *model.BillingDailyPilotR
 		if row.DayStart != 0 {
 			customer, agent, channel = strconv.Itoa(row.CustomerID), strconv.Itoa(row.AgentID), strconv.Itoa(row.ChannelID)
 		}
-		_ = w.Write([]string{day, customer, agent, service.BillingCSVText(row.Model), channel, amount(row.Confirmed),
+		_ = w.Write([]string{day, customer, agent, common.BillingCSVText(row.Model), channel, amount(row.Confirmed),
 			discount, amount(row.Refund), amount(row.Confirmed - row.Refund), num(row.Records, 10), amounts.Currency, note,
 			"已核实代理客户账务事件", date(from), date(until - 1), cutoff, report.Version})
 	}
@@ -59,27 +59,6 @@ func writeBillingDisplayDailyCSV(w *csv.Writer, report *model.BillingDailyPilotR
 		write(date(row.DayStart), row)
 	}
 	return w.Error()
-}
-
-func writeOrganizationDiscountDisplayCSV(w *csv.Writer, data *model.OrganizationInvoiceDiscounts, accounts map[int]string, amount func(int64) string) {
-	discount, note := service.BillingDisplayDiscountTotalCSV(*data.CustomerCoverage(), amount)
-	_ = w.Write([]string{"优惠金额（账单 USD）", discount, "计价说明", note})
-	_ = w.Write([]string{""})
-	_ = w.Write([]string{"# 优惠明细"})
-	_ = w.Write([]string{"账号", "模型", "计价方式", "计价倍率", "基础费用（账单 USD）", "优惠金额（账单 USD）", "消费金额（账单 USD）",
-		"优惠金额（历史 CNY）", "消费金额（历史 CNY）", "历史换算说明"})
-	for _, row := range data.Rows {
-		label := map[string]string{"organization": "组织约定价", "user": "个人约定价", "system": "基础计价"}[row.Source]
-		history := []string{"", "", "缺历史换算依据"}
-		if row.HistoricalRecords > 0 {
-			history = []string{decimal.Max(decimal.Zero, row.HistoricalBase.Sub(row.HistoricalCharged)).StringFixed(6), row.HistoricalCharged.StringFixed(6), ""}
-			if row.HistoricalRecords < row.Records {
-				history[2] = "历史金额仅含可核对的消费"
-			}
-		}
-		_ = w.Write(append([]string{accounts[row.UserID], service.BillingCSVText(row.Model), label,
-			decimal.NewFromInt(row.Ratio).Shift(-6).String(), amount(row.Base), amount(max(0, row.Base-row.Charged)), amount(row.Charged)}, history...))
-	}
 }
 
 func writeOrganizationUsageDisplaySections(w *csv.Writer, data organizationBillingExportData, showChannels bool) {
@@ -109,15 +88,15 @@ func writeOrganizationUsageDisplaySections(w *csv.Writer, data organizationBilli
 		_ = w.Write([]string{""})
 	}
 	writeDimension("# 成员用量", []string{"用户名", "显示名"}, data.Members, func(row model.OrganizationBillingDimension) []string {
-		return []string{service.BillingCSVText(model.OrganizationBillingUsername(row.Username, row.UserId)),
-			service.BillingCSVText(model.MaskOrganizationBillingName(row.DisplayName))}
+		return []string{common.BillingCSVText(model.OrganizationBillingUsername(row.Username, row.UserId)),
+			common.BillingCSVText(model.MaskOrganizationBillingName(row.DisplayName))}
 	})
 	writeDimension("# 模型用量", []string{"模型", "当前计价规则"}, data.Models, func(row model.OrganizationBillingDimension) []string {
-		return []string{service.BillingCSVText(row.ModelName), service.BillingCSVText(organizationModelPricingLabel(row.Pricing))}
+		return []string{common.BillingCSVText(row.ModelName), common.BillingCSVText(organizationModelPricingLabel(row.Pricing))}
 	})
 	if showChannels {
 		writeDimension("# 渠道用量", []string{"渠道"}, data.Channels, func(row model.OrganizationBillingDimension) []string {
-			return []string{service.BillingCSVText(row.ChannelName)}
+			return []string{common.BillingCSVText(row.ChannelName)}
 		})
 	}
 
@@ -148,6 +127,10 @@ func writePlatformBillDisplaySummary(w *csv.Writer, filters model.TokenBillFilte
 		"输入 Token", "输出 Token", "总 Token", "账期开始（北京时间）", "账期结束（北京时间）"}
 	record := []string{amounts.Amount(total.NetQuota), amounts.Currency, historical, historyNote, num(total.RecordCount),
 		num(total.PromptTokens), num(total.CompletionTokens), num(total.PromptTokens + total.CompletionTokens), stamp(filters.StartTimestamp), stamp(filters.EndTimestamp - 1)}
+	if filters.USDOnly {
+		headers = append(headers[:2], headers[4:]...)
+		record = append(record[:2], record[4:]...)
+	}
 	if total.CustomerDiscount != nil {
 		discount, note := service.BillingDisplayDiscountTotalCSV(*total.CustomerDiscount, amounts.Amount)
 		headers = append(headers, "消费金额", "优惠金额", "退款金额", "计价说明")
@@ -186,8 +169,8 @@ func writePlatformBillDisplayGroups(ctx context.Context, w *csv.Writer, filters 
 		}
 		num := func(value int64) string { return strconv.FormatInt(value, 10) }
 		for _, group := range grouped.Items {
-			row := []string{service.BillingCSVText(group.Label), service.BillingCSVText(group.Username), service.BillingCSVText(group.ChannelName),
-				service.BillingCSVText(group.ModelName), service.BillingCSVText(group.APIAddress), amounts.Amount(group.Quota), amounts.Currency,
+			row := []string{common.BillingCSVText(group.Label), common.BillingCSVText(group.Username), common.BillingCSVText(group.ChannelName),
+				common.BillingCSVText(group.ModelName), common.BillingCSVText(group.APIAddress), amounts.Amount(group.Quota), amounts.Currency,
 				num(group.RecordCount), num(group.PromptTokens), num(group.CompletionTokens), num(group.PromptTokens + group.CompletionTokens)}
 			if customer {
 				discount, note := "", ""

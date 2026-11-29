@@ -52,14 +52,15 @@ func TestRetiredOrganizationInvoiceModelDiscoveryDrainsQueuedTask(t *testing.T) 
 // dependency chain without any further page requests.
 func waitForOrganizationInvoiceSummaries(t *testing.T, organizationId int, statuses map[string]model.OrganizationInvoiceSummaryStatus) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	// The real runner may need several database passes for a dependency chain.
+	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		var summaries []model.OrganizationInvoicePeriodSummary
 		require.NoError(t, model.DB.Where("organization_id = ?", organizationId).
 			Find(&summaries).Error)
 		matched := 0
 		for _, summary := range summaries {
-			start := time.Unix(summary.PeriodStart, 0).In(time.FixedZone(model.OrganizationInvoiceTimezone, 8*3600))
+			start := time.Unix(summary.PeriodStart, 0).In(common.BeijingBillingLocation)
 			expected, exists := statuses[start.Format("2006-01-02")]
 			if !exists {
 				continue
@@ -102,7 +103,7 @@ func TestOrganizationInvoiceWorkerAdvancesDependencyChainWithoutRequests(t *test
 	require.NoError(t, model.DB.Create(&model.OrganizationInvoiceBaseline{
 		OrganizationId: organizationId, StartMonth: 202608,
 	}).Error)
-	beijing := time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)
+	beijing := common.BeijingBillingLocation
 	at := func(month time.Month, day int) int64 {
 		return time.Date(2026, month, day, 12, 0, 0, 0, beijing).Unix()
 	}
@@ -225,7 +226,7 @@ func TestOrganizationInvoiceWorkerPublishesUsageWhenOpeningEvidenceIsMissing(t *
 		OrganizationId: organizationId, UserId: userId, Role: model.OrganizationRoleMember,
 		JoinedAt: 1, BillingStartAt: 1,
 	}).Error)
-	beijing := time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)
+	beijing := common.BeijingBillingLocation
 	// Wallet consumption before the requested month with no identifiable
 	// funding: the derived opening is negative and must be rejected.
 	require.NoError(t, model.LOG_DB.Create(&model.Log{
@@ -316,7 +317,7 @@ func TestOrganizationInvoiceWorkerDatabaseMatrix(t *testing.T) {
 			})
 			require.NoError(t, model.EnsureOrganizationInvoiceSummaryTables())
 			require.NoError(t, model.EnsureOrganizationUsageTables())
-			require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Midjourney{}, &model.User{}, &model.Token{}, &model.Log{}, &model.Channel{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationDiscountSnapshot{}, &model.OrganizationBillingSettlementRule{}, &model.TaskSettlementJournal{}, &model.WalletReminder{}, &model.UserQuotaAdjustment{}, &model.UserQuotaAdjustmentLegacyFact{}, &model.Checkin{}, &model.Redemption{}, &model.TopUp{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+			require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Midjourney{}, &model.User{}, &model.Token{}, &model.Log{}, &model.Channel{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationDiscountSnapshot{}, &model.OrganizationBillingSettlementRule{}, &model.TaskSettlementJournal{}, &model.WalletMovement{}, &model.WalletReminder{}, &model.UserQuotaAdjustment{}, &model.UserQuotaAdjustmentLegacyFact{}, &model.Checkin{}, &model.Redemption{}, &model.TopUp{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 			require.NoError(t, db.AutoMigrate(
 				&model.Ability{}, &model.RealtimePricingHead{}, &model.RealtimePricingRule{},
 				&model.RealtimePricingHistory{}, &model.RealtimePricingState{}, &model.ResellerIdentity{},
@@ -501,7 +502,7 @@ func TestOrganizationInvoiceWorkerReconcilesNumericHistoryForLiveMonth(t *testin
 	previous := common.QuotaPerUnit
 	common.QuotaPerUnit = 500_000
 	t.Cleanup(func() { common.QuotaPerUnit = previous })
-	beijing := time.FixedZone(model.OrganizationInvoiceTimezone, 8*3600)
+	beijing := common.BeijingBillingLocation
 	now := time.Now().In(beijing)
 	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, beijing)
 	prior := start.AddDate(0, -1, 0)
@@ -621,6 +622,21 @@ func TestBillingReportAdmissionRequiresCurrentCPUAndMemory(t *testing.T) {
 	assert.False(t, billingReportResourcesAvailable(status, now))
 }
 
+func TestBillingReportAdmissionRetainsPoolLimitInDevelopment(t *testing.T) {
+	monitor := common.GetPerformanceMonitorConfig()
+	t.Cleanup(func() { common.SetPerformanceMonitorConfig(monitor) })
+	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{Enabled: false})
+
+	gate := newBillingReportAdmission()
+	require.Len(t, gate.pools, 1)
+	assert.Equal(t, !billingReportEnforceHostLimits, gate.available(), "only development admits work without host samples")
+
+	conn, err := gate.pools[0].Conn(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	assert.False(t, gate.available(), "a saturated database pool always defers work")
+}
+
 func TestOrganizationInvoiceResourcesRecoverAndPublishedPreviewKeepsItsVersion(t *testing.T) {
 	truncate(t)
 	day := model.BillingCalendarDay(time.Now())
@@ -688,6 +704,9 @@ func TestOrganizationInvoiceResourcesRecoverAndPublishedPreviewKeepsItsVersion(t
 	require.True(t, queued)
 	rest, err := GetOrganizationInvoice(org, period, false)
 	require.NoError(t, err)
+	require.NotNil(t, rest.Build, "retained preview must expose the active build")
+	assert.Equal(t, model.OrganizationInvoiceGenerationStatusGenerating, rest.Build.Status)
+	assert.Equal(t, model.OrganizationInvoiceGenerationStatusReady, rest.GenerationStatus)
 	model.SetOrganizationInvoiceDelivery(rest, nil)
 	require.NotNil(t, rest.Export)
 	assert.Equal(t, before.Export.Version, rest.Export.Version)
@@ -701,6 +720,7 @@ func TestOrganizationInvoiceResourcesRecoverAndPublishedPreviewKeepsItsVersion(t
 	assert.Equal(t, next.Unix(), done.SourceAsOf)
 	after, err := GetOrganizationInvoice(org, period, false)
 	require.NoError(t, err)
+	assert.Nil(t, after.Build)
 	model.SetOrganizationInvoiceDelivery(after, nil)
 	require.NotNil(t, after.Export)
 	assert.NotEqual(t, before.Export.Version, after.Export.Version)

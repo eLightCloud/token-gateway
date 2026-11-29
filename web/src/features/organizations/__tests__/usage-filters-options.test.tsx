@@ -25,15 +25,15 @@ import { I18nextProvider } from 'react-i18next'
 import { describe, test, expect } from 'vitest'
 
 import en from '@/i18n/locales/en.json'
+import {
+  beijingDateEndExclusiveToUnix,
+  beijingDateStartToUnix,
+} from '@/lib/beijing-time'
 
 import { organizationKeys } from '../api'
 import { UsageFilters } from '../index'
 import type { OrganizationBillingFilterOptions } from '../types'
-import {
-  dateToUnix,
-  unixEndOfDate,
-  useUsageFilters,
-} from '../use-usage-filters'
+import { useUsageFilters } from '../use-usage-filters'
 
 function FiltersHarness(props: {
   options?: OrganizationBillingFilterOptions
@@ -80,7 +80,7 @@ describe('usage filters options directory', () => {
   })
 
   test('a selected end date includes its last second using the next midnight boundary', () => {
-    expect(unixEndOfDate('2026-10-17')).toBe(dateToUnix('2026-10-18'))
+    expect(beijingDateEndExclusiveToUnix('2026-10-17')).toBe(beijingDateStartToUnix('2026-10-18'))
   })
 
   test('selects stay disabled with a preparing hint while the directory builds', async () => {

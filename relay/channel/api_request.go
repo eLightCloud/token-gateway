@@ -501,7 +501,11 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err := service.MarkPersonalRequestDispatch(info); err != nil {
 		return nil, err
 	}
+	dispatchedAt := time.Now()
 	targetConn, resp, err := dialer.DialContext(c.Request.Context(), fullRequestURL, targetHeader)
+	if resp != nil || err == nil {
+		service.CaptureChannelBillHTTPDispatch(c, info, dispatchedAt, resp, err)
+	}
 	if err != nil {
 		statusCode := http.StatusInternalServerError
 		if resp != nil {
@@ -573,7 +577,8 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	if err := service.MarkPersonalRequestDispatch(info); err != nil {
 		return nil, err
 	}
-	resp, err := relayClient.Do(req)
+	billingClient := service.ChannelBillHTTPClient{Context: c, Info: info, Client: &relayClient}
+	resp, err := billingClient.Do(req)
 	if err != nil {
 		// A url.Error quotes the request URL, whose query may carry a
 		// credential: log its operation, the host and the cause only.
@@ -596,10 +601,6 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			policy.Shards,
 			policy.String(),
 			resp.Proto)
-	}
-
-	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {
-		c.Set(common2.UpstreamRequestIdKey, upID)
 	}
 
 	// The transport closes req.Body once it has written it. Closing it here

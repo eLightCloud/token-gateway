@@ -69,24 +69,28 @@ func validateOrganizationInvoiceFunding(ctx context.Context) error {
 			return err
 		}
 		if err := organizationStatsDB(ctx, DB).Transaction(func(tx *gorm.DB) error {
-			rows, err := readOrganizationInvoiceFundingHashes(tx, proof.ids, part)
-			if err == errOrganizationInvoiceFundingBatchLarge {
-				return ErrOrganizationInvoiceBuildSuperseded
-			}
-			if err != nil {
-				return err
-			}
-			hash, err := organizationInvoiceFundingHash(rows)
-			if err != nil {
-				return err
-			}
-			if hash != proof.hash {
-				return ErrOrganizationInvoiceBuildSuperseded
-			}
-			return nil
+			return verifyOrganizationInvoiceFundingProof(tx, proof.ids, part, proof.hash)
 		}, options); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func verifyOrganizationInvoiceFundingProof(tx *gorm.DB, ids []int, part organizationInvoiceTimeSlice, expected string) error {
+	rows, err := readOrganizationInvoiceFundingHashes(tx, ids, part)
+	if err == errOrganizationInvoiceFundingBatchLarge {
+		return ErrOrganizationInvoiceBuildSuperseded
+	}
+	if err != nil {
+		return err
+	}
+	hash, err := organizationInvoiceFundingHash(rows)
+	if err != nil {
+		return err
+	}
+	if hash != expected {
+		return ErrOrganizationInvoiceBuildSuperseded
 	}
 	return nil
 }

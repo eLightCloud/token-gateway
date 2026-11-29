@@ -86,7 +86,7 @@ func RetryOperationsDelivery(c *gin.Context) {
 	}
 	// Explicit human retry may include an unknown DATA outcome. Accepted mail is
 	// never eligible; retries are restricted to today's report period.
-	day := time.Now().In(time.FixedZone("Asia/Shanghai", 8*3600)).AddDate(0, 0, -1).Format("2006-01-02")
+	day := time.Now().In(common.BeijingBillingLocation).AddDate(0, 0, -1).Format("2006-01-02")
 	result := model.DB.WithContext(ctx).Model(&model.OperationsDelivery{}).Where(&model.OperationsDelivery{Key: key, Day: day}).Where("kind IN ?", []string{"account", "admin"}).Where("status IN ?", []string{"failed", "unknown", "preview"}).Updates(map[string]any{"status": "pending", "attempts": 0, "next_attempt": 0, "reason": "manual_retry", "updated_at": time.Now().Unix()})
 	if result.Error != nil {
 		common.ApiError(c, result.Error)

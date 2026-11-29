@@ -17,6 +17,9 @@ import (
 
 func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
+	if info.PersonalPricing == nil {
+		service.InitRealtimeBillingReservation(c)
+	}
 
 	adaptor := GetAdaptor(info.ApiType)
 	if adaptor == nil {

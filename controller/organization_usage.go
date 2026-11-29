@@ -202,7 +202,10 @@ func organizationUsageAttachPayload(snapshot *model.OrganizationUsageSnapshot, r
 // readable previous generation when one exists.
 func organizationUsageAttachExisting(c *gin.Context, request model.OrganizationUsageRequest, response *organizationUsageResponse) {
 	var snapshot model.OrganizationUsageSnapshot
-	err := model.DB.WithContext(c.Request.Context()).Where("organization_id = ? AND range_start = ? AND range_end <= ? AND scope_hash = ? AND version = ? AND payload_generation > 0", request.OrganizationId, request.RangeStart, request.EffectiveEnd, model.OrganizationUsageScopeHash(request.Scope), model.OrganizationUsageCalculationVersion).Order("range_end desc").Limit(1).Find(&snapshot).Error
+	err := model.DB.WithContext(c.Request.Context()).
+		Where("organization_id = ? AND range_start = ? AND range_end <= ? AND scope_hash = ? AND version <= ? AND payload_generation > 0",
+			request.OrganizationId, request.RangeStart, request.EffectiveEnd, model.OrganizationUsageScopeHash(request.Scope), model.OrganizationUsageCalculationVersion).
+		Order("range_end desc, version desc, id desc").Limit(1).Find(&snapshot).Error
 	if err != nil || snapshot.Id == 0 {
 		return
 	}

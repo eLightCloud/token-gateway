@@ -178,7 +178,7 @@ func GetResellerBilling(c *gin.Context) {
 		resellerResponse(c, nil, err)
 		return
 	}
-	if c.Query("format") == service.BillingDiscountCSVFormat || c.Query("format") == service.BillingDisplayCSVFormat {
+	if common.UsesCurrentBillingReportFormat(c.Query("format")) || c.Query("format") == service.BillingDiscountCSVFormat || c.Query("format") == service.BillingDisplayCSVFormat {
 		filter.DiscountSummary = true
 		var data *model.ResellerBillingPage
 		err := model.WithBillingStatementMainRead(c.Request.Context(), func(tx *gorm.DB) error {
@@ -199,7 +199,7 @@ func ExportResellerBilling(c *gin.Context) {
 		resellerResponse(c, nil, err)
 		return
 	}
-	if c.Query("format") == "reconciliation" || c.Query("format") == service.BillingDiscountCSVFormat || c.Query("format") == service.BillingDisplayCSVFormat {
+	if common.UsesCurrentBillingReportFormat(c.Query("format")) || c.Query("format") == "reconciliation" || c.Query("format") == service.BillingDiscountCSVFormat || c.Query("format") == service.BillingDisplayCSVFormat {
 		exportResellerStatementActivity(c, filter)
 		return
 	}
@@ -217,7 +217,7 @@ func ExportResellerBilling(c *gin.Context) {
 				if err != nil {
 					return err
 				}
-				fields := []string{strconv.FormatInt(row.ID, 10), csvSafeResellerText(row.RequestID), strconv.Itoa(row.CustomerID), csvSafeResellerText(row.Model), strconv.Itoa(row.ChannelID), row.Kind, strconv.FormatInt(row.BaseQuota, 10), strconv.FormatInt(row.CustomerDelta, 10), strconv.FormatInt(row.SpendDelta, 10), resellerCSVQuota(row.Margin), strconv.FormatInt(row.ReserveDelta, 10), strconv.FormatInt(row.SpendDelta, 10), strconv.FormatInt(row.OccurredAt, 10), strconv.FormatInt(row.ProcessedAt, 10), strconv.FormatInt(filter.Until, 10), strconv.FormatInt(page.ProjectionRevision, 10), row.OriginalOperationID, row.CustomerRatio, row.AgentRatio, string(usage)}
+				fields := []string{strconv.FormatInt(row.ID, 10), common.BillingCSVText(row.RequestID), strconv.Itoa(row.CustomerID), common.BillingCSVText(row.Model), strconv.Itoa(row.ChannelID), row.Kind, strconv.FormatInt(row.BaseQuota, 10), strconv.FormatInt(row.CustomerDelta, 10), strconv.FormatInt(row.SpendDelta, 10), resellerCSVQuota(row.Margin), strconv.FormatInt(row.ReserveDelta, 10), strconv.FormatInt(row.SpendDelta, 10), strconv.FormatInt(row.OccurredAt, 10), strconv.FormatInt(row.ProcessedAt, 10), strconv.FormatInt(filter.Until, 10), strconv.FormatInt(page.ProjectionRevision, 10), row.OriginalOperationID, row.CustomerRatio, row.AgentRatio, string(usage)}
 				if row.Kind == "reserve" {
 					fields[7] = ""
 					fields[8] = ""
@@ -242,12 +242,6 @@ func ExportResellerBilling(c *gin.Context) {
 	})
 }
 
-func csvSafeResellerText(value string) string {
-	if strings.HasPrefix(value, "=") || strings.HasPrefix(value, "+") || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "@") || strings.HasPrefix(value, "\t") || strings.HasPrefix(value, "\r") || strings.HasPrefix(value, "\n") {
-		return "'" + value
-	}
-	return value
-}
 func GetPersonalRatioRanges(c *gin.Context) {
 	var user model.User
 	if err := model.DB.First(&user, c.GetInt("id")).Error; err != nil {
@@ -301,12 +295,19 @@ func ExportResellerProcurement(c *gin.Context) {
 		resellerResponse(c, nil, err)
 		return
 	}
-	display := c.Query("format") == service.BillingDisplayCSVFormat
+	current := common.UsesCurrentBillingReportFormat(c.Query("format"))
+	display := current || c.Query("format") == service.BillingDisplayCSVFormat
 	filename := "reseller-procurement.csv"
 	if display {
 		filename = "reseller-settlement-ledger.csv"
 	}
 	resellerCSVExport(c, filename, func(tx *gorm.DB, writer *csv.Writer) error {
+		if current {
+			if err := common.WriteBillingReportMetadata(writer, "报表", "代理额度调整", "代理 ID", strconv.Itoa(c.GetInt("id")),
+				"账期开始（北京时间）", common.BillingReportTime(filter.From), "数据截至（北京时间）", common.BillingReportTime(filter.Until-1)); err != nil {
+				return err
+			}
+		}
 		var amounts service.BillingExportAmountFormatter
 		if display {
 			var err error
@@ -330,18 +331,18 @@ func ExportResellerProcurement(c *gin.Context) {
 			}
 			for _, row := range page.Items {
 				if display {
-					zone := time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)
+					zone := common.BeijingBillingLocation
 					kind := "扣减额度"
 					if row.Mode == "add" {
 						kind = "增加额度"
 					}
 					if err := writer.Write([]string{time.Unix(row.OccurredAt, 0).In(zone).Format(time.DateTime), kind, amounts.Amount(row.Quota), amounts.Amount(row.Before),
-						amounts.Amount(row.After), amounts.Currency, csvSafeResellerText(row.Reason), csvSafeResellerText(row.OperationID), strconv.Itoa(row.OperatorID), time.Unix(page.Until-1, 0).In(zone).Format(time.DateTime)}); err != nil {
+						amounts.Amount(row.After), amounts.Currency, common.BillingCSVText(row.Reason), common.BillingCSVText(row.OperationID), strconv.Itoa(row.OperatorID), time.Unix(page.Until-1, 0).In(zone).Format(time.DateTime)}); err != nil {
 						return err
 					}
 					continue
 				}
-				if err := writer.Write([]string{strconv.FormatInt(row.ID, 10), csvSafeResellerText(row.OperationID), strconv.Itoa(row.OperatorID), row.Mode, strconv.FormatInt(row.Quota, 10), strconv.FormatInt(row.Before, 10), strconv.FormatInt(row.After, 10), csvSafeResellerText(row.Reason), strconv.FormatInt(row.OccurredAt, 10), strconv.FormatInt(filter.Until, 10)}); err != nil {
+				if err := writer.Write([]string{strconv.FormatInt(row.ID, 10), common.BillingCSVText(row.OperationID), strconv.Itoa(row.OperatorID), row.Mode, strconv.FormatInt(row.Quota, 10), strconv.FormatInt(row.Before, 10), strconv.FormatInt(row.After, 10), common.BillingCSVText(row.Reason), strconv.FormatInt(row.OccurredAt, 10), strconv.FormatInt(filter.Until, 10)}); err != nil {
 					return err
 				}
 			}

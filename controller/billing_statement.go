@@ -15,10 +15,35 @@ import (
 )
 
 func BillingStatementHandler(view string, file bool) gin.HandlerFunc {
+	return billingStatementHandler(view, file, false)
+}
+
+func PlatformAgentBillingStatementHandler(file bool) gin.HandlerFunc {
+	return billingStatementHandler(model.BillingStatementProcurement, file, true)
+}
+
+func billingStatementHandler(view string, file, platformAgent bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		filter, ok := billingStatementFilter(c, view)
+		filterView := view
+		if platformAgent {
+			filterView = model.BillingStatementPlatform
+		}
+		filter, ok := billingStatementFilter(c, filterView)
 		if !ok {
 			return
+		}
+		read := func(ctx context.Context, page int) (*model.BillingStatement, error) {
+			return model.ReadBillingStatement(ctx, filter, page, true)
+		}
+		if platformAgent {
+			if filter.Agent <= 0 || filter.Customer != 0 || filter.Channel != 0 || filter.Ownership != "" {
+				common.ApiErrorMsg(c, "Invalid billing statement filters")
+				return
+			}
+			filter.View, filter.USDOnly = view, true
+			read = func(ctx context.Context, page int) (*model.BillingStatement, error) {
+				return model.ReadPlatformAgentStatement(ctx, filter, page)
+			}
 		}
 		page := 1
 		if value := c.Query("page"); value != "" {
@@ -32,7 +57,7 @@ func BillingStatementHandler(view string, file bool) gin.HandlerFunc {
 		if !file {
 			ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 			defer cancel()
-			statement, err := model.ReadBillingStatement(ctx, filter, page, true)
+			statement, err := read(ctx, page)
 			if err != nil {
 				billingStatementError(c, err)
 				return
@@ -40,13 +65,18 @@ func BillingStatementHandler(view string, file bool) gin.HandlerFunc {
 			common.ApiSuccess(c, statement)
 			return
 		}
+		format := c.Query("format")
+		current := common.UsesCurrentBillingReportFormat(format)
 		kind := c.DefaultQuery("file", "details")
-		if kind != "details" && (kind != "summary" || view == model.BillingStatementWallet && c.Query("format") != service.BillingDisplayCSVFormat) {
+		if kind != "details" && (kind != "summary" || view == model.BillingStatementWallet && !current && format != service.BillingDisplayCSVFormat) {
 			common.ApiErrorMsg(c, "Invalid billing statement filters")
 			return
 		}
-		zone := time.FixedZone(model.OrganizationInvoiceTimezone, 8*3600)
+		zone := common.BeijingBillingLocation
 		filename := fmt.Sprintf("%s-%s-%s-%s.csv", view, kind, time.Unix(filter.From, 0).In(zone).Format("20060102"), time.Unix(filter.Until-1, 0).In(zone).Format("20060102"))
+		if platformAgent {
+			filename = fmt.Sprintf("agent-%d-%s", filter.Agent, filename)
+		}
 		sendCompleteBillingCSV(c, filename, func(ctx context.Context, writer *csv.Writer) error {
 			version := c.Query("version")
 			if version == "" {
@@ -56,15 +86,23 @@ func BillingStatementHandler(view string, file bool) gin.HandlerFunc {
 			if kind == "summary" {
 				readPage = 1
 			}
-			statement, err := model.ReadBillingStatement(ctx, filter, readPage, true)
+			statement, err := read(ctx, readPage)
 			if err != nil {
 				return err
 			}
 			if statement.Version != version {
 				return errBillingExportVersionChanged
 			}
-			if c.Query("format") == service.BillingDisplayCSVFormat {
-				return writeBillingDisplayStatementCSV(writer, filter, statement, kind, zone)
+			if current {
+				if err := common.WriteBillingReportMetadata(writer, "报表", view, "账期开始（北京时间）", common.BillingReportTime(filter.From),
+					"账期结束（含）", common.BillingReportTime(filter.Until-1), "数据截至（北京时间）", common.BillingReportTime(statement.AsOf), "数据版次", statement.Version,
+					"客户 ID", resellerBillingIdentifier(filter.Customer), "代理 ID", resellerBillingIdentifier(filter.Agent), "渠道 ID", resellerBillingIdentifier(filter.Channel),
+					"模型", common.BillingCSVText(filter.Model), "请求编号", common.BillingCSVText(filter.Request), "账务归属", filter.Ownership); err != nil {
+					return err
+				}
+			}
+			if platformAgent || current || format == service.BillingDisplayCSVFormat {
+				return writeBillingDisplayStatementCSV(writer, filter, statement, kind, zone, current)
 			}
 			return writeBillingStatementFile(writer, filter, statement, kind, zone, c.Query("format") == service.BillingDiscountCSVFormat)
 		})
@@ -140,7 +178,7 @@ func writeBillingStatementFile(w *csv.Writer, f model.BillingStatementFilter, da
 		_ = w.Write([]string{"已核实钱包流入", num(data.Totals.WalletIn), "已核实钱包流出", num(data.Totals.WalletOut), "当前余额观测", optional(data.Balance), "余额观测时间", stamp(data.BalanceObservedAt), "待核对记录", num(data.Totals.Review)})
 		_ = w.Write([]string{"发生时间（北京时间）", "关联编号", "模型", "类型", "资金账户", "变动（流出为负）", "退款单号"})
 		for _, row := range data.Items {
-			_ = w.Write([]string{stamp(row.At), service.BillingCSVText(row.Request), service.BillingCSVText(row.Model), billingStatementRowKind(row), walletAccountLabel(row.Account), optional(row.Quota), service.BillingCSVText(row.RefundNumber)})
+			_ = w.Write([]string{stamp(row.At), common.BillingCSVText(row.Request), common.BillingCSVText(row.Model), billingStatementRowKind(row), walletAccountLabel(row.Account), optional(row.Quota), common.BillingCSVText(row.RefundNumber)})
 		}
 		return w.Error()
 	}
@@ -223,7 +261,7 @@ func writeBillingStatementFile(w *csv.Writer, f model.BillingStatementFilter, da
 		}
 		_ = w.Write(append(fields, pricingColumns...))
 		for _, r := range data.Items {
-			_ = w.Write(append([]string{stamp(r.At), service.BillingCSVText(r.Request), service.BillingCSVText(r.RefundNumber), service.BillingCSVText(r.Model), billingStatementRowKind(r), optional(r.Quota)}, pricingValues(r)...))
+			_ = w.Write(append([]string{stamp(r.At), common.BillingCSVText(r.Request), common.BillingCSVText(r.RefundNumber), common.BillingCSVText(r.Model), billingStatementRowKind(r), optional(r.Quota)}, pricingValues(r)...))
 		}
 		return w.Error()
 	}
@@ -240,7 +278,7 @@ func writeBillingStatementFile(w *csv.Writer, f model.BillingStatementFilter, da
 	}
 	_ = w.Write(append(fields, pricingColumns...))
 	for _, row := range data.Items {
-		text := []string{stamp(row.At), service.BillingCSVText(row.Request), service.BillingCSVText(row.RefundNumber), service.BillingCSVText(row.Operation), strconv.Itoa(row.Customer), strconv.Itoa(row.Agent), service.BillingCSVText(row.Model), strconv.Itoa(row.Channel), billingStatementOwnership(row.Ownership), billingStatementRowKind(row), optional(row.Quota)}
+		text := []string{stamp(row.At), common.BillingCSVText(row.Request), common.BillingCSVText(row.RefundNumber), common.BillingCSVText(row.Operation), strconv.Itoa(row.Customer), strconv.Itoa(row.Agent), common.BillingCSVText(row.Model), strconv.Itoa(row.Channel), billingStatementOwnership(row.Ownership), billingStatementRowKind(row), optional(row.Quota)}
 		if trace {
 			text = append(text, optional(row.WalletDelta))
 		}
@@ -260,7 +298,7 @@ func billingStatementRowKind(row model.BillingStatementRow) string {
 }
 
 func billingStatementKind(kind string) string {
-	return map[string]string{"release": "释放暂扣", "net": "已记录费用净额", "settle": "费用确认", "refund": "结算后退款", "reserve": "预留占用", "review": "待核对", "usage": "资金扣减", "wallet_reserve": "钱包暂扣", "movement_return": "资金返还", "topup": "充值", "redemption": "兑换码", "checkin": "签到奖励", "adjustment": "调额", "subscription_purchase": "钱包购买订阅"}[kind]
+	return map[string]string{"release": "释放暂扣", "net": "已记录费用净额", "settle": "费用确认", "refund": "结算后退款", "reserve": "预留占用", "review": "待核对", "usage": "资金扣减", "wallet_reserve": "钱包暂扣", "movement_return": "资金返还", "topup": "充值", "redemption": "兑换码", "checkin": "签到奖励", "affiliate_transfer": "邀请额度转入", "invitee_grant": "受邀注册奖励", "signup_grant": "开户赠额", "adjustment": "调额", "subscription_purchase": "钱包购买订阅"}[kind]
 }
 func billingStatementOwnership(ownership string) string {
 	return map[string]string{"direct": "已核实直属", "agent": "已核实代理归属", "review": "归属待核对"}[ownership]

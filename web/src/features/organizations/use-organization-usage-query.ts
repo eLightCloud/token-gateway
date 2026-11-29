@@ -25,6 +25,11 @@ import {
 } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 
+import {
+  beijingDateEndExclusiveToUnix,
+  beijingDateStartToUnix,
+  getBeijingMonthToDateRange,
+} from '@/lib/beijing-time'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { organizationKeys } from './api'
@@ -38,12 +43,11 @@ import {
   type OrganizationUsageQueryScope as UsageScope,
 } from './organization-usage-query-options'
 import type { OrganizationUsageParams } from './types'
-import { getBeijingUsageDefaultRange } from './usage-default-range'
 import {
   getAdminOrganizationBillingUsageLogs,
   getCurrentOrganizationBillingUsageLogs,
 } from './usage-snapshot-api'
-import { dateToUnix, unixEndOfDate, useUsageFilters } from './use-usage-filters'
+import { useUsageFilters } from './use-usage-filters'
 import { useUsageLogCursor } from './use-usage-log-cursor'
 
 function usageLogOptions(
@@ -87,10 +91,10 @@ export function useOrganizationUsageQuery(
 ) {
   const queryClient = useQueryClient()
   const defaultRange =
-    props.mode === 'billing' ? getBeijingUsageDefaultRange() : undefined
+    props.mode === 'billing' ? getBeijingMonthToDateRange() : undefined
   const defaultParams: OrganizationUsageParams = {
-    start_timestamp: dateToUnix(defaultRange?.startDate ?? ''),
-    end_timestamp: unixEndOfDate(defaultRange?.endDate ?? ''),
+    start_timestamp: beijingDateStartToUnix(defaultRange?.startDate ?? ''),
+    end_timestamp: beijingDateEndExclusiveToUnix(defaultRange?.endDate ?? ''),
   }
   const filters = useUsageFilters(defaultRange)
   const draftParams: OrganizationUsageParams = {

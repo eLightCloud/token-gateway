@@ -21,18 +21,28 @@ import { useState } from 'react'
 import {
   beijingDateBoundaryToUnix,
   unixTimestampToBeijingDateInput,
-} from './beijing-time'
+} from '@/lib/beijing-time'
 
-export function useUsageDateRange(options?: {
+export type BillingDateRange = {
+  startDate: string
+  endDate: string
+  setStartDate: (value: string) => void
+  setEndDate: (value: string) => void
+  latestDate: string
+  dateRangeError: 'invalid' | 'reversed' | 'future' | undefined
+  isDateRangeValid: boolean
+}
+
+export function useBillingDateRange(options?: {
   initialRange?: { startDate: string; endDate: string }
   required?: boolean
-}) {
+}): BillingDateRange {
   const [startDate, setStartDate] = useState(
     options?.initialRange?.startDate ?? ''
   )
   const [endDate, setEndDate] = useState(options?.initialRange?.endDate ?? '')
   const latestDate = unixTimestampToBeijingDateInput(Date.now() / 1000)
-  let dateRangeError: 'invalid' | 'reversed' | 'future' | undefined
+  let dateRangeError: BillingDateRange['dateRangeError']
   if (
     (options?.required && (!startDate || !endDate)) ||
     (startDate && beijingDateBoundaryToUnix(startDate, false) === undefined) ||

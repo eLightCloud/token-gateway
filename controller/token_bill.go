@@ -68,6 +68,7 @@ func tokenBillFiltersFromQuery(c *gin.Context) (model.TokenBillFilters, bool) {
 		return model.TokenBillFilters{}, false
 	}
 	return model.TokenBillFilters{
+		USDOnly:        perspective != model.TokenBillPerspectiveCustomer && c.Query("currency") == "USD",
 		StartTimestamp: startTimestamp,
 		EndTimestamp:   endTimestamp,
 		Perspective:    perspective,
@@ -204,13 +205,16 @@ func ExportTokenBillCSV(c *gin.Context) {
 		return
 	}
 	amountFormatter, err := service.NewBillingExportAmountFormatter(10)
+	if filters.USDOnly {
+		amountFormatter, err = service.NewUSDBillingExportAmountFormatter(8)
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	location := time.Local
 	if c.Query("timezone") == model.OrganizationInvoiceTimezone {
-		location = time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)
+		location = common.BeijingBillingLocation
 	}
 	writePlatformBillFile(c, filters, amountFormatter, location)
 }

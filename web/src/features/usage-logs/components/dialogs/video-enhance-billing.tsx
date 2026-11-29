@@ -73,6 +73,8 @@ export function VideoEnhanceBilling(props: {
   taskId: string
   open: boolean
   isAdmin: boolean
+  formatQuota?: (quota: number) => string
+  formatUSD?: (amount: number) => string
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -122,7 +124,7 @@ export function VideoEnhanceBilling(props: {
       {bill.unit_price_usd !== undefined && (
         <DetailRow
           label={t('Video unit price')}
-          value={`${formatBillingCurrencyFromUSD(bill.unit_price_usd, { digitsLarge: 6, digitsSmall: 8 })} / ${t('second')}`}
+          value={`${props.formatUSD?.(bill.unit_price_usd) ?? formatBillingCurrencyFromUSD(bill.unit_price_usd, { digitsLarge: 6, digitsSmall: 8 })} / ${t('second')}`}
         />
       )}
       {bill.group_ratio !== undefined && (
@@ -140,7 +142,7 @@ export function VideoEnhanceBilling(props: {
       {bill.final_quota !== null && (
         <DetailRow
           label={t('Final net consumption')}
-          value={formatLogQuota(bill.final_quota)}
+          value={(props.formatQuota ?? formatLogQuota)(bill.final_quota)}
         />
       )}
       <p className='text-muted-foreground text-xs'>

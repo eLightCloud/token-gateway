@@ -65,7 +65,7 @@ func confirmTaskInvoiceExpenseTx(tx *gorm.DB, entity string, id int64, quota int
 		}
 		// A refund is a later, explicit correction; a competing recalculation
 		// cannot quietly overwrite a previously confirmed amount.
-		if quota != 0 || !(strings.HasPrefix(source, "task-refund:") || strings.HasPrefix(source, "midjourney-refund:")) {
+		if quota != 0 || !(strings.HasPrefix(source, "task-refund:") || strings.HasPrefix(source, "midjourney-refund:") || strings.HasPrefix(source, "legacy-midjourney-refund:")) {
 			return ErrTaskSettlementJournalConflict
 		}
 	}
@@ -74,7 +74,7 @@ func confirmTaskInvoiceExpenseTx(tx *gorm.DB, entity string, id int64, quota int
 	}).Error; err != nil {
 		return err
 	}
-	return invalidateOrganizationInvoiceUserEvidenceTx(tx, userId, origin)
+	return queueOrganizationInvoiceTaskChange(tx, userId, origin)
 }
 
 // Confirmation and its recoverable funding intent commit together. Submission
@@ -157,7 +157,7 @@ func markTaskInvoiceExpenseAppliedTx(tx *gorm.DB, j *TaskSettlementJournal) erro
 	if err := tx.Model(target).Select("invoice_origin_at").Where("id = ?", id).Scan(&origin).Error; err != nil {
 		return err
 	}
-	return invalidateOrganizationInvoiceUserEvidenceTx(tx, j.UserId, origin.InvoiceOriginAt)
+	return queueOrganizationInvoiceTaskChange(tx, j.UserId, origin.InvoiceOriginAt)
 }
 
 // Submission log time is the pre-existing consumption attribution boundary.

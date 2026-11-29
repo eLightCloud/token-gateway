@@ -23,6 +23,7 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { Button } from '@/components/ui/button'
 import {
   Combobox,
   ComboboxChip,
@@ -33,6 +34,7 @@ import {
   ComboboxEmpty,
   ComboboxItem,
   ComboboxList,
+  ComboboxTrigger,
   ComboboxValue,
   useComboboxAnchor,
 } from '@/components/ui/combobox'
@@ -60,6 +62,8 @@ interface MultiSelectProps {
   displayOptions?: Option[]
   /** Match search text against the visible option label. */
   searchByLabel?: boolean
+  /** Show a button for opening the options list. */
+  showTrigger?: boolean
   selected: string[]
   onChange: (values: string[]) => void
   placeholder?: string
@@ -316,7 +320,12 @@ export function MultiSelect(props: MultiSelectProps) {
     >
       <ComboboxChips
         ref={chipsAnchorRef}
-        className={cn('w-full', props.className)}
+        className={cn(
+          'w-full',
+          props.showTrigger &&
+            'relative pe-9 has-data-[slot=combobox-chip]:pe-9',
+          props.className
+        )}
       >
         <ComboboxValue>
           {(values: string[]) => {
@@ -427,6 +436,13 @@ export function MultiSelect(props: MultiSelectProps) {
           onPaste={handlePaste}
           aria-label={placeholder}
         />
+        {props.showTrigger && (
+          <ComboboxTrigger
+            aria-label={placeholder}
+            className='absolute end-1 top-1/2 -translate-y-1/2'
+            render={<Button variant='ghost' size='icon-sm' />}
+          />
+        )}
       </ComboboxChips>
 
       <ComboboxContent anchor={chipsAnchorRef}>

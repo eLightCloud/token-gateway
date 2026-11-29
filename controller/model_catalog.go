@@ -43,7 +43,7 @@ func GetModelCatalog(c *gin.Context) {
 
 	response := gin.H{
 		"success":            true,
-		"data":               pricing,
+		"data":               modelCatalogEntries(pricing),
 		"vendors":            vendors,
 		"group_ratio":        groupRatio,
 		"usable_group":       usableGroups,

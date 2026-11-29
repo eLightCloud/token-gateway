@@ -1,12 +1,13 @@
-import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import { useTranslation } from 'react-i18next'
 
 import { BillingDiscountTotal } from '@/components/billing/billing-discount'
+import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import { formatHistoricalCNY } from '@/components/billing/historical-billing'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatBillQuota } from '@/lib/billing-amount'
 
+import { formatPlatformBillUSD } from '../customer-bill-money'
 import type { BillSummary } from '../types'
 
 const numberFormatter = new Intl.NumberFormat()
@@ -29,7 +30,6 @@ export function BillSummaryPanel(props: {
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const money = (value: number) => formatBillQuota(value, locale)
   if (props.isLoading) {
     return <Skeleton className='h-32 w-full rounded-none' />
   }
@@ -41,20 +41,25 @@ export function BillSummaryPanel(props: {
   const hasHistory =
     history && (history.recorded > 0 || props.summary.record_count === 0)
   const isCustomer = props.summary.perspective === 'customer'
+  const money = (value: number) =>
+    isCustomer
+      ? formatBillQuota(value, locale)
+      : formatPlatformBillUSD(value, locale)
   return (
     <section className='border-border border-b'>
       <div className='flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-3 py-2'>
         <h2 className='font-semibold'>{t('Overall usage')}</h2>
         <p className='text-muted-foreground text-xs'>
-          <BillingAmountBasis />
+          {isCustomer ? <BillingAmountBasis /> : 'USD'}
         </p>
         {props.note && (
           <p className='text-muted-foreground text-xs'>{props.note}</p>
         )}
         {isCustomer ? (
           <p className='text-muted-foreground text-xs tabular-nums sm:ml-auto'>
-            {t('Consumption')}: {money(props.summary.consume_quota)} ·{' '}
-            {t('Refund')}: {money(Math.abs(props.summary.refund_quota))}
+            {t('Confirmed consumption')}: {money(props.summary.consume_quota)} ·{' '}
+            {t('Post-settlement refunds')}:{' '}
+            {money(Math.abs(props.summary.refund_quota))}
           </p>
         ) : null}
       </div>
@@ -67,7 +72,7 @@ export function BillSummaryPanel(props: {
           }
           value={money(props.summary.net_quota)}
         />
-        {hasHistory && history.net_cny !== undefined ? (
+        {isCustomer && hasHistory && history.net_cny !== undefined ? (
           <SummaryMetric
             label={t('Recorded historical amount')}
             value={formatHistoricalCNY(history.net_cny)}
@@ -89,11 +94,11 @@ export function BillSummaryPanel(props: {
           value={numberFormatter.format(props.summary.record_count)}
         />
         <SummaryMetric
-          label={t('Input tokens')}
+          label={t('Input Tokens')}
           value={numberFormatter.format(props.summary.prompt_tokens)}
         />
         <SummaryMetric
-          label={t('Output tokens')}
+          label={t('Output Tokens')}
           value={numberFormatter.format(props.summary.completion_tokens)}
         />
         <SummaryMetric
@@ -101,7 +106,7 @@ export function BillSummaryPanel(props: {
           value={numberFormatter.format(totalTokens)}
         />
       </div>
-      {Boolean(history?.missing) && (
+      {isCustomer && Boolean(history?.missing) && (
         <p className='text-muted-foreground px-4 pb-3 text-xs'>
           {t('Records without a historical exchange rate: {{count}}', {
             count: history?.missing ?? 0,

@@ -275,6 +275,9 @@ func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) er
 	}
 
 	if err := model.ReserveBillingBalances(model.BillingBalanceReserveParams{
+		WalletOperation:       fmt.Sprintf("wallet-reserve:%s:%d", s.relayInfo.RequestId, targetQuota),
+		RequestID:             s.relayInfo.RequestId,
+		ModelName:             s.relayInfo.OriginModelName,
 		RequireAvailableQuota: requireAvailableQuota,
 		UserId:                s.relayInfo.UserId,
 		Amount:                int64(delta),
@@ -335,6 +338,9 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 		logger.LogInfo(c, common.LogText("user %d needs pre-consume %s (funding=%s)", s.relayInfo.UserId, logger.FormatQuota(effectiveQuota), s.funding.Source()))
 	}
 
+	if s.relayInfo.RequestId == "" {
+		s.relayInfo.RequestId = common.NewRequestId()
+	}
 	result, err := model.PreConsumeBillingBalances(model.BillingBalancePreConsumeParams{
 		PersonalFact:   fact,
 		RequestId:      s.relayInfo.RequestId,

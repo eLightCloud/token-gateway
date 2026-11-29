@@ -340,6 +340,32 @@ describe('model cards', () => {
     ).toBeVisible()
   })
 
+  it('uses the catalog video paths and reports a disabled enhancement in place of chat', () => {
+    const model = pricingModel({ supported_endpoint_types: ['openai'] })
+    const { rerender } = render(
+      <ModelCard
+        model={{
+          ...model,
+          catalog_endpoint_display: {
+            endpoints: [{ path: '/v1/videos', type: 'openai-video' }],
+          },
+        }}
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('/v1/videos')).toBeVisible()
+    expect(screen.queryByText('openai')).not.toBeInTheDocument()
+
+    rerender(
+      <ModelCard
+        model={{ ...model, catalog_endpoint_display: { status: 'disabled' } }}
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Disabled globally')).toBeVisible()
+    expect(screen.queryByText('openai')).not.toBeInTheDocument()
+  })
+
   it('omits metadata fields when the model has no groups, endpoints or tags', () => {
     render(
       <ModelCard

@@ -90,7 +90,20 @@ func BillingDailyPilotExport(c *gin.Context) {
 		if report.Version == "" || report.Version != c.Query("version") {
 			return errBillingExportVersionChanged
 		}
-		if c.Query("format") == service.BillingDisplayCSVFormat {
+		format := c.Query("format")
+		if common.UsesCurrentBillingReportFormat(format) {
+			status := "已发布"
+			for _, day := range report.Days {
+				if day.Preview {
+					status = "含今日预览"
+					break
+				}
+			}
+			if err := common.WriteBillingReportMetadata(w, "报表", "代理客户消费日报", "覆盖状态", status, "数据版次", report.Version); err != nil {
+				return err
+			}
+		}
+		if common.UsesCurrentBillingReportFormat(format) || format == service.BillingDisplayCSVFormat {
 			return writeBillingDisplayDailyCSV(w, report, from, until)
 		}
 		num := func(n int64) string { return strconv.FormatInt(n, 10) }
@@ -119,7 +132,7 @@ func BillingDailyPilotExport(c *gin.Context) {
 			if row.VerifiedPricing > 0 {
 				base, discount, markup = num(row.Base), num(row.Discount), num(row.Markup)
 			}
-			record := []string{day, customer, agent, service.BillingCSVText(row.Model), channel, num(row.Records), num(row.Confirmed), num(row.Refund), num(row.Confirmed - row.Refund), base}
+			record := []string{day, customer, agent, common.BillingCSVText(row.Model), channel, num(row.Records), num(row.Confirmed), num(row.Refund), num(row.Confirmed - row.Refund), base}
 			if unified {
 				coverage := model.BillingDiscountCoverage{Discount: row.Discount, Markup: row.Markup, Verified: row.VerifiedPricing, Eligible: row.EligiblePricing}
 				_ = w.Write(append(record, service.BillingDiscountCoverageCSV(coverage)...))

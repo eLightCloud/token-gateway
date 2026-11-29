@@ -481,7 +481,7 @@ func TestOperationsHealthyLongRunningTaskDoesNotAlert(t *testing.T) {
 	saved := model.DB
 	model.DB = db
 	t.Cleanup(func() { model.DB = saved; sqlDB, _ := db.DB(); _ = sqlDB.Close() })
-	require.NoError(t, db.AutoMigrate(&model.TaskSettlementJournal{}, &model.Task{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	require.NoError(t, db.AutoMigrate(&model.TaskSettlementJournal{}, &model.WalletMovement{}, &model.Task{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	now := time.Now()
 	task := model.SystemTask{TaskID: "healthy-long-task", Type: "channel_test", Status: model.SystemTaskStatusRunning, UpdatedAt: now.Add(-time.Hour).Unix()}
 	require.NoError(t, db.Create(&task).Error)

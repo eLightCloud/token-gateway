@@ -275,6 +275,9 @@ it('opens pricing from the Users list, matches model prefixes and keeps saved ru
   const channels = within(row).getByRole('combobox', {
     name: 'Applicable channels',
   })
+  expect(
+    within(row).queryByRole('button', { name: 'Applicable channels' })
+  ).not.toBeInTheDocument()
   await userEvent.click(channels)
   expect(
     await screen.findByRole('option', { name: 'Production #4' })
@@ -323,7 +326,7 @@ it('opens pricing from the Users list, matches model prefixes and keeps saved ru
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
 })
 
-it('edits one model with multiple matching channels and one ratio without adding unrelated channels', async () => {
+it('searches organization channels by name and applies the selection and ratio', async () => {
   const apply = vi.fn()
   render(
     <PricingRuleDialog
@@ -336,9 +339,36 @@ it('edits one model with multiple matching channels and one ratio without adding
       onDirtyChange={vi.fn()}
     />
   )
-  await userEvent.click(
-    screen.getByRole('button', { name: 'Select matching channels' })
+  const dialog = screen.getByRole('dialog')
+  expect(
+    within(dialog).queryByLabelText('Search channels')
+  ).not.toBeInTheDocument()
+  expect(
+    within(dialog).queryByRole('button', { name: 'Select matching channels' })
+  ).not.toBeInTheDocument()
+  expect(
+    within(dialog).queryByRole('button', { name: 'Clear' })
+  ).not.toBeInTheDocument()
+
+  const channels = within(dialog).getByRole('combobox', {
+    name: 'Applicable channels',
+  })
+  const trigger = within(dialog).getByRole('button', {
+    name: 'Applicable channels',
+  })
+  expect(trigger).toBeVisible()
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await userEvent.click(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(await screen.findByRole('option', { name: 'B #1' })).toHaveAttribute(
+    'aria-selected',
+    'true'
   )
+  expect(channels).toHaveFocus()
+  expect(screen.queryByRole('option', { name: 'D #3' })).not.toBeInTheDocument()
+  await userEvent.type(channels, 'c')
+  expect(screen.queryByRole('option', { name: 'B #1' })).not.toBeInTheDocument()
+  await userEvent.click(await screen.findByRole('option', { name: 'C #2' }))
   await userEvent.clear(screen.getByLabelText('Ratio'))
   await userEvent.type(screen.getByLabelText('Ratio'), '5')
   await userEvent.click(screen.getByRole('button', { name: 'Apply to draft' }))
@@ -545,7 +575,7 @@ it('shows ratio and channel changes with the operator in immutable history', asy
   expect(screen.getByText(/operator/)).toBeVisible()
 })
 
-it('preserves selected channel labels and off-filter selections while searching', async () => {
+it('finds organization channels by #ID and keeps existing selections', async () => {
   const apply = vi.fn()
   render(
     <PricingRuleDialog
@@ -558,11 +588,15 @@ it('preserves selected channel labels and off-filter selections while searching'
       onDirtyChange={vi.fn()}
     />
   )
-  await userEvent.type(screen.getByLabelText('Search channels'), 'C')
+  const channels = screen.getByRole('combobox', { name: 'Applicable channels' })
+  await userEvent.type(channels, '#999')
+  expect(await screen.findByText('No matching items')).toBeVisible()
+  await userEvent.clear(channels)
+  await userEvent.type(channels, '#2')
+  expect(await screen.findByRole('option', { name: 'C #2' })).toBeVisible()
   expect(screen.getByText('B #1')).toBeVisible()
-  await userEvent.click(
-    screen.getByRole('button', { name: 'Select matching channels' })
-  )
+  await userEvent.keyboard('{ArrowDown}{Enter}')
+  expect(apply).not.toHaveBeenCalled()
   await userEvent.click(screen.getByRole('button', { name: 'Apply to draft' }))
   expect(apply).toHaveBeenCalledWith(
     expect.objectContaining({ channel_ids: [1, 2] }),

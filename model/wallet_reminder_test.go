@@ -46,7 +46,7 @@ func TestWalletReminderLifecycle(t *testing.T) {
 			DB = db
 			common.SetMainDatabaseType(dbType)
 
-			require.NoError(t, db.AutoMigrate(&User{}, &TaskSettlementJournal{}))
+			require.NoError(t, db.AutoMigrate(&User{}, &TaskSettlementJournal{}, &WalletMovement{}))
 			require.NoError(t, migrateWalletReminders(db))
 			const usd int64 = 500_000
 			now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)

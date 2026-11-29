@@ -104,5 +104,13 @@ func InvalidateOrganizationInvoicePendingLog(j *TaskSettlementJournal) error {
 	if err := common.UnmarshalJsonStr(j.LogPayload, &params); err != nil {
 		return err
 	}
-	return acknowledgeOrganizationInvoiceLog(&Log{UserId: params.UserId, CreatedAt: params.CreatedAt, Type: params.LogType})
+	log := &Log{UserId: params.UserId, CreatedAt: params.CreatedAt, Type: params.LogType}
+	if j.InvoiceTaskEntity != "" || j.EntityType == TaskSettlementEntityTask || j.EntityType == TaskSettlementEntityMidjourney {
+		if params.Other == nil {
+			params.Other = NewLogOther()
+		}
+		params.Other.SetPublic("is_task", true)
+		log.Other = params.Other.JSONString()
+	}
+	return acknowledgeOrganizationInvoiceLogOn(DB, log, true)
 }

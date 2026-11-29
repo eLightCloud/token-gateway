@@ -177,5 +177,5 @@ export function buildUsageSnapshotExportUrl(
     end_timestamp: snapshot.payload.range_end,
     snapshot_id: snapshot.payload_snapshot_id ?? snapshot.snapshot_id,
     generation: snapshot.payload_generation,
-  })}&format=billing-v2`
+  })}`
 }

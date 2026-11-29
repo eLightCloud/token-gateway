@@ -11,13 +11,14 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
 
 func xunfeiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
 	domain, authURL := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
-	stream, err := xunfeiMakeRequest(textRequest, domain, authURL, appId)
+	stream, err := xunfeiMakeRequest(c, info, textRequest, domain, authURL, appId)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
 	}
@@ -133,7 +134,7 @@ type xunfeiStreamConnection struct {
 	close func()
 }
 
-func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authURL, appId string) (*xunfeiStreamConnection, error) {
+func xunfeiMakeRequest(c *gin.Context, info *relaycommon.RelayInfo, textRequest dto.GeneralOpenAIRequest, domain, authURL, appId string) (*xunfeiStreamConnection, error) {
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
 	conn, resp, err := dialer.Dial(authURL, nil)
 	if err != nil {
@@ -145,11 +146,15 @@ func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authURL, ap
 	}
 
 	data := requestOpenAI2Xunfei(textRequest, appId, domain)
+	started := time.Now()
 	if err = conn.WriteJSON(data); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 
+	if info != nil {
+		service.CaptureChannelBillHTTPDispatch(c, info, started, resp, nil)
+	}
 	dataChan := make(chan XunfeiChatResponse, 1)
 	errChan := make(chan error, 1)
 	cancelRead := make(chan struct{})

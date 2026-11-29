@@ -77,13 +77,10 @@ export async function getOrganizationInvoice(
 
 export function buildOrganizationInvoiceExportUrl(
   params: OrganizationInvoiceParams,
-  organizationId?: number,
-  version?: string
+  organizationId: number | undefined,
+  delivery: NonNullable<OrganizationInvoice['export']>
 ): string {
   const query = new URLSearchParams(params)
-  if (version) {
-    query.set('format', 'reconciliation-v3')
-    query.set('version', version)
-  }
+  query.set('version', delivery.version)
   return `${organizationInvoiceBasePath(organizationId)}/export?${query}`
 }

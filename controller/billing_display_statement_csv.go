@@ -6,12 +6,19 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 )
 
-func writeBillingDisplayStatementCSV(w *csv.Writer, f model.BillingStatementFilter, bill *model.BillingStatement, file string, zone *time.Location) error {
-	amounts, err := service.NewBillingDisplayAmountFormatter()
+func writeBillingDisplayStatementCSV(w *csv.Writer, f model.BillingStatementFilter, bill *model.BillingStatement, file string, zone *time.Location, current bool) error {
+	formatter := service.NewBillingDisplayAmountFormatter
+	if f.USDOnly {
+		formatter = func() (service.BillingExportAmountFormatter, error) {
+			return service.NewUSDBillingExportAmountFormatter(8)
+		}
+	}
+	amounts, err := formatter()
 	if err != nil {
 		return err
 	}
@@ -35,6 +42,9 @@ func writeBillingDisplayStatementCSV(w *csv.Writer, f model.BillingStatementFilt
 
 	if file == "summary" && f.View == model.BillingStatementWallet {
 		headers := []string{"期初余额", "已核实入账", "已核实出账", "期末余额", "当前余额", "待核对笔数", "余额说明"}
+		if current {
+			headers[1], headers[2] = "已核实钱包流入", "已核实钱包流出"
+		}
 		if err := w.Write(append(headers, metaHeaders...)); err != nil {
 			return err
 		}
@@ -89,10 +99,13 @@ func writeBillingDisplayStatementCSV(w *csv.Writer, f model.BillingStatementFilt
 
 	if f.View == model.BillingStatementWallet {
 		header := []string{"时间（北京时间）", "关联编号", "模型", "交易类型", "资金账户", "变动金额（出账为负）", "退款单号"}
+		if current {
+			header[5] = "钱包变动金额（入账为正）"
+		}
 		_ = w.Write(append(header, metaHeaders...))
 		for _, row := range bill.Items {
-			record := []string{stamp(row.At), service.BillingCSVText(row.Request), service.BillingCSVText(row.Model),
-				billingDisplayTransactionType(row.Kind, billingStatementRowKind(row)), walletAccountLabel(row.Account), optional(row.Quota), service.BillingCSVText(row.RefundNumber)}
+			record := []string{stamp(row.At), common.BillingCSVText(row.Request), common.BillingCSVText(row.Model),
+				billingDisplayTransactionType(row.Kind, billingStatementRowKind(row)), walletAccountLabel(row.Account), optional(row.Quota), common.BillingCSVText(row.RefundNumber)}
 			_ = w.Write(append(record, metadata...))
 		}
 		return w.Error()
@@ -104,7 +117,10 @@ func writeBillingDisplayStatementCSV(w *csv.Writer, f model.BillingStatementFilt
 	if procurement {
 		discountName, amountName, pricingNote = "客户优惠金额", "客户金额", "客户计价说明"
 	}
-	header = append(header, discountName, amountName, "交易类型", "原请求编号", "退款单号", pricingNote, "历史人民币金额", "历史换算说明")
+	header = append(header, discountName, amountName, "交易类型", "原请求编号", "退款单号", pricingNote)
+	if !f.USDOnly {
+		header = append(header, "历史人民币金额", "历史换算说明")
+	}
 	if !self {
 		header = append(header, "客户 ID", "代理 ID", "渠道 ID", "账务归属", "操作编号")
 	}
@@ -122,11 +138,14 @@ func writeBillingDisplayStatementCSV(w *csv.Writer, f model.BillingStatementFilt
 		if row.HistoricalCNY == "" && (row.Kind == "settle" && row.PricingStatus != "not_applicable" || row.Kind == "refund" && row.Quota != nil) {
 			historicalNote = "缺历史换算依据"
 		}
-		record := append([]string{stamp(row.At), service.BillingCSVText(row.Model)}, service.BillingDisplayUsageCSVValues(row.Usage)...)
-		record = append(record, discount, optional(row.Quota), billingDisplayTransactionType(row.Kind, billingStatementRowKind(row)), service.BillingCSVText(row.Request),
-			service.BillingCSVText(row.RefundNumber), note, row.HistoricalCNY, historicalNote)
+		record := append([]string{stamp(row.At), common.BillingCSVText(row.Model)}, service.BillingDisplayUsageCSVValues(row.Usage)...)
+		record = append(record, discount, optional(row.Quota), billingDisplayTransactionType(row.Kind, billingStatementRowKind(row)), common.BillingCSVText(row.Request),
+			common.BillingCSVText(row.RefundNumber), note)
+		if !f.USDOnly {
+			record = append(record, row.HistoricalCNY, historicalNote)
+		}
 		if !self {
-			record = append(record, resellerBillingIdentifier(row.Customer), resellerBillingIdentifier(row.Agent), resellerBillingIdentifier(row.Channel), billingStatementOwnership(row.Ownership), service.BillingCSVText(row.Operation))
+			record = append(record, resellerBillingIdentifier(row.Customer), resellerBillingIdentifier(row.Agent), resellerBillingIdentifier(row.Channel), billingStatementOwnership(row.Ownership), common.BillingCSVText(row.Operation))
 		}
 		if trace {
 			record = append(record, optional(row.WalletDelta))
@@ -186,11 +205,11 @@ func resellerBillingDisplayRow(row model.ResellerBillingRow, until, revision int
 	}
 	discount, note := service.BillingDisplayDiscountCSV(row.Pricing, kind, row.PricingStatus, amount)
 	agentDiscount, agentNote := service.BillingDisplayDiscountCSV(row.ProcurementPricing, kind, row.PricingStatus, amount)
-	record := []string{stamp(row.OccurredAt), strconv.Itoa(row.CustomerID), service.BillingCSVText(row.Model)}
+	record := []string{stamp(row.OccurredAt), strconv.Itoa(row.CustomerID), common.BillingCSVText(row.Model)}
 	record = append(record, service.BillingDisplayUsageCSVValues(row.Usage)...)
 	record = append(record, billingDisplayTransactionType(kind, billingStatementKind(kind)), customer, discount, settlement, agentDiscount,
-		difference, amounts.Currency, service.BillingCSVText(row.RequestID), stamp(row.ProcessedAt), stamp(until-1), note, agentNote,
-		strconv.Itoa(row.ChannelID), resellerBillingPostingLabel(row.ProcessedAt), service.BillingCSVText(row.OriginalOperationID), strconv.FormatInt(revision, 10))
+		difference, amounts.Currency, common.BillingCSVText(row.RequestID), stamp(row.ProcessedAt), stamp(until-1), note, agentNote,
+		strconv.Itoa(row.ChannelID), resellerBillingPostingLabel(row.ProcessedAt), common.BillingCSVText(row.OriginalOperationID), strconv.FormatInt(revision, 10))
 	if procurement {
 		record = append(record, amount(row.ReserveDelta))
 	}

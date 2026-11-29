@@ -49,13 +49,14 @@ func TestMain(m *testing.M) {
 		&Organization{},
 		&OrganizationMember{},
 		&OrganizationDiscountSnapshot{},
-		&TaskSettlementJournal{},
+		&TaskSettlementJournal{}, &WalletMovement{},
 		&OrganizationBillingSettlementRule{},
 		&OrganizationInvoicePeriodSummary{},
 		&OrganizationInvoiceBaseline{},
 		&OrganizationInvoiceAccountBaseline{},
 		&OrganizationInvoiceUsageShard{},
 		&OrganizationInvoiceDayCache{},
+		&OrganizationInvoiceTaskChange{},
 		&OrganizationInvoiceSourceCursor{},
 		&OrganizationInvoiceLogRetention{},
 		&OrganizationInvoiceModelSet{},
@@ -97,11 +98,13 @@ func truncateTables(t *testing.T) {
 	t.Cleanup(func() {
 		DB.Exec("DELETE FROM organization_discount_snapshots")
 		DB.Exec("DELETE FROM task_settlement_journals")
+		DB.Exec("DELETE FROM wallet_movements")
 		DB.Exec("DELETE FROM tasks")
 		DB.Exec("DELETE FROM midjourneys")
 		DB.Exec("DELETE FROM organization_billing_settlement_rules")
 		DB.Exec("DELETE FROM organization_invoice_period_summaries")
 		DB.Exec("DELETE FROM organization_invoice_day_caches")
+		DB.Exec("DELETE FROM organization_invoice_task_changes")
 		DB.Exec("DELETE FROM organization_invoice_source_cursors")
 		DB.Exec("DELETE FROM organization_invoice_log_retentions")
 		DB.Exec("DELETE FROM organization_invoice_account_baselines")

@@ -80,6 +80,7 @@ func TestMain(m *testing.M) {
 		&model.OrganizationDiscountSnapshot{},
 		&model.OrganizationBillingSettlementRule{},
 		&model.OrganizationInvoicePeriodSummary{},
+		&model.OrganizationInvoiceTaskChange{},
 		&model.OrganizationInvoiceBaseline{},
 		&model.OrganizationInvoiceAccountBaseline{},
 		&model.OrganizationInvoiceUsageShard{},
@@ -89,7 +90,7 @@ func TestMain(m *testing.M) {
 		&model.OrganizationUsageSnapshot{},
 		&model.HeavyStatsPermit{},
 		&model.OrganizationInvoiceLogRetention{},
-		&model.TaskSettlementJournal{},
+		&model.TaskSettlementJournal{}, &model.WalletMovement{},
 		&model.UserQuotaAdjustment{},
 		&model.UserQuotaAdjustmentLegacyFact{},
 		&model.Checkin{},
@@ -129,9 +130,11 @@ func truncate(t *testing.T) {
 		model.DB.Exec("DELETE FROM organization_members")
 		model.DB.Exec("DELETE FROM organization_discount_snapshots")
 		model.DB.Exec("DELETE FROM task_settlement_journals")
+		model.DB.Exec("DELETE FROM wallet_movements")
 		model.DB.Exec("DELETE FROM organization_billing_settlement_rules")
 		model.DB.Exec("DELETE FROM organization_invoice_period_summaries")
 		model.DB.Exec("DELETE FROM organization_invoice_day_caches")
+		model.DB.Exec("DELETE FROM organization_invoice_task_changes")
 		model.DB.Exec("DELETE FROM organization_invoice_source_cursors")
 		model.DB.Exec("DELETE FROM organization_invoice_log_retentions")
 		model.DB.Exec("DELETE FROM organization_invoice_usage_shards")
@@ -1311,6 +1314,11 @@ func TestMidjourneyRefundRestoresEveryAccountingElementOnBillingChannel(t *testi
 	require.True(t, billed)
 	assert.EqualValues(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
 	assert.EqualValues(t, initialTokenQuota-chargedQuota, getTokenRemainQuota(t, tokenID))
+	replayed, err := SettleMidjourneyTaskBilling(relayInfo, task, prepared)
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.EqualValues(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
+	assert.EqualValues(t, initialTokenQuota-chargedQuota, getTokenRemainQuota(t, tokenID))
 	persisted := getMidjourneyTask(t, task.Id)
 	assert.EqualValues(t, chargedQuota, persisted.Quota)
 	assert.EqualValues(t, tokenID, persisted.TokenId)
@@ -1318,7 +1326,21 @@ func TestMidjourneyRefundRestoresEveryAccountingElementOnBillingChannel(t *testi
 
 	seedChargedAccounting(t, userID, billingChannelID, tokenID, chargedQuota, 1)
 
-	assert.True(t, RefundMidjourneyQuota(ctx, task, "构图失败"))
+	const failTaskUpdate = "fail_midjourney_refund_quota_update"
+	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register(failTaskUpdate, func(tx *gorm.DB) {
+		if updates, ok := tx.Statement.Dest.(map[string]any); tx.Statement.Table == "midjourneys" && ok && updates["quota"] == 0 {
+			tx.AddError(fmt.Errorf("injected task quota write failure"))
+		}
+	}))
+	assert.False(t, RefundMidjourneyQuota(ctx, task, "构图失败"))
+	require.NoError(t, model.DB.Callback().Update().Remove(failTaskUpdate))
+	assert.EqualValues(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
+	assert.EqualValues(t, initialTokenQuota-chargedQuota, getTokenRemainQuota(t, tokenID))
+	failed := getMidjourneyTask(t, task.Id)
+	require.Equal(t, chargedQuota, failed.Quota)
+	stale := failed
+	assert.True(t, RefundMidjourneyQuota(ctx, &failed, "构图失败"))
+	assert.True(t, RefundMidjourneyQuota(ctx, &stale, "reloaded before refund completed"))
 	assert.EqualValues(t, initialUserQuota, getUserQuota(t, userID))
 	assert.EqualValues(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
 	assert.Zero(t, getTokenUsedQuota(t, tokenID))
@@ -1339,7 +1361,7 @@ func TestMidjourneyRefundRestoresEveryAccountingElementOnBillingChannel(t *testi
 	assert.EqualValues(t, tokenID, log.TokenId)
 	assert.EqualValues(t, billingChannelID, log.ChannelId)
 
-	assert.True(t, RefundMidjourneyQuota(ctx, task, "duplicate poll"))
+	assert.True(t, RefundMidjourneyQuota(ctx, &failed, "duplicate poll"))
 	assert.EqualValues(t, int64(1), countLogs(t))
 }
 
@@ -1488,9 +1510,8 @@ func TestSettleMidjourneyTaskBillingRequiresPersistedTask(t *testing.T) {
 	assert.EqualValues(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
 }
 
-func TestSettleMidjourneyTaskBillingTokenFailureKeepsFundingRefundable(t *testing.T) {
+func TestSettleMidjourneyTaskBillingTokenFailureRollsBackWallet(t *testing.T) {
 	truncate(t)
-	ctx := context.Background()
 
 	const userID, tokenID, channelID = 53, 53, 53
 	const initialUserQuota, initialTokenQuota, chargedQuota = 10000, 5000, 3000
@@ -1528,26 +1549,13 @@ func TestSettleMidjourneyTaskBillingTokenFailureKeepsFundingRefundable(t *testin
 	billed, err := SettleMidjourneyTaskBilling(relayInfo, task, prepared)
 
 	require.Error(t, err)
-	require.True(t, billed)
-	assert.EqualValues(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
+	require.False(t, billed)
+	assert.EqualValues(t, initialUserQuota, getUserQuota(t, userID))
 	assert.EqualValues(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
 	assert.Zero(t, getTokenUsedQuota(t, tokenID))
 	persisted := getMidjourneyTask(t, task.Id)
-	assert.EqualValues(t, chargedQuota, persisted.Quota)
+	assert.Zero(t, persisted.Quota)
 	assert.Zero(t, persisted.TokenId)
-	assert.EqualValues(t, channelID, persisted.BillingChannelId)
-
-	seedChargedAccounting(t, userID, channelID, 0, chargedQuota, 1)
-	assert.True(t, RefundMidjourneyQuota(ctx, task, "token settlement failed"))
-	assert.EqualValues(t, initialUserQuota, getUserQuota(t, userID))
-	assert.EqualValues(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
-	usedQuota, requestCount := getUserUsageAccounting(t, userID)
-	assert.Zero(t, usedQuota)
-	assert.EqualValues(t, 1, requestCount)
-	assert.Zero(t, getChannelUsedQuota(t, channelID))
-	log := getLastLog(t)
-	require.NotNil(t, log)
-	assert.Zero(t, log.TokenId)
 }
 
 func getMidjourneyTask(t *testing.T, id int) model.Midjourney {
@@ -2706,7 +2714,7 @@ func personalFundingFixture(t *testing.T) (*gin.Context, *relaycommon.RelayInfo)
 	t.Helper()
 	db := model.DB
 	t.Cleanup(func() {
-		for _, table := range []string{"tasks", "midjourneys", "tokens", "logs", "task_settlement_journals"} {
+		for _, table := range []string{"tasks", "midjourneys", "tokens", "logs", "task_settlement_journals", "wallet_movements"} {
 			require.NoError(t, db.Table(table).Where("user_id = ?", 950003).Delete(map[string]any{}).Error)
 		}
 		for _, table := range []string{"reseller_requests", "reseller_events"} {

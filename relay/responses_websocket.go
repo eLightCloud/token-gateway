@@ -314,6 +314,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if apiErr = service.PrepareTieredBillingForSelectedGroup(c, info); apiErr != nil {
 			return apiErr
 		}
+		if apiErr = PrepareLegacyPaidGroupBilling(c, info); apiErr != nil {
+			return apiErr
+		}
 		if apiErr = service.PreparePersonalChannelBilling(c, info); apiErr != nil {
 			return apiErr
 		}
@@ -358,6 +361,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				return apiErr
 			}
 			if apiErr = service.PrepareTieredBillingForSelectedGroup(c, info); apiErr != nil {
+				return apiErr
+			}
+			if apiErr = PrepareLegacyPaidGroupBilling(c, info); apiErr != nil {
 				return apiErr
 			}
 			if apiErr = service.PreparePersonalChannelBilling(c, info); apiErr != nil {

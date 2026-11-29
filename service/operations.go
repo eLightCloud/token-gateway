@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var operationsLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
+var operationsLocation = common.BeijingBillingLocation
 
 type operationsConfig struct {
 	Settings  model.OperationsSettings

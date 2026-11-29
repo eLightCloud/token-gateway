@@ -5,33 +5,33 @@ import { useTranslation } from 'react-i18next'
 import {
   BillingDiscountDetail,
   BillingDiscountTotal,
-  billingDiscountCSVFormat,
   type BillingDiscountCoverage,
   type BillingPricing,
   BillingProcurementMovement,
 } from '@/components/billing/billing-discount'
 import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import { BillingFilterPanel } from '@/components/billing/billing-filter-panel'
+import { BillingPeriodControls } from '@/components/billing/billing-period-controls'
 import { formatHistoricalCNY } from '@/components/billing/historical-billing'
+import { useBillingDateRange } from '@/components/billing/use-billing-date-range'
 import { StaticDataTable } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { BillingExportButton } from '@/features/billing-export/report-export-button'
-import { formatTimestampInBeijingTime } from '@/features/organizations/beijing-time'
-import { organizationReportRange } from '@/features/organizations/billing-export-reports'
-import { OrganizationReportPeriodControls } from '@/features/organizations/report-period-controls'
-import { getBeijingUsageDefaultRange } from '@/features/organizations/usage-default-range'
-import { useUsageDateRange } from '@/features/organizations/use-usage-date-range'
-import {
-  dateToUnix,
-  unixEndOfDate,
-} from '@/features/organizations/use-usage-filters'
+import { formatPlatformBillUSD } from '@/features/reconciliation/customer-bill-money'
 import { ResellerUsageFacts } from '@/features/reseller/usage-facts'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import {
+  beijingDateEndExclusiveToUnix,
+  beijingDateStartToUnix,
+  formatBeijingDateRange,
+  formatTimestampInBeijingTime,
+  getBeijingMonthToDateRange,
+} from '@/lib/beijing-time'
 import { formatBillQuota } from '@/lib/billing-amount'
 import { formatNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -132,8 +132,8 @@ const empty = {
 
 function statementParams(filters: Filters, page: number): URLSearchParams {
   const params = new URLSearchParams({
-    from: String(dateToUnix(filters.start)),
-    until: String(unixEndOfDate(filters.end)),
+    from: String(beijingDateStartToUnix(filters.start)),
+    until: String(beijingDateEndExclusiveToUnix(filters.end)),
   })
   if (page > 1) params.set('page', String(page))
   const values = {
@@ -152,19 +152,20 @@ function statementParams(filters: Filters, page: number): URLSearchParams {
 export function BillingStatement(props: {
   view: View
   initial?: Partial<Filters>
+  platformAgentId?: number
 }) {
   const { t, i18n } = useTranslation()
   const isMobile = useIsMobile()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const userId = useAuthStore((s) => s.auth.user?.id)
-  const currentMonth = getBeijingUsageDefaultRange()
+  const currentMonth = getBeijingMonthToDateRange()
   const { start, end, ...initial } = {
     start: currentMonth.startDate,
     end: currentMonth.endDate,
     ...empty,
     ...props.initial,
   }
-  const range = useUsageDateRange({
+  const range = useBillingDateRange({
     initialRange: { startDate: start, endDate: end },
     required: true,
   })
@@ -173,8 +174,8 @@ export function BillingStatement(props: {
   const [page, setPage] = useState(1)
   const draft = { start: range.startDate, end: range.endDate, ...fields }
   const dirty = JSON.stringify(draft) !== JSON.stringify(applied)
-  const from = dateToUnix(draft.start)
-  const until = unixEndOfDate(draft.end)
+  const from = beijingDateStartToUnix(draft.start)
+  const until = beijingDateEndExclusiveToUnix(draft.end)
   const validPeriod =
     range.isDateRangeValid &&
     from !== undefined &&
@@ -201,15 +202,28 @@ export function BillingStatement(props: {
     self: t('Customer bill summary'),
   }
   const amountLabel = procurement ? t('Customer amount') : t('Amount')
-  const endpoint = paths[props.view]
+  const endpoint = props.platformAgentId
+    ? '/api/reconciliation/transactions/agent-settlement'
+    : paths[props.view]
+  const params = statementParams(applied, page)
+  if (props.platformAgentId) {
+    params.set('agent_id', String(props.platformAgentId))
+  }
   const query = useQuery({
-    queryKey: ['billing-statement', userId, endpoint, applied, page],
+    queryKey: [
+      'billing-statement',
+      userId,
+      endpoint,
+      props.platformAgentId,
+      applied,
+      page,
+    ],
     queryFn: async ({ signal }) => {
       const result = await api.get<{
         success: boolean
         data: Statement
         message?: string
-      }>(`${endpoint}?${statementParams(applied, page)}`, {
+      }>(`${endpoint}?${params}`, {
         signal,
         disableDuplicate: true,
         skipBusinessError: true,
@@ -222,23 +236,26 @@ export function BillingStatement(props: {
   })
   const statement = query.data
   const fileParams = statementParams(applied, 1)
+  if (props.platformAgentId) {
+    fileParams.set('agent_id', String(props.platformAgentId))
+  }
   if (statement) fileParams.set('as_of', String(statement.as_of))
   if (statement?.version) fileParams.set('version', statement.version)
-  fileParams.set('format', billingDiscountCSVFormat)
   const detailFile = `${endpoint}/export?${fileParams}`
   const summaryFile = `${detailFile}&file=summary`
   const report = statement
     ? {
         title: wallet ? t('Export wallet activity') : t('Export bill'),
         file: detailsLabel,
-        range: organizationReportRange(
-          dateToUnix(applied.start) ?? 0,
+        range: formatBeijingDateRange(
+          beijingDateStartToUnix(applied.start) ?? 0,
           statement.recorded_until
         ),
         cutoff: formatTimestampInBeijingTime(statement.as_of),
         filters: [
           applied.customer && `${t('Customer ID')} #${applied.customer}`,
-          applied.agent && `${t('Agent ID')} #${applied.agent}`,
+          (props.platformAgentId || applied.agent) &&
+            `${t('Agent ID')} #${props.platformAgentId || applied.agent}`,
           applied.request,
           applied.model,
           applied.ownership === 'direct' && t('Verified direct'),
@@ -262,8 +279,12 @@ export function BillingStatement(props: {
     : undefined
   const number = (value?: number) =>
     value === undefined ? '—' : formatNumber(value, locale)
-  const money = (value?: number) =>
-    value === undefined ? '—' : formatBillQuota(value, locale)
+  const money = (value?: number) => {
+    if (value === undefined) return '—'
+    return props.platformAgentId
+      ? formatPlatformBillUSD(value, locale)
+      : formatBillQuota(value, locale)
+  }
   const total = statement?.totals
   const stats: Array<[string, ReactNode]> = wallet
     ? [
@@ -278,6 +299,7 @@ export function BillingStatement(props: {
         [
           procurement ? t('Customer discount amount') : t('Customer discount'),
           <BillingDiscountTotal
+            amountOnly={Boolean(props.platformAgentId)}
             key='customer-discount-total'
             coverage={total?.customer_discount}
             format={money}
@@ -298,6 +320,7 @@ export function BillingStatement(props: {
       [
         t('Settlement discount amount'),
         <BillingDiscountTotal
+          amountOnly={Boolean(props.platformAgentId)}
           key='procurement-discount-total'
           procurement
           coverage={total?.procurement_discount}
@@ -355,8 +378,8 @@ export function BillingStatement(props: {
       ? applied.start
       : `${applied.start} – ${applied.end}`
   const recordedRange = statement
-    ? organizationReportRange(
-        dateToUnix(applied.start) ?? 0,
+    ? formatBeijingDateRange(
+        beijingDateStartToUnix(applied.start) ?? 0,
         statement.recorded_until
       )
     : undefined
@@ -417,7 +440,7 @@ export function BillingStatement(props: {
             </>
           }
         >
-          <OrganizationReportPeriodControls
+          <BillingPeriodControls
             compact
             range={range}
             currentMonth={currentMonth}
@@ -494,7 +517,7 @@ export function BillingStatement(props: {
                 </span>
               )}
               <span>
-                <BillingAmountBasis />
+                {props.platformAgentId ? 'USD' : <BillingAmountBasis />}
               </span>
               <span>
                 {t('Data as of')}{' '}
@@ -580,6 +603,7 @@ export function BillingStatement(props: {
                           }
                           discount={
                             <BillingDiscountDetail
+                              amountOnly={Boolean(props.platformAgentId)}
                               procurement={procurement}
                               format={money}
                               kind={row.kind}
@@ -621,6 +645,7 @@ export function BillingStatement(props: {
                         header: t('Settlement discount amount'),
                         cell: (row: Row) => (
                           <BillingDiscountDetail
+                            amountOnly={Boolean(props.platformAgentId)}
                             procurement
                             format={money}
                             kind={row.kind}
@@ -664,6 +689,7 @@ export function BillingStatement(props: {
                           : t('Customer discount'),
                         cell: (row: Row) => (
                           <BillingDiscountDetail
+                            amountOnly={Boolean(props.platformAgentId)}
                             format={money}
                             kind={row.kind}
                             price={row.pricing}
@@ -765,7 +791,7 @@ export function BillingStatement(props: {
                       },
                     ]
                   : []),
-                ...(wallet
+                ...(wallet || props.platformAgentId
                   ? []
                   : [
                       {

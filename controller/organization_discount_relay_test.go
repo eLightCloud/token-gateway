@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -468,10 +469,13 @@ func TestPersonalBillingHTTPAutoGroupRetryReservesSelectedGroup(t *testing.T) {
 		name, groupRatios string
 		balance           int64
 		status, vipCalls  int
+		legacy            bool
 	}{
-		{"higher reservation rejected", `{"default":1,"vip":2}`, 1200, http.StatusForbidden, 0},
-		{"free to paid reservation rejected", `{"default":0,"vip":2}`, 1200, http.StatusForbidden, 0},
-		{"higher reservation paid before send", `{"default":1,"vip":2}`, 1800, http.StatusOK, 1},
+		{"higher reservation rejected", `{"default":1,"vip":2}`, 1200, http.StatusForbidden, 0, false},
+		{"free to paid reservation rejected", `{"default":0,"vip":2}`, 1200, http.StatusForbidden, 0, false},
+		{"higher reservation paid before send", `{"default":1,"vip":2}`, 1800, http.StatusOK, 1, false},
+		{"legacy free to paid denied before forwarding", `{"default":0,"vip":2}`, 1800, http.StatusForbidden, 0, true},
+		{"legacy free to paid reserves before forwarding", `{"default":0,"vip":2}`, 2500, http.StatusOK, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) {})
@@ -498,18 +502,29 @@ func TestPersonalBillingHTTPAutoGroupRetryReservesSelectedGroup(t *testing.T) {
 				require.NoError(t, model.DB.Where("channel_id = ?", expensive.Id).Delete(&model.Ability{}).Error)
 				require.NoError(t, model.DB.Delete(expensive).Error)
 			})
-			agentID := seedPersonalRelayAccount(t, fixture, "0.8", tc.balance)
-			items := []model.ResellerConfigItem{
-				{Model: "ws-billing", ChannelID: fixture.channel.Id, Authorized: true, Ratio: "0.8"},
-				{Model: "ws-billing", ChannelID: expensive.Id, Authorized: true, Ratio: "0.8"},
+			if tc.legacy {
+				previousFree := operation_setting.GetQuotaSetting().EnableFreeModelPreConsume
+				operation_setting.GetQuotaSetting().EnableFreeModelPreConsume = false
+				t.Cleanup(func() { operation_setting.GetQuotaSetting().EnableFreeModelPreConsume = previousFree })
+				require.NoError(t, model.DB.Model(fixture.user).Update("quota", tc.balance).Error)
+			} else {
+				agentID := seedPersonalRelayAccount(t, fixture, "0.8", tc.balance)
+				items := []model.ResellerConfigItem{
+					{Model: "ws-billing", ChannelID: fixture.channel.Id, Authorized: true, Ratio: "0.8"},
+					{Model: "ws-billing", ChannelID: expensive.Id, Authorized: true, Ratio: "0.8"},
+				}
+				var root model.User
+				require.NoError(t, model.DB.Where("role = ?", common.RoleRootUser).First(&root).Error)
+				_, err = model.SaveResellerConfig(root.Id, agentID, true, model.ResellerConfigInput{ExpectedRevision: 1, Items: items})
+				require.NoError(t, err)
+				_, err = model.SaveResellerConfig(agentID, fixture.user.Id, false, model.ResellerConfigInput{ExpectedRevision: 1, Items: items})
+				require.NoError(t, err)
 			}
-			var root model.User
-			require.NoError(t, model.DB.Where("role = ?", common.RoleRootUser).First(&root).Error)
-			_, err = model.SaveResellerConfig(root.Id, agentID, true, model.ResellerConfigInput{ExpectedRevision: 1, Items: items})
-			require.NoError(t, err)
-			_, err = model.SaveResellerConfig(agentID, fixture.user.Id, false, model.ResellerConfigInput{ExpectedRevision: 1, Items: items})
-			require.NoError(t, err)
 
+			charge := int64(1600)
+			if tc.legacy {
+				charge = 2000
+			}
 			var cheapCalls, vipCalls atomic.Int32
 			fixture.httpUpstream = func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer expensive-key" {
@@ -520,7 +535,7 @@ func TestPersonalBillingHTTPAutoGroupRetryReservesSelectedGroup(t *testing.T) {
 				vipCalls.Add(1)
 				var user model.User
 				if assert.NoError(t, model.DB.First(&user, fixture.user.Id).Error) {
-					assert.Equal(t, tc.balance-1600, user.Quota, "actual group charge is reserved before upstream receives the attempt")
+					assert.Equal(t, tc.balance-charge, user.Quota, "actual group charge is reserved before upstream receives the attempt")
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"retry\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1,\"total_tokens\":11}}}\n\ndata: [DONE]\n\n")
@@ -535,13 +550,17 @@ func TestPersonalBillingHTTPAutoGroupRetryReservesSelectedGroup(t *testing.T) {
 			body, err := io.ReadAll(response.Body)
 			require.NoError(t, err)
 			require.NoError(t, response.Body.Close())
-			require.EqualValues(t, 2, cheapCalls.Load(), string(body))
+			if tc.legacy {
+				require.Positive(t, cheapCalls.Load(), string(body))
+			} else {
+				require.EqualValues(t, 2, cheapCalls.Load(), string(body))
+			}
 			<-fixture.httpDone
 			assert.EqualValues(t, tc.vipCalls, vipCalls.Load())
 			assert.Equal(t, tc.status, response.StatusCode, string(body))
 			var user model.User
 			require.NoError(t, model.DB.First(&user, fixture.user.Id).Error)
-			assert.Equal(t, tc.balance-1600*int64(tc.vipCalls), user.Quota)
+			assert.Equal(t, tc.balance-charge*int64(tc.vipCalls), user.Quota)
 		})
 	}
 }

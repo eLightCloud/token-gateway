@@ -28,6 +28,10 @@ import {
 import { completeAssistantTiming } from '../message/message-timing-utils'
 import { hasMessageContent } from '../message/message-utils'
 import {
+  migrateLegacyParameterDefaults,
+  PARAMETER_PREFERENCES_VERSION,
+} from './parameter-preferences'
+import {
   MAX_LOADED_MESSAGE_CHARS,
   MAX_LOADED_MESSAGES_CHARS,
   MAX_STORED_MESSAGES,
@@ -92,11 +96,15 @@ function unwrapStoredValue(value: unknown): unknown {
   return value
 }
 
-function writeStoredValue<T>(baseKey: string, data: T): void {
+function writeStoredValue<T>(
+  baseKey: string,
+  data: T,
+  version = STORAGE_VERSION
+): void {
   const key = getUserStorageKey(baseKey)
   if (!key) return
   const payload: StoredEnvelope<T> = {
-    version: STORAGE_VERSION,
+    version,
     data,
   }
 
@@ -329,7 +337,21 @@ export function loadParameterEnabled(): Partial<ParameterEnabled> {
     const saved = readStoredValue(STORAGE_KEYS.PARAMETER_ENABLED)
     if (!saved) return {}
 
-    return parameterEnabledSchema.parse(unwrapStoredValue(saved))
+    const enabled = parameterEnabledSchema.parse(unwrapStoredValue(saved))
+    // The old Playground saved the entire toggle set, including implicit defaults.
+    // A partial value or a version 2 preference already represents explicit choices.
+    if (
+      typeof saved === 'object' &&
+      'version' in saved &&
+      saved.version === 1 &&
+      Object.keys(enabled).length ===
+        parameterEnabledSchema.keyof().options.length
+    ) {
+      const migrated = migrateLegacyParameterDefaults(enabled, loadConfig())
+      saveParameterEnabled(migrated)
+      return migrated
+    }
+    return enabled
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to load parameter enabled:', error)
@@ -345,7 +367,11 @@ export function saveParameterEnabled(
 ): void {
   try {
     const parsed = parameterEnabledSchema.parse(parameterEnabled)
-    writeStoredValue(STORAGE_KEYS.PARAMETER_ENABLED, parsed)
+    writeStoredValue(
+      STORAGE_KEYS.PARAMETER_ENABLED,
+      parsed,
+      PARAMETER_PREFERENCES_VERSION
+    )
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to save parameter enabled:', error)

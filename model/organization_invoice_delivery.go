@@ -8,7 +8,9 @@ import (
 )
 
 const OrganizationInvoiceLegacyExportFormat = "reconciliation-v1"
-const OrganizationInvoiceExportFormat = "reconciliation-v3"
+const OrganizationInvoiceExportFormat = common.BillingReportFormat
+const OrganizationInvoiceUSDDisplayExportFormat = "reconciliation-v4"
+const OrganizationInvoiceHistoricalDisplayExportFormat = "reconciliation-v3"
 const OrganizationInvoiceDiscountExportFormat = "reconciliation-v2"
 
 // Publication identity comes from the payload's revision, independent of any
@@ -22,6 +24,7 @@ type organizationInvoicePublicationReference struct {
 type OrganizationInvoiceDelivery struct {
 	CustomerDiscount  *BillingDiscountCoverage `json:"customer_discount,omitempty"`
 	Version           string                   `json:"version"`
+	Format            string                   `json:"format"`
 	Kind              string                   `json:"kind"`
 	QuotaPerUSD       string                   `json:"quota_per_usd"`
 	BalanceObservedAt int64                    `json:"balance_observed_at"`
@@ -44,7 +47,7 @@ func SetOrganizationInvoiceDelivery(invoice *OrganizationInvoice, details *Organ
 	}
 	hash := sha256.Sum256(manifest)
 	invoice.Export = &OrganizationInvoiceDelivery{
-		Version: fmt.Sprintf("%x", hash), Kind: "review", QuotaPerUSD: usd,
+		Version: fmt.Sprintf("%x", hash), Format: OrganizationInvoiceExportFormat, Kind: "review", QuotaPerUSD: usd,
 		BalanceObservedAt: common.GetTimestamp(), CustomerDiscount: invoice.Discounts.CustomerCoverage(),
 	}
 	invoice.Export.IssuanceEnabled = OrganizationInvoiceIssuanceEnabled()

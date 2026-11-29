@@ -21,6 +21,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BillingExportButton } from '@/features/billing-export/report-export-button'
+import { billingReportFormat } from '@/features/billing-export/report-format'
 import { useStatus } from '@/hooks/use-status'
 import dayjs from '@/lib/dayjs'
 
@@ -94,7 +95,20 @@ export function ExportLogsDialog() {
           .join(' · '),
         run: async (signal) => {
           if (start === undefined || end === undefined) return
-          const lines = [toCsvLine(getLogCsvHeader(isAdminView, t))]
+          const lines = [
+            toCsvLine([
+              t('File format version'),
+              billingReportFormat,
+              t('Billing period'),
+              format(range.start),
+              format(range.end),
+              t('Browser time zone'),
+              Intl.DateTimeFormat().resolvedOptions().timeZone,
+              t('Data as of'),
+              format(new Date()),
+            ]),
+            toCsvLine(getLogCsvHeader(isAdminView, t)),
+          ]
           await exportLogs(
             {
               ...buildApiParams({
@@ -112,7 +126,7 @@ export function ExportLogsDialog() {
             {
               signal,
               onLog: (log) => {
-                if (lines.length > 100000) {
+                if (lines.length >= 100002) {
                   throw new Error(
                     'Export contains too many records. Shorten the date range or narrow the filters.'
                   )

@@ -51,6 +51,7 @@ import {
   LogIn,
   Workflow,
 } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BillingAppliedRate } from '@/components/billing/billing-discount'
@@ -72,8 +73,14 @@ import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { pricingSourceLabel } from '@/features/realtime-pricing/source'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
+import {
+  formatLogQuota,
+  formatNumber,
+  formatTokens,
+  formatUseTime,
+} from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -180,10 +187,11 @@ function quotaSaturationKindLabel(
   return t('Invalid (NaN)')
 }
 
-function BillingBreakdown(props: {
+export function BillingBreakdown(props: {
   other: LogOtherData
   isAdmin: boolean
   modelName: string
+  formatUSD?: (value: number) => string
 }) {
   const { t } = useTranslation()
   const { other, isAdmin } = props
@@ -196,7 +204,9 @@ function BillingBreakdown(props: {
 
   const rows: Array<{ label: string; value: React.ReactNode }> = []
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
-  const fmtPrice = (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
+  const fmtPrice =
+    props.formatUSD ??
+    ((usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts))
   const baseInputUSD = other.model_ratio != null ? other.model_ratio * 2.0 : 0
 
   if (isTieredExpr) {
@@ -279,7 +289,7 @@ function BillingBreakdown(props: {
 
   if (
     !isTieredExpr &&
-    (isClaude || hasCacheWrite12h) &&
+    (isClaude || hasCacheWrite12h || props.formatUSD) &&
     hasAnyCacheTokens(other)
   ) {
     if (other.cache_ratio != null && other.cache_ratio !== 1) {
@@ -418,26 +428,45 @@ function BillingBreakdown(props: {
   )
 }
 
-function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
-  const { t } = useTranslation()
+export function TokenBreakdown(props: {
+  log: UsageLog
+  other: LogOtherData | null
+  showAudio?: boolean
+  showVariableNames?: boolean
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const tokenCount = (count: number) => formatNumber(count, locale)
   const { log, other } = props
 
   const promptTokens = log.prompt_tokens || 0
   const completionTokens = log.completion_tokens || 0
-  const cacheRead = other.cache_tokens || 0
-  const cacheWrite = other.cache_creation_tokens || 0
-  const cacheWrite5m = other.cache_creation_tokens_5m || 0
-  const cacheWrite1h = other.cache_creation_tokens_1h || 0
-  const cacheWrite12h = other.cache_creation_tokens_12h || 0
+  const cacheRead = other?.cache_tokens || 0
+  const cacheWrite = other?.cache_creation_tokens || 0
+  const cacheWrite5m = other?.cache_creation_tokens_5m || 0
+  const cacheWrite1h = other?.cache_creation_tokens_1h || 0
+  const cacheWrite12h = other?.cache_creation_tokens_12h || 0
   // cache_creation_tokens counts OpenAI 30-minute and 12-hour writes together.
   const cacheWrite30m =
     cacheWrite12h > 0 ? Math.max(cacheWrite - cacheWrite12h, 0) : 0
-  const hasTokens = promptTokens > 0 || completionTokens > 0
+  const hasTokens =
+    promptTokens > 0 ||
+    completionTokens > 0 ||
+    cacheRead > 0 ||
+    cacheWrite > 0 ||
+    cacheWrite5m > 0 ||
+    cacheWrite1h > 0 ||
+    cacheWrite12h > 0 ||
+    Boolean(
+      other?.billing_tokens ||
+      other?.image_output ||
+      (props.showAudio && (other?.audio_input || other?.audio_output))
+    )
 
   if (!hasTokens) return null
 
   const compiled = compileBillingExpression(
-    decodeBillingExprB64(other.expr_b64)
+    decodeBillingExprB64(other?.expr_b64)
   )
   const cacheMode = getCachePricingMode(
     compiled.status === 'ready' ? compiled.variables : [],
@@ -446,23 +475,23 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
 
   const rows: Array<{ label: string; value: string }> = []
 
-  rows.push({ label: t('Input Tokens'), value: promptTokens.toLocaleString() })
+  rows.push({ label: t('Input Tokens'), value: tokenCount(promptTokens) })
   rows.push({
     label: t('Output Tokens'),
-    value: completionTokens.toLocaleString(),
+    value: tokenCount(completionTokens),
   })
 
   if (cacheRead > 0) {
     rows.push({
       label: t('Cache Read'),
-      value: cacheRead.toLocaleString(),
+      value: tokenCount(cacheRead),
     })
   }
 
-  if (other.image_cache_tokens !== undefined) {
+  if (other?.image_cache_tokens !== undefined) {
     rows.push({
       label: t('Image Cache'),
-      value: other.image_cache_tokens.toLocaleString(),
+      value: tokenCount(other.image_cache_tokens),
     })
   }
 
@@ -474,42 +503,51 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   ) {
     rows.push({
       label: t('Cache Write'),
-      value: cacheWrite.toLocaleString(),
+      value: tokenCount(cacheWrite),
     })
   }
 
   if (cacheWrite5m > 0) {
     rows.push({
       label: t('Cache Write (5m)'),
-      value: cacheWrite5m.toLocaleString(),
+      value: tokenCount(cacheWrite5m),
     })
   }
 
   if (cacheWrite1h > 0) {
     rows.push({
       label: t('Cache Write (1h)'),
-      value: cacheWrite1h.toLocaleString(),
+      value: tokenCount(cacheWrite1h),
     })
   }
 
   if (cacheWrite30m > 0) {
     rows.push({
       label: t('Cache Write (30m)'),
-      value: cacheWrite30m.toLocaleString(),
+      value: tokenCount(cacheWrite30m),
     })
   }
 
   if (cacheWrite12h > 0) {
     rows.push({
       label: t('Cache Write (12h)'),
-      value: cacheWrite12h.toLocaleString(),
+      value: tokenCount(cacheWrite12h),
     })
   }
 
-  if (other.image && other.image_output) {
+  if (other?.image && other.image_output) {
     rows.push({
       label: t('Image Tokens'),
-      value: other.image_output.toLocaleString(),
+      value: tokenCount(other.image_output),
+    })
+  }
+  if (props.showAudio && other?.audio_input) {
+    rows.push({ label: t('Audio input'), value: tokenCount(other.audio_input) })
+  }
+  if (props.showAudio && other?.audio_output) {
+    rows.push({
+      label: t('Audio output'),
+      value: tokenCount(other.audio_output),
     })
   }
 
@@ -518,7 +556,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
       {rows.map((row) => (
         <DetailRow key={row.label} label={row.label} value={row.value} mono />
       ))}
-      {other.billing_tokens && (
+      {other?.billing_tokens && (
         <div
           role='group'
           aria-label={t('Billable token breakdown')}
@@ -533,8 +571,15 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
             return (
               <DetailRow
                 key={variable.key}
-                label={t(getCachePriceLabels(variable, cacheMode).shortLabel)}
-                value={count.toLocaleString()}
+                label={
+                  <>
+                    {t(getCachePriceLabels(variable, cacheMode).shortLabel)}
+                    {props.showVariableNames && (
+                      <code className='ml-1'>({variable.key})</code>
+                    )}
+                  </>
+                }
+                value={tokenCount(count)}
                 mono
               />
             )
@@ -545,22 +590,38 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   )
 }
 
-interface DetailsDialogProps {
+type DetailsDialogProps = {
   log: UsageLog
   isAdmin: boolean
   isRoot: boolean
   open: boolean
-  onOpenChange: (open: boolean) => void
-}
+} & (
+  | { embedded?: false; onOpenChange: (open: boolean) => void }
+  | {
+      embedded: true
+      onOpenChange?: never
+      billingSummary?: ReactNode
+      billingAmountFormat?: {
+        formatQuota: (quota: number) => string
+        formatUSD: (amount: number) => string
+      }
+    }
+)
 
 export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
+  const billingSummary = props.embedded ? props.billingSummary : undefined
+  const billingAmountFormat = props.embedded
+    ? props.billingAmountFormat
+    : undefined
+  const formatQuota = billingAmountFormat?.formatQuota
+  const formatSubscriptionQuota = formatQuota ?? formatLogQuota
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
-  const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
   const isRefund = props.log.type === 6
+  const recordedQuota = isRefund ? -Math.abs(props.log.quota) : props.log.quota
   const isConsume = props.log.type === 2
   const isTopup = props.log.type === 1
   const isManage = props.log.type === 3
@@ -704,33 +765,16 @@ export function DetailsDialog(props: DetailsDialogProps) {
   )
 
   return (
-    <Dialog
+    <UsageLogDetailsLayout
       open={props.open}
       onOpenChange={props.onOpenChange}
-      title={
-        <>
-          {t('Log Details')}
-          <StatusBadge
-            label={t(typeConfig.label)}
-            variant={typeConfig.color as StatusBadgeProps['variant']}
-            size='sm'
-            copyable={false}
-          />
-        </>
-      }
-      description={t('View the complete details for this log entry')}
-      contentClassName={cn(
-        'min-w-0 overflow-hidden',
-        'max-sm:max-h-(--dialog-available-height) max-sm:w-[calc(100vw-1.5rem)] max-sm:max-w-[calc(100vw-1.5rem)] max-sm:p-4',
-        isTieredBilling ? 'sm:max-w-4xl lg:max-w-5xl' : 'sm:max-w-lg'
-      )}
-      headerClassName='max-sm:gap-1'
-      titleClassName='flex items-center gap-2 text-base'
-      descriptionClassName='sr-only'
-      contentHeight='min(72dvh, 720px)'
-      bodyClassName='pr-2 sm:pr-4'
+      embedded={props.embedded}
+      hideEmbeddedHeading={Boolean(billingSummary)}
+      logType={props.log.type}
+      wide={isTieredBilling}
     >
       <div className='w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden py-1 sm:space-y-3'>
+        {billingSummary}
         {/* Overview section - key identifiers */}
         <div className='min-w-0 space-y-1'>
           {props.log.request_id && (
@@ -953,10 +997,12 @@ export function DetailsDialog(props: DetailsDialogProps) {
             <DetailRow
               label={t('Fee Amount')}
               value={
-                <HistoricalBillAmount
-                  quota={other.fee_quota ?? props.log.quota}
-                  snapshot={other.money_snapshot}
-                />
+                formatQuota?.(other.fee_quota ?? props.log.quota) ?? (
+                  <HistoricalBillAmount
+                    quota={other.fee_quota ?? props.log.quota}
+                    snapshot={other.money_snapshot}
+                  />
+                )
               }
               mono
             />
@@ -968,6 +1014,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
             taskId={other.task_id}
             open={props.open}
             isAdmin={Boolean(props.isAdmin)}
+            formatQuota={formatQuota}
+            formatUSD={billingAmountFormat?.formatUSD}
           />
         )}
 
@@ -1261,12 +1309,12 @@ export function DetailsDialog(props: DetailsDialogProps) {
           )}
 
         {/* Token breakdown (for consume/error types with token data) */}
-        {isDisplayableType(props.log.type) && other && (
+        {!billingSummary && isDisplayableType(props.log.type) && other && (
           <TokenBreakdown log={props.log} other={other} />
         )}
 
         {/* Billing breakdown (consume type) */}
-        {isConsume && other && !isViolation && (
+        {!billingSummary && isConsume && other && !isViolation && (
           <BillingBreakdown
             other={other}
             isAdmin={props.isAdmin}
@@ -1274,13 +1322,17 @@ export function DetailsDialog(props: DetailsDialogProps) {
           />
         )}
 
-        {(isConsume || isRefund) && !isViolation && (
+        {((isConsume && !billingSummary) || isRefund) && !isViolation && (
           <DetailSection label={t('Recorded consumption amount')}>
-            <BillingDisplayAmount
-              quota={isRefund ? -Math.abs(props.log.quota) : props.log.quota}
-              snapshot={other?.money_snapshot}
-              showAuditDetails
-            />
+            {formatQuota ? (
+              <span className='tabular-nums'>{formatQuota(recordedQuota)}</span>
+            ) : (
+              <BillingDisplayAmount
+                quota={recordedQuota}
+                snapshot={other?.money_snapshot}
+                showAuditDetails
+              />
+            )}
           </DetailSection>
         )}
 
@@ -1304,6 +1356,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
               hideCacheColumns={!hasAnyCacheTokens(other)}
               usageSchema={billingUsageSchema}
               usageFacts={other.usage_facts}
+              formatUSD={billingAmountFormat?.formatUSD}
             />
           </DetailSection>
         )}
@@ -1390,7 +1443,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
             {other.subscription_pre_consumed != null && (
               <DetailRow
                 label={t('Pre-consumed')}
-                value={formatLogQuota(other.subscription_pre_consumed)}
+                value={formatSubscriptionQuota(other.subscription_pre_consumed)}
                 mono
               />
             )}
@@ -1398,21 +1451,21 @@ export function DetailsDialog(props: DetailsDialogProps) {
               other.subscription_post_delta !== 0 && (
                 <DetailRow
                   label={t('Post Delta')}
-                  value={formatLogQuota(other.subscription_post_delta)}
+                  value={formatSubscriptionQuota(other.subscription_post_delta)}
                   mono
                 />
               )}
             {other.subscription_consumed != null && (
               <DetailRow
                 label={t('Final Consumed')}
-                value={formatLogQuota(other.subscription_consumed)}
+                value={formatSubscriptionQuota(other.subscription_consumed)}
                 mono
               />
             )}
             {other.subscription_remain != null && (
               <DetailRow
                 label={t('Remaining')}
-                value={`${formatLogQuota(other.subscription_remain)}${other.subscription_total != null ? ` / ${formatLogQuota(other.subscription_total)}` : ''}`}
+                value={`${formatSubscriptionQuota(other.subscription_remain)}${other.subscription_total != null ? ` / ${formatSubscriptionQuota(other.subscription_total)}` : ''}`}
                 mono
               />
             )}
@@ -1488,6 +1541,60 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </div>
         )}
       </div>
+    </UsageLogDetailsLayout>
+  )
+}
+
+function UsageLogDetailsLayout(props: {
+  open: boolean
+  onOpenChange?: (open: boolean) => void
+  embedded?: boolean
+  hideEmbeddedHeading?: boolean
+  logType: number
+  wide: boolean
+  children: ReactNode
+}) {
+  const { t } = useTranslation()
+  const typeConfig = getLogTypeConfig(props.logType)
+  const heading = (
+    <>
+      {t('Log Details')}
+      <StatusBadge
+        label={t(typeConfig.label)}
+        variant={typeConfig.color as StatusBadgeProps['variant']}
+        size='sm'
+        copyable={false}
+      />
+    </>
+  )
+  if (props.embedded) {
+    return (
+      <>
+        {!props.hideEmbeddedHeading && (
+          <h3 className='flex items-center gap-2 font-medium'>{heading}</h3>
+        )}
+        {props.children}
+      </>
+    )
+  }
+  return (
+    <Dialog
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      title={heading}
+      description={t('View the complete details for this log entry')}
+      contentClassName={cn(
+        'min-w-0 overflow-hidden',
+        'max-sm:max-h-(--dialog-available-height) max-sm:w-[calc(100vw-1.5rem)] max-sm:max-w-[calc(100vw-1.5rem)] max-sm:p-4',
+        props.wide ? 'sm:max-w-4xl lg:max-w-5xl' : 'sm:max-w-lg'
+      )}
+      headerClassName='max-sm:gap-1'
+      titleClassName='flex items-center gap-2 text-base'
+      descriptionClassName='sr-only'
+      contentHeight='min(72dvh, 720px)'
+      bodyClassName='pr-2 sm:pr-4'
+    >
+      {props.children}
     </Dialog>
   )
 }

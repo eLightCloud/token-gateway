@@ -29,30 +29,38 @@ type BillingStatementFilter struct {
 	Viewer, Customer, Agent, Channel int
 	Ownership, Request, Model        string
 	From, Until, AsOf                int64
+	USDOnly                          bool `json:",omitempty"`
+	platformProcurement              bool
+	historicalWalletBefore           int64
+	customerBill                     bool
+	customerBillLogs                 *customerBillLogRead
 }
 
 type BillingStatementRow struct {
-	Usage              map[string]float64       `json:"usage,omitempty"`
-	PricingStatus      string                   `json:"pricing_status,omitempty"`
-	ProcurementPricing *BillingStatementPricing `json:"procurement_pricing,omitempty"`
-	At                 int64                    `json:"at"`
-	Operation          string                   `json:"operation,omitempty"`
-	RefundNumber       string                   `json:"refund_number,omitempty"`
-	Request            string                   `json:"request_id,omitempty"`
-	Customer           int                      `json:"customer_id,omitempty"`
-	Agent              int                      `json:"agent_id,omitempty"`
-	Model              string                   `json:"model,omitempty"`
-	Channel            int                      `json:"channel_id,omitempty"`
-	Kind               string                   `json:"kind"`
-	Ownership          string                   `json:"ownership,omitempty"`
-	Quota              *int64                   `json:"quota,omitempty"`
-	WalletDelta        *int64                   `json:"wallet_delta,omitempty"`
-	Procurement        *int64                   `json:"procurement,omitempty"`
-	Reservation        *int64                   `json:"reservation,omitempty"`
-	PostedAt           int64                    `json:"posted_at,omitempty"`
-	Account            string                   `json:"account,omitempty"`
-	Pricing            *BillingStatementPricing `json:"pricing,omitempty"`
-	HistoricalCNY      string                   `json:"historical_cny,omitempty"`
+	Usage                 map[string]float64       `json:"usage,omitempty"`
+	PricingStatus         string                   `json:"pricing_status,omitempty"`
+	ProcurementPricing    *BillingStatementPricing `json:"procurement_pricing,omitempty"`
+	At                    int64                    `json:"at"`
+	Operation             string                   `json:"operation,omitempty"`
+	RefundNumber          string                   `json:"refund_number,omitempty"`
+	Request               string                   `json:"request_id,omitempty"`
+	Customer              int                      `json:"customer_id,omitempty"`
+	Agent                 int                      `json:"agent_id,omitempty"`
+	Model                 string                   `json:"model,omitempty"`
+	Channel               int                      `json:"channel_id,omitempty"`
+	Kind                  string                   `json:"kind"`
+	Ownership             string                   `json:"ownership,omitempty"`
+	Quota                 *int64                   `json:"quota,omitempty"`
+	WalletDelta           *int64                   `json:"wallet_delta,omitempty"`
+	Procurement           *int64                   `json:"procurement,omitempty"`
+	Reservation           *int64                   `json:"reservation,omitempty"`
+	PostedAt              int64                    `json:"posted_at,omitempty"`
+	Account               string                   `json:"account,omitempty"`
+	Pricing               *BillingStatementPricing `json:"pricing,omitempty"`
+	HistoricalCNY         string                   `json:"historical_cny,omitempty"`
+	walletAdjustment      *customerBillAdjustment
+	walletBalanceAfter    *int64
+	historicalWalletDebit *customerBillHistoricalDebit
 }
 
 type BillingStatementTotal struct {
@@ -87,9 +95,11 @@ type BillingStatement struct {
 	Reserved           *int64                  `json:"reserved,omitempty"`
 	ProjectionRevision *int64                  `json:"projection_revision,omitempty"`
 	// The raw source is a coverage indicator; it is not a transaction total.
-	LoggingEnabled bool   `json:"logging_enabled"`
-	Version        string `json:"version,omitempty"`
-	versionRows    *billingStatementRows
+	LoggingEnabled                  bool   `json:"logging_enabled"`
+	Version                         string `json:"version,omitempty"`
+	versionRows                     *billingStatementRows
+	customerBillCharges             []CustomerBillIssuedCharge
+	customerBillUnloggedSettlements []int64
 }
 
 func withBillingStatementRead(ctx context.Context, db *gorm.DB, kind common.DatabaseType, read func(*gorm.DB) error) error {
@@ -104,7 +114,36 @@ func WithBillingStatementMainRead(ctx context.Context, read func(*gorm.DB) error
 	return withBillingStatementRead(ctx, DB, common.MainDatabaseType(), read)
 }
 
+type billingStatementSnapshot func(func(main, logs *gorm.DB) error) error
+
+func withBillingStatementSources(ctx context.Context, filter BillingStatementFilter, read func(main, logs *gorm.DB) error) error {
+	return WithBillingStatementMainRead(ctx, func(main *gorm.DB) error {
+		if DB == LOG_DB {
+			return read(main, main)
+		}
+		if separateStatementHistoryIsOptional(filter) {
+			// The reseller ledger owns all of these charges. A separate
+			// log store supplies display evidence only.
+			historyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return read(main, LOG_DB.WithContext(historyCtx))
+		}
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			return read(main, LOG_DB.WithContext(ctx))
+		}
+		return withBillingStatementRead(ctx, LOG_DB, common.LogDatabaseType(), func(logs *gorm.DB) error {
+			return read(main, logs)
+		})
+	})
+}
+
 func ReadBillingStatement(ctx context.Context, filter BillingStatementFilter, page int, detail bool) (*BillingStatement, error) {
+	return readBillingStatement(filter, page, detail, func(read func(main, logs *gorm.DB) error) error {
+		return withBillingStatementSources(ctx, filter, read)
+	})
+}
+
+func readBillingStatement(filter BillingStatementFilter, page int, detail bool, snapshot billingStatementSnapshot) (*BillingStatement, error) {
 	if filter.View == BillingStatementSelf || filter.View == BillingStatementWallet {
 		filter.Customer, filter.Agent, filter.Channel, filter.Ownership = filter.Viewer, 0, 0, ""
 	}
@@ -115,20 +154,20 @@ func ReadBillingStatement(ctx context.Context, filter BillingStatementFilter, pa
 			result.versionRows.keep = page*BillingStatementPageSize + 1
 		}
 	}
-	err := WithBillingStatementMainRead(ctx, func(main *gorm.DB) error {
+	err := snapshot(func(main, logs *gorm.DB) error {
 		if filter.View == BillingStatementAgent || filter.View == BillingStatementProcurement {
 			identity, err := GetResellerIdentity(main, filter.Viewer)
 			if err != nil {
 				return err
 			}
-			if identity == nil || identity.Kind != "agent" || identity.Activation != "active" {
+			if identity == nil || identity.Kind != "agent" || (!filter.platformProcurement && identity.Activation != "active") {
 				return ErrResellerForbidden
 			}
 			var account ResellerAccount
 			if err := main.First(&account, "user_id = ?", filter.Viewer).Error; err != nil {
 				return err
 			}
-			if !account.Enabled {
+			if !account.Enabled && !filter.platformProcurement {
 				return ErrResellerForbidden
 			}
 			if filter.Customer > 0 {
@@ -141,69 +180,53 @@ func ReadBillingStatement(ctx context.Context, filter BillingStatementFilter, pa
 				result.BalanceObservedAt = filter.AsOf
 			}
 		}
-		read := func(logs *gorm.DB) error {
-			if filter.View == BillingStatementWallet {
-				return readPersonalWalletStatement(main, logs, filter, result)
+		if filter.View == BillingStatementWallet {
+			return readPersonalWalletStatement(main, logs, filter, result)
+		}
+		groups := make(map[int]*BillingStatementTotal)
+		if filter.Ownership != "direct" && filter.Ownership != "review" {
+			if err := readResellerStatement(main, logs, filter, result, groups, detail); err != nil {
+				return err
 			}
-			groups := make(map[int]*BillingStatementTotal)
-			if filter.Ownership != "direct" && filter.Ownership != "review" {
-				if err := readResellerStatement(main, logs, filter, result, groups, detail); err != nil {
+		}
+		if filter.View == BillingStatementPlatform || filter.View == BillingStatementSelf {
+			if filter.Ownership != "agent" && filter.Agent == 0 {
+				known, err := readDirectStatement(main, logs, filter, result, groups, detail)
+				if err != nil {
+					return err
+				}
+				if filter.Ownership != "review" {
+					if err := readDirectStatementPending(main, filter, groups); err != nil {
+						return err
+					}
+				}
+				if err := readDirectTaskStatement(main, logs, filter, result, groups, known, detail); err != nil {
+					return err
+				}
+				if err := readUnlinkedStatementLogs(main, logs, filter, result, groups, known, detail); err != nil {
 					return err
 				}
 			}
-			if filter.View == BillingStatementPlatform || filter.View == BillingStatementSelf {
-				if filter.Ownership != "agent" && filter.Agent == 0 {
-					known, err := readDirectStatement(main, logs, filter, result, groups, detail)
-					if err != nil {
-						return err
-					}
-					if filter.Ownership != "review" {
-						if err := readDirectStatementPending(main, filter, groups); err != nil {
-							return err
-						}
-					}
-					if err := readDirectTaskStatement(main, logs, filter, result, groups, known, detail); err != nil {
-						return err
-					}
-					if err := readUnlinkedStatementLogs(main, logs, filter, result, groups, known, detail); err != nil {
-						return err
-					}
-				}
-			}
-			for _, total := range groups {
-				total.Net = total.Confirmed - total.Refund
-				result.Customers = append(result.Customers, *total)
-				result.Totals.Confirmed += total.Confirmed
-				result.Totals.RecordedNetOnly += total.RecordedNetOnly
-				result.Totals.PendingPosting += total.PendingPosting
-				result.Totals.Refund += total.Refund
-				result.Totals.Records += total.Records
-				result.Totals.Review += total.Review
-				result.Totals.Pending += total.Pending
-				result.Totals.Procurement += total.Procurement
-				result.Totals.mergeDiscountTotals(total)
-			}
-			result.Totals.Net = result.Totals.Confirmed - result.Totals.Refund
-			if filter.View == BillingStatementProcurement && result.Totals.ProcurementDiscount == nil {
-				result.Totals.ProcurementDiscount = &BillingDiscountCoverage{}
-			}
-			sort.Slice(result.Customers, func(i, j int) bool { return result.Customers[i].Customer < result.Customers[j].Customer })
-			return nil
 		}
-		if DB == LOG_DB {
-			return read(main)
+		for _, total := range groups {
+			total.Net = total.Confirmed - total.Refund
+			result.Customers = append(result.Customers, *total)
+			result.Totals.Confirmed += total.Confirmed
+			result.Totals.RecordedNetOnly += total.RecordedNetOnly
+			result.Totals.PendingPosting += total.PendingPosting
+			result.Totals.Refund += total.Refund
+			result.Totals.Records += total.Records
+			result.Totals.Review += total.Review
+			result.Totals.Pending += total.Pending
+			result.Totals.Procurement += total.Procurement
+			result.Totals.mergeDiscountTotals(total)
 		}
-		if separateStatementHistoryIsOptional(filter) {
-			// The reseller ledger owns all of these charges. A separate
-			// log store supplies display evidence only.
-			historyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			return read(LOG_DB.WithContext(historyCtx))
+		result.Totals.Net = result.Totals.Confirmed - result.Totals.Refund
+		if filter.View == BillingStatementProcurement && result.Totals.ProcurementDiscount == nil {
+			result.Totals.ProcurementDiscount = &BillingDiscountCoverage{}
 		}
-		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-			return read(LOG_DB.WithContext(ctx))
-		}
-		return withBillingStatementRead(ctx, LOG_DB, common.LogDatabaseType(), read)
+		sort.Slice(result.Customers, func(i, j int) bool { return result.Customers[i].Customer < result.Customers[j].Customer })
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -341,7 +364,7 @@ func readResellerStatement(tx, logs *gorm.DB, f BillingStatementFilter, result *
 			row := BillingStatementRow{At: e.OccurredAt, Operation: e.OperationID, Request: e.RequestID, Customer: e.CustomerUserID, Agent: e.AgentUserID, Model: e.Model,
 				Channel: e.ChannelID, Kind: e.Kind, Ownership: "agent", Quota: &e.CustomerDelta, RefundNumber: refundNumbers[e.OperationID], WalletDelta: walletByOperation[e.OperationID]}
 			if e.Kind == "settle" {
-				statementGroup(groups, e.CustomerUserID).recordOriginalResellerDiscount(&row, e, f.View == BillingStatementProcurement)
+				statementGroup(groups, e.CustomerUserID).recordOriginalResellerDiscount(&row, e, f.View == BillingStatementProcurement, f.customerBill)
 			}
 			if e.Kind == "reserve" {
 				row.Quota = nil
@@ -439,6 +462,13 @@ func readDirectStatement(tx, logs *gorm.DB, f BillingStatementFilter, result *Bi
 		if err != nil {
 			return nil, err
 		}
+		var issued map[string]CustomerBillIssuedCharge
+		if f.customerBill {
+			issued, err = readCustomerBillIssuedCharges(tx, f.Customer, requests)
+			if err != nil {
+				return nil, err
+			}
+		}
 		byOperation := make(map[string]ResellerBillingReceipt, len(receipts))
 		for _, r := range receipts {
 			byOperation[r.OperationID] = r
@@ -472,15 +502,36 @@ func readDirectStatement(tx, logs *gorm.DB, f BillingStatementFilter, result *Bi
 			if f.Ownership == "review" {
 				continue
 			}
-			total := statementGroup(groups, fact.UserID)
-			total.Records++
 			if fact.Kind == "settle" && state.OriginalOperationID == fact.OperationID && fact.CustomerTarget >= 0 {
+				claim, issued := issued[fact.RequestID]
+				if issued && claim.Quota != fact.CustomerTarget {
+					statementGroup(groups, fact.UserID).Review++
+					continue
+				}
+				if issued {
+					row.At = claim.At
+					if row.At < f.From || row.At >= f.Until {
+						continue
+					}
+				}
+				total := statementGroup(groups, fact.UserID)
+				total.Records++
 				row.Kind, row.Quota = "settle", &fact.CustomerTarget
 				row.attachConfirmedPricing(fact)
 				row.Usage = fact.Usage
-				total.CustomerDiscount.Observe(row.Pricing, fact.CustomerTarget)
+				if f.customerBill {
+					observeCustomerBillDiscount(&total.CustomerDiscount, row.Pricing, fact.CustomerTarget, customerBillReceiptClaimsDiscount(fact))
+				} else {
+					total.CustomerDiscount.Observe(row.Pricing, fact.CustomerTarget)
+				}
 				total.Confirmed += fact.CustomerTarget
+				if f.customerBill && detail {
+					result.customerBillCharges = append(result.customerBillCharges,
+						customerBillCharge(fact.UserID, fact.RequestID, row.At, fact.CustomerTarget, issued && claim.Historical))
+				}
 			} else if change, exists := changes[fact.OperationID]; exists {
+				total := statementGroup(groups, fact.UserID)
+				total.Records++
 				row.Kind, row.Quota, row.PricingStatus = change.kind, &change.quota, "not_applicable"
 				if change.kind == "refund" {
 					total.Refund -= change.quota
@@ -488,6 +539,8 @@ func readDirectStatement(tx, logs *gorm.DB, f BillingStatementFilter, result *Bi
 					total.Confirmed += change.quota
 				}
 			} else {
+				total := statementGroup(groups, fact.UserID)
+				total.Records++
 				total.Review++
 			}
 			if detail {
@@ -505,7 +558,7 @@ func readDirectStatement(tx, logs *gorm.DB, f BillingStatementFilter, result *Bi
 }
 
 func readUnlinkedStatementLogs(main, logs *gorm.DB, f BillingStatementFilter, result *BillingStatement, groups map[int]*BillingStatementTotal, known map[billingStatementRequest]bool, detail bool) error {
-	base := logs.Model(&Log{}).Where("created_at >= ? AND created_at < ? AND type IN ?", f.From, f.Until, []int{LogTypeConsume, LogTypeRefund})
+	base := excludeLegacyBillingDiagnostics(logs.Model(&Log{})).Where("created_at >= ? AND created_at < ? AND type IN ?", f.From, f.Until, []int{LogTypeConsume, LogTypeRefund})
 	if f.Customer > 0 {
 		base = base.Where("user_id = ?", f.Customer)
 	}
@@ -548,6 +601,19 @@ func readUnlinkedStatementLogs(main, logs *gorm.DB, f BillingStatementFilter, re
 				known[billingStatementRequest{r.CustomerUserID, r.RequestID}] = true
 			}
 		}
+		var issued map[string]CustomerBillIssuedCharge
+		var originalReceipts map[string]int64
+		if f.customerBill && len(keys) > 0 {
+			var err error
+			issued, err = readCustomerBillIssuedCharges(main, f.Customer, keys)
+			if err != nil {
+				return err
+			}
+			originalReceipts, err = customerBillOriginalReceipts(main, f.Customer, keys)
+			if err != nil {
+				return err
+			}
+		}
 		ids := make([]int, 0, len(batch))
 		for _, log := range batch {
 			if log.RequestId == "" || log.BillingOperationId == nil || *log.BillingOperationId != "settle:"+log.RequestId ||
@@ -583,6 +649,36 @@ func readUnlinkedStatementLogs(main, logs *gorm.DB, f BillingStatementFilter, re
 			if operation != "" {
 				seen[operation] = true
 			}
+			at := log.CreatedAt
+			var postedAt int64
+			var hasMovement bool
+			if f.customerBillLogs != nil && billingWalletSource(log) == "wallet" {
+				postedAt, hasMovement = f.customerBillLogs.settlementTimes[operation]
+			}
+			claim, wasIssued := issued[log.RequestId]
+			if f.customerBill && originalBillingConsumeLog(log) {
+				switch {
+				case wasIssued:
+					at = claim.At
+				case hasMovement:
+					at = postedAt
+				}
+				if at < f.From || at >= f.Until {
+					continue
+				}
+				receiptQuota, hasReceipt := originalReceipts[log.RequestId]
+				switch {
+				case wasIssued && (claim.Quota != int64(log.Quota) || (hasReceipt && receiptQuota != claim.Quota)):
+					statementGroup(groups, log.UserId).Review++
+					continue
+				case wasIssued && !claim.Historical && (hasReceipt || !hasMovement):
+					continue
+				case !wasIssued && hasReceipt:
+					continue
+				}
+			} else if at < f.From || at >= f.Until {
+				continue
+			}
 			var meta organizationInvoiceTaskLogMetadata
 			parsed := common.UnmarshalJsonStr(log.Other, &meta) == nil
 			if parsed && meta.TaskId != "" && known[billingStatementRequest{log.UserId, meta.TaskId}] {
@@ -596,16 +692,27 @@ func readUnlinkedStatementLogs(main, logs *gorm.DB, f BillingStatementFilter, re
 			}
 			total := statementGroup(groups, log.UserId)
 			total.Records++
-			row := BillingStatementRow{At: log.CreatedAt, Operation: operation, Request: log.RequestId, Customer: log.UserId, Model: log.ModelName, Channel: log.ChannelId, Kind: "review", Ownership: "review"}
+			row := BillingStatementRow{At: at, Operation: operation, Request: log.RequestId, Customer: log.UserId, Model: log.ModelName, Channel: log.ChannelId, Kind: "review", Ownership: "review"}
 			if verified {
 				quota := int64(log.Quota)
 				row.Kind, row.Ownership, row.Quota = "settle", "direct", &quota
+				if f.customerBill {
+					row.Account = billingWalletSource(log)
+				}
 				if evidenceAvailable && !ambiguous[operation] {
 					row.attachConfirmedLogEvidence(log)
 				}
 				row.Usage = billingLogTokenUsage(log)
-				total.CustomerDiscount.Observe(row.Pricing, quota)
+				if f.customerBill {
+					observeCustomerBillDiscount(&total.CustomerDiscount, row.Pricing, quota, row.Pricing == nil && customerBillLogClaimsDiscount(log))
+				} else {
+					total.CustomerDiscount.Observe(row.Pricing, quota)
+				}
 				total.Confirmed += quota
+				if f.customerBill && detail && hasMovement {
+					result.customerBillCharges = append(result.customerBillCharges,
+						customerBillCharge(log.UserId, log.RequestId, at, quota, wasIssued && claim.Historical))
+				}
 			} else {
 				total.Review++
 			}
@@ -619,23 +726,32 @@ func readUnlinkedStatementLogs(main, logs *gorm.DB, f BillingStatementFilter, re
 		}
 		return nil
 	}
-	if clickhouse {
+	if clickhouse || f.customerBillLogs != nil {
 		var rows []Log
-		if err := base.Limit(capRows + 1).Find(&rows).Error; err != nil {
+		if f.customerBillLogs != nil {
+			for _, row := range f.customerBillLogs.rows {
+				if row.CreatedAt <= f.AsOf && (row.CreatedAt >= f.From && row.CreatedAt < f.Until ||
+					originalBillingConsumeLog(row) && billingWalletSource(row) == "wallet") {
+					rows = append(rows, row)
+				}
+			}
+		} else if err := base.Limit(capRows + 1).Find(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) > capRows {
 			return ErrBillingReadLimit
 		}
-		operations := make([]string, 0, len(rows))
-		for _, row := range rows {
-			if originalBillingConsumeLog(row) && !known[billingStatementRequest{row.UserId, row.RequestId}] {
-				operations = append(operations, *row.BillingOperationId)
+		if clickhouse {
+			operations := make([]string, 0, len(rows))
+			for _, row := range rows {
+				if originalBillingConsumeLog(row) && !known[billingStatementRequest{row.UserId, row.RequestId}] {
+					operations = append(operations, *row.BillingOperationId)
+				}
 			}
+			var err error
+			ambiguous, err = duplicateBillingLogOperations(logs.Model(&Log{}).Where("type = ? AND created_at <= ?", LogTypeConsume, f.AsOf), operations)
+			evidenceAvailable = err == nil
 		}
-		var err error
-		ambiguous, err = duplicateBillingLogOperations(logs.Model(&Log{}).Where("type = ? AND created_at <= ?", LogTypeConsume, f.AsOf), operations)
-		evidenceAvailable = err == nil
 		for batch := range slices.Chunk(rows, associationBatch) {
 			if err := readBatch(batch); err != nil {
 				return err

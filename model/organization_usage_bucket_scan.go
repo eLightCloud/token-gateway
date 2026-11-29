@@ -4,83 +4,78 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+	"slices"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
 )
 
-// computeOrganizationUsageBucketCells scans a bounded range once per member
-// batch. CASE uses only trusted integer bounds and is identical on all three
-// relational engines; each row contributes to exactly one half-open bucket.
+// computeOrganizationUsageBucketCells derives usage and historical money from
+// each row in the same bounded source read before the source fence is checked.
 func computeOrganizationUsageBucketCells(ctx context.Context, windows []OrganizationMember, tiles []organizationUsageTile) ([][]OrganizationUsageCell, error) {
 	ctx, finish := observeOrganizationStatsPhase(ctx, "source")
 	defer finish()
 	type cellKey struct {
-		userId, channelId, logType int
+		userID, channelID, logType int
 		model                      string
 	}
-	type bucketRow struct {
-		OrganizationUsageCell `gorm:"embedded"`
-		UsageBucket           int64
+	type usageCell struct {
+		OrganizationUsageCell
+		money HistoricalBillTotals
 	}
-	var expression strings.Builder
-	expression.WriteString("CASE")
-	index := make(map[int64]int, len(tiles))
-	merged := make([]map[cellKey]*OrganizationUsageCell, len(tiles))
-	for i, tile := range tiles {
-		fmt.Fprintf(&expression, " WHEN created_at < %d THEN %d", tile.end, tile.start)
-		index[tile.start] = i
-		merged[i] = make(map[cellKey]*OrganizationUsageCell)
-	}
-	fmt.Fprintf(&expression, " ELSE %d END", tiles[len(tiles)-1].start)
-	bucketExpression := expression.String()
-	groupColumns := "user_id, model_name, channel_id, type"
-	if len(tiles) == 1 {
-		bucketExpression = fmt.Sprint(tiles[0].start)
-	} else {
-		groupColumns = "usage_bucket, " + groupColumns
+	merged := make([]map[cellKey]*usageCell, len(tiles))
+	for i := range merged {
+		merged[i] = make(map[cellKey]*usageCell)
 	}
 	rangeTile := organizationUsageTile{start: tiles[0].start, end: tiles[len(tiles)-1].end}
-	totalCells := int64(0)
-	for start := 0; start < len(windows); start += organizationUsageMemberBatchSize {
+	var totalCells int64
+	for batch := range slices.Chunk(windows, organizationUsageMemberBatchSize) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		batch := windows[start:min(start+organizationUsageMemberBatchSize, len(windows))]
-		err := withOrganizationInvoiceHeavyLogQuery(organizationStatsStage(ctx, "source"), func(tx *gorm.DB) error {
-			query := tx.Model(&Log{}).Select(
-				"user_id, COALESCE(model_name, '') AS model_name, channel_id, type AS log_type, COALESCE(sum(quota), 0) AS quota, count(*) AS request_count, COALESCE(sum(prompt_tokens), 0) AS prompt_tokens, COALESCE(sum(completion_tokens), 0) AS completion_tokens, "+bucketExpression+" AS usage_bucket",
-			).Where("type = ?", LogTypeConsume)
+		err := withOrganizationInvoiceHeavyLogQuery(ctx, func(tx *gorm.DB) error {
+			query := excludeLegacyBillingDiagnostics(tx.Model(&Log{})).Where("type = ?", LogTypeConsume)
 			query = applyOrganizationUsageMemberWindows(query, batch, rangeTile)
-			var rows []bucketRow
-			if err := query.Group(groupColumns).Limit(int(organizationUsageSliceCellCap()) + 1).Scan(&rows).Error; err != nil {
+			rows, err := query.Select("created_at, user_id, COALESCE(model_name, ''), COALESCE(channel_id, 0), type, COALESCE(quota, 0), COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0), other").Rows()
+			if err != nil {
 				return err
 			}
-			if int64(len(rows)) > organizationUsageSliceCellCap() {
-				return ErrOrganizationUsageSliceCapacity
-			}
-			for _, row := range rows {
-				bucket, exists := index[row.UsageBucket]
-				if !exists {
+			defer rows.Close()
+			for rows.Next() {
+				var key cellKey
+				var at, quota, prompt, completion int64
+				var other *string
+				if err := rows.Scan(&at, &key.userID, &key.model, &key.channelID, &key.logType, &quota, &prompt, &completion, &other); err != nil {
+					return err
+				}
+				bucket := sort.Search(len(tiles), func(i int) bool { return tiles[i].end > at })
+				if bucket == len(tiles) || at < tiles[bucket].start {
 					return fmt.Errorf("usage source returned an unexpected time bucket")
 				}
-				key := cellKey{row.UserId, row.ChannelId, row.LogType, row.ModelName}
-				if existing := merged[bucket][key]; existing != nil {
-					existing.Quota += row.Quota
-					existing.RequestCount += row.RequestCount
-					existing.PromptTokens += row.PromptTokens
-					existing.CompletionTokens += row.CompletionTokens
-					continue
+				cell := merged[bucket][key]
+				if cell == nil {
+					if totalCells >= organizationUsageSliceCellCap() {
+						return ErrOrganizationUsageSliceCapacity
+					}
+					cell = &usageCell{OrganizationUsageCell: OrganizationUsageCell{UserId: key.userID, ChannelId: key.channelID, LogType: key.logType, ModelName: key.model}}
+					merged[bucket][key] = cell
+					totalCells++
 				}
-				if totalCells >= organizationUsageSliceCellCap() {
-					return ErrOrganizationUsageSliceCapacity
+				for _, sum := range [...]struct {
+					total  *int64
+					amount int64
+				}{
+					{&cell.Quota, quota}, {&cell.RequestCount, 1}, {&cell.PromptTokens, prompt}, {&cell.CompletionTokens, completion},
+				} {
+					*sum.total, err = addOrganizationInvoiceSignedQuota(*sum.total, sum.amount)
+					if err != nil {
+						return err
+					}
 				}
-				cell := row.OrganizationUsageCell
-				merged[bucket][key] = &cell
-				totalCells++
+				cell.money.observeLog(key.logType, quota, other)
 			}
-			return nil
+			return rows.Err()
 		})
 		if err != nil {
 			return nil, err
@@ -89,7 +84,9 @@ func computeOrganizationUsageBucketCells(ctx context.Context, windows []Organiza
 	result := make([][]OrganizationUsageCell, len(tiles))
 	for i, cells := range merged {
 		for _, cell := range cells {
-			result[i] = append(result[i], *cell)
+			cell.HistoricalCNY = cell.money.ConsumeCNY.String()
+			cell.HistoricalCount = cell.money.Recorded
+			result[i] = append(result[i], cell.OrganizationUsageCell)
 		}
 	}
 	return result, nil

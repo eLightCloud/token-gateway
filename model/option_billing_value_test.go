@@ -3,6 +3,8 @@ package model
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,4 +33,11 @@ func TestValidateOptionValueRequiresPositiveFiniteBillingValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCustomerWalletReceiptCutoffRejectsUndocumentedNegativeValues(t *testing.T) {
+	key := operation_setting.CustomerWalletReceiptCutoffOptionKey
+	require.Error(t, validateOptionValue(key, "-1"))
+	require.NoError(t, validateOptionValue(key, "0"))
+	require.NoError(t, validateOptionValue(key, "1764450000"))
 }

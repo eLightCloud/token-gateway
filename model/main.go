@@ -362,8 +362,21 @@ func migrateDB() error {
 		&OrganizationInvoiceAccountBaseline{},
 		&OrganizationInvoiceUsageShard{},
 		&OrganizationInvoiceDayCache{},
+		&OrganizationInvoiceTaskChange{},
 		&OrganizationInvoiceSourceCursor{},
 		&OrganizationInvoiceLogRetention{},
+		&CustomerBillReconciliation{},
+		&CustomerBillIssue{},
+		&CustomerBillIssuedCharge{},
+		&ChannelBillDay{},
+		&ChannelBillRetiredSnapshot{},
+		&ChannelBillSnapshotEntry{},
+		&ChannelBillSnapshotGroup{},
+		&ChannelBillCatalogEntry{},
+		&ChannelBillAttempt{},
+		&ChannelBillCostEvidence{},
+		&ChannelBillExportJob{},
+		&ChannelBillExportChunk{},
 		&OrganizationUsageSlice{},
 		&OrganizationUsageCell{},
 		&OrganizationUsageSnapshot{},
@@ -372,6 +385,7 @@ func migrateDB() error {
 		&HeavyStatsPermit{},
 		&OrganizationDiscountSnapshot{},
 		&TaskSettlementJournal{},
+		&WalletMovement{},
 		&RelayOperation{},
 		&SeedanceEnhanceConfig{},
 		&SeedanceEnhanceExecution{},
@@ -419,6 +433,9 @@ func migrateDB() error {
 		&VantageServiceOperation{},
 	)
 	if err != nil {
+		return err
+	}
+	if err := seedChannelBillPublishedQuotaBasis(DB); err != nil {
 		return err
 	}
 	if err := migrateCustomerSecurityCompletion(DB); err != nil {

@@ -28,12 +28,12 @@ export type BillingDiscountCoverage = {
   rates?: Record<string, BillingPricing & { charged_quota: number }>
 }
 
-export const billingDiscountCSVFormat = 'billing-v2'
-
 export function BillingDiscountTotal(props: {
   coverage?: BillingDiscountCoverage
   procurement?: boolean
   format?: (value: number) => string
+  amountOnly?: boolean
+  amountText?: string
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -42,6 +42,11 @@ export function BillingDiscountTotal(props: {
   const coverage = props.coverage
   const rates = Object.entries(coverage?.rates ?? {})
   const empty = coverage && !coverage.unknown_scope && coverage.eligible === 0
+  const discount =
+    coverage?.verified || empty
+      ? (props.amountText ?? amount(coverage.discount_quota))
+      : '—'
+  if (props.amountOnly) return <span className='tabular-nums'>{discount}</span>
   let description = ''
   if (coverage && !empty && !coverage.verified) {
     description = t('Missing historical pricing evidence')
@@ -53,7 +58,7 @@ export function BillingDiscountTotal(props: {
   }
   return (
     <div className='tabular-nums'>
-      {coverage?.verified || empty ? amount(coverage.discount_quota) : '—'}
+      {discount}
       {description ? (
         <span className='text-muted-foreground block text-xs font-normal'>
           {description}
@@ -142,12 +147,16 @@ export function BillingDiscountDetail(props: {
   procurement?: boolean
   format?: (value: number) => string
   compact?: boolean
+  amountOnly?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const amount =
     props.format ?? ((value: number) => formatNumber(value, locale))
   const price = props.price
+  if (props.amountOnly) {
+    return <span>{price ? amount(price.discount_quota) : '—'}</span>
+  }
   if (!price) {
     const reason =
       props.status === 'missing' ||
@@ -164,8 +173,7 @@ export function BillingDiscountDetail(props: {
       </span>
     )
   }
-  const discount =
-    price.discount_quota === 0 ? t('No discount') : amount(price.discount_quota)
+  const discount = amount(price.discount_quota)
   if (props.compact) return <span>{discount}</span>
   return (
     <Collapsible className='whitespace-normal'>
@@ -179,7 +187,9 @@ export function BillingDiscountDetail(props: {
           />
         }
       >
-        {props.procurement ? t('Settlement pricing details') : t('Applied pricing')}
+        {props.procurement
+          ? t('Settlement pricing details')
+          : t('Applied pricing')}
       </CollapsibleTrigger>
       <CollapsibleContent className='text-muted-foreground space-y-1 text-xs'>
         <div>

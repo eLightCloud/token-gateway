@@ -21,7 +21,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 
 import { billDetailBreakdownDimension, filtersForBillGroup } from '../grouping'
-import type { BillDimension, BillFilters, BillGroupRow } from '../types'
+import type { BillDimension, BillFilters } from '../types'
 
 function filters(dimension: BillDimension): BillFilters {
   return {
@@ -66,55 +66,7 @@ describe('token bill composite grouping', () => {
     })
 
     assert.equal(result.channelId, 7)
+    assert.equal(billDetailBreakdownDimension('channel'), 'channel_model')
     assert.equal(result.modelName, 'gpt-test')
-  })
-
-  test('keeps both current API address and channel when opening upstream details', () => {
-    const upstreamFilters = {
-      ...filters('upstream_channel'),
-      perspective: 'api_address' as const,
-    }
-    const row: BillGroupRow = {
-      key: '7:api',
-      label: 'https://api.example.com/v1',
-      api_address: 'https://api.example.com/v1',
-      channel_id: 7,
-      record_count: 1,
-      prompt_tokens: 10,
-      completion_tokens: 20,
-      quota: 100,
-    }
-
-    const result = filtersForBillGroup(upstreamFilters, row)
-
-    assert.equal(result.apiAddress, 'https://api.example.com/v1')
-    assert.equal(result.channelId, 7)
-    assert.equal(
-      billDetailBreakdownDimension(result.dimension),
-      'upstream_channel_model'
-    )
-  })
-
-  test('keeps address, channel, and model for an upstream-model group', () => {
-    const upstreamFilters = {
-      ...filters('upstream_channel_model'),
-      perspective: 'api_address' as const,
-    }
-    const result = filtersForBillGroup(upstreamFilters, {
-      key: '7:api:gpt-test',
-      label: 'https://api.example.com/v1',
-      api_address: 'https://api.example.com/v1',
-      channel_id: 7,
-      model_name: 'gpt-test',
-      record_count: 1,
-      prompt_tokens: 10,
-      completion_tokens: 20,
-      quota: 100,
-    })
-
-    assert.equal(result.apiAddress, 'https://api.example.com/v1')
-    assert.equal(result.channelId, 7)
-    assert.equal(result.modelName, 'gpt-test')
-    assert.equal(billDetailBreakdownDimension(result.dimension), undefined)
   })
 })

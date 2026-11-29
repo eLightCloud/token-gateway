@@ -18,16 +18,25 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
 
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { describe, test, expect, vi } from 'vitest'
 
+import { toIntlLocale } from '@/i18n/languages'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 
 import { UsageSnapshotStatePanels } from '../index'
 import type { OrganizationUsageSnapshot } from '../usage-snapshot-api'
+import { useOrganizationUsageUSD } from '../use-organization-usage-usd'
 
 async function renderPanel(props: {
   snapshot?: OrganizationUsageSnapshot
@@ -56,6 +65,30 @@ async function renderPanel(props: {
 }
 
 describe('usage snapshot state panels', () => {
+  test.each([
+    ['en', '$0.000528'],
+    ['zhCN', '$0.000528'],
+    ['zhTW', '$0.000528'],
+    ['fr', '0,000528$'],
+    ['ja', '$0.000528'],
+    ['ru', '0,000528$'],
+    ['vi', '0,000528$'],
+  ])('a recorded quota is displayed as USD in %s', (language, expected) => {
+    const { result } = renderHook(() =>
+      useOrganizationUsageUSD(toIntlLocale(language))
+    )
+    expect(result.current.quota(264).replaceAll(/\s/g, '')).toBe(expected)
+  })
+
+  test('an invalid language still displays recorded quota as USD', () => {
+    const { result } = renderHook(() =>
+      useOrganizationUsageUSD(toIntlLocale('invalid_locale'))
+    )
+    expect(result.current.quota(264).replaceAll(/\s/g, '')).toMatch(
+      /^(?:\$0[.,]000528|0[.,]000528\$)$/
+    )
+  })
+
   test('request failure displays an error and retry instead of empty data', async () => {
     const onRefresh = vi.fn()
     await renderPanel({ error: new Error('connection failed'), onRefresh })
@@ -112,17 +145,11 @@ describe('usage snapshot state panels', () => {
         },
       })
       expect(screen.getByText('Previous results')).toBeTruthy()
-      expect(screen.getByText('¥0.73')).toBeVisible()
+      expect(screen.getByText('$0.0007')).toBeVisible()
+      expect(screen.getByText('Consumption total')).toBeVisible()
       expect(
-        screen.getByText(
-          status === 'building'
-            ? 'Historical amount partially verified. Uncovered records: 1'
-            : 'Records without a historical exchange rate: 1'
-        )
-      ).toBeVisible()
-      expect(
-        screen.getAllByText('Recorded historical CNY amount').length
-      ).toBeGreaterThan(0)
+        screen.queryByText(/historical exchange rate/i)
+      ).not.toBeInTheDocument()
       expect(screen.getByText('Channel usage')).toBeTruthy()
       expect(view.container.querySelector('[data-slot="skeleton"]')).toBeNull()
       if (status === 'building') {
@@ -152,7 +179,7 @@ describe('usage snapshot state panels', () => {
     })
     expect(screen.getByText('Preparing usage statistics...')).toBeVisible()
     expect(screen.getByText(/Prepared slices: 3\/10/)).toBeTruthy()
-    assert.equal(screen.queryByText('Recorded historical CNY amount'), null)
+    assert.equal(screen.queryByText('Consumption total'), null)
   })
 
   test('building notice uses production Chinese resources, preserves the published cutoff and disappears when ready', async () => {
@@ -197,6 +224,8 @@ describe('usage snapshot state panels', () => {
     expect(screen.getByText('正在准备用量统计...')).toBeVisible()
     expect(screen.getByText('处理完成后，本次查询将自动更新。')).toBeVisible()
     expect(screen.getByText('上一版结果')).toBeVisible()
+    expect(screen.getByText('消费合计')).toBeVisible()
+    expect(screen.getByText('$0.0007')).toBeVisible()
     expect(
       screen.getByText('当前展示该范围最近一次已发布的统计结果。')
     ).toBeVisible()
@@ -210,6 +239,8 @@ describe('usage snapshot state panels', () => {
     })
     expect(screen.getByText('Preparing usage statistics...')).toBeVisible()
     expect(screen.getByText('Previous results')).toBeVisible()
+    expect(screen.getByText('Consumption total')).toBeVisible()
+    expect(screen.getByText('$0.0007')).toBeVisible()
     view.rerender(
       <I18nextProvider i18n={view.i18n}>
         <UsageSnapshotStatePanels

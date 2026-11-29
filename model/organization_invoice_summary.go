@@ -21,7 +21,7 @@ const (
 
 	// Version 10 adds delivery acknowledgement and retention evidence. Older
 	// source cursors must not hide late commits or cleared consumption history.
-	OrganizationInvoiceSummaryCalculationVersion = 10
+	OrganizationInvoiceSummaryCalculationVersion = 11
 	organizationInvoiceSummaryStaleAfter         = 2 * time.Minute
 	organizationInvoiceSummaryFailureBackoff     = 30 * time.Second
 )
@@ -44,6 +44,8 @@ type OrganizationInvoicePeriodSummary struct {
 	Priority                    int                              `json:"-"`
 	WalletDependencyPending     bool                             `json:"wallet_dependency_pending"`
 	WalletBuildVersion          int                              `json:"-" gorm:"not null;default:0"`
+	FundingEvidence             []byte                           `json:"-"`
+	FundingCheckedAt            int64                            `json:"-" gorm:"not null;default:0"`
 	Id                          int64                            `json:"id" gorm:"primaryKey"`
 	OrganizationId              int                              `json:"organization_id" gorm:"not null;uniqueIndex:idx_org_invoice_summary_period,priority:1"`
 	PeriodStart                 int64                            `json:"period_start" gorm:"not null;uniqueIndex:idx_org_invoice_summary_period,priority:2"`
@@ -94,6 +96,7 @@ func EnsureOrganizationInvoiceSummaryTables() error {
 		&OrganizationInvoiceUsageShard{},
 		&OrganizationInvoiceModelSet{},
 		&OrganizationInvoiceDayCache{},
+		&OrganizationInvoiceTaskChange{},
 		&OrganizationInvoiceSourceCursor{},
 		&OrganizationInvoiceLogRetention{},
 	); err != nil {
@@ -104,8 +107,12 @@ func EnsureOrganizationInvoiceSummaryTables() error {
 }
 
 func GetOrganizationInvoiceBaseline(organizationId int) (*OrganizationInvoiceBaseline, error) {
+	return getOrganizationInvoiceBaseline(DB, organizationId)
+}
+
+func getOrganizationInvoiceBaseline(db *gorm.DB, organizationId int) (*OrganizationInvoiceBaseline, error) {
 	var baseline OrganizationInvoiceBaseline
-	result := DB.Where("organization_id = ?", organizationId).Limit(1).Find(&baseline)
+	result := db.Where("organization_id = ?", organizationId).Limit(1).Find(&baseline)
 	if result.Error != nil {
 		return nil, result.Error
 	}

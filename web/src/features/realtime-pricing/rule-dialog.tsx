@@ -50,7 +50,6 @@ export function PricingRuleDialog(props: {
     resolver: zodResolver(ruleSchema),
     mode: 'onChange',
   })
-  const [filter, setFilter] = useState('')
   const [discard, setDiscard] = useState(false)
   const model = form.watch('model')
   const selected = form.watch('channel_ids')
@@ -81,9 +80,6 @@ export function PricingRuleDialog(props: {
       })
     }
   }
-  const matching = options.filter((o) =>
-    o.label.toLowerCase().includes(filter.toLowerCase())
-  )
   return (
     <>
       <Dialog
@@ -138,50 +134,6 @@ export function PricingRuleDialog(props: {
             />
           </div>
           <div className='space-y-2'>
-            <Label htmlFor='realtime-channel-search'>
-              {t('Search channels')}
-            </Label>
-            <Input
-              id='realtime-channel-search'
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              disabled={!model}
-            />
-          </div>
-          <div className='flex gap-2'>
-            <Button
-              type='button'
-              variant='outline'
-              disabled={!model}
-              onClick={() =>
-                form.setValue(
-                  'channel_ids',
-                  [
-                    ...new Set([
-                      ...selected,
-                      ...matching.map((c) => Number(c.value)),
-                    ]),
-                  ],
-                  { shouldDirty: true, shouldValidate: true }
-                )
-              }
-            >
-              {t('Select matching channels')}
-            </Button>
-            <Button
-              type='button'
-              variant='outline'
-              onClick={() =>
-                form.setValue('channel_ids', [], {
-                  shouldDirty: true,
-                  shouldValidate: true,
-                })
-              }
-            >
-              {t('Clear')}
-            </Button>
-          </div>
-          <div className='space-y-2'>
             <Label htmlFor='realtime-channels'>
               {t('Applicable channels')}
             </Label>
@@ -193,8 +145,9 @@ export function PricingRuleDialog(props: {
                   id='realtime-channels'
                   placeholder={t('Applicable channels')}
                   disabled={!model}
-                  options={matching}
-                  displayOptions={options}
+                  options={options}
+                  searchByLabel
+                  showTrigger
                   selected={field.value.map(String)}
                   onChange={(values) => field.onChange(values.map(Number))}
                   maxVisibleChips={3}

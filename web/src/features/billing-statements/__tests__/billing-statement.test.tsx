@@ -94,7 +94,8 @@ test.each(['agent', 'platform'] as const)(
         expect.stringContaining(
           'request_id=original&as_of=1791068400&version=fixture-version'
         ),
-        expect.any(AbortSignal)
+        expect.any(AbortSignal),
+        undefined
       )
     )
   }

@@ -378,6 +378,19 @@ func TestChatRelayReceipt(t *testing.T) {
 	}
 	require.NoError(t, model.DB.First(&user, user.Id).Error)
 	assert.EqualValues(t, 80, 100000-user.Quota)
+	var walletMovements []model.WalletMovement
+	require.NoError(t, model.DB.Where("user_id = ?", user.Id).Find(&walletMovements).Error)
+	var walletDelta int64
+	walletOperations := make(map[string]bool, len(walletMovements))
+	for _, movement := range walletMovements {
+		walletDelta += movement.Delta
+		walletOperations[movement.OperationID] = true
+	}
+	assert.EqualValues(t, -80, walletDelta)
+	for _, log := range logs {
+		require.NotNil(t, log.BillingOperationId)
+		assert.True(t, walletOperations[*log.BillingOperationId])
+	}
 	require.NoError(t, model.DB.First(&firstToken, firstToken.Id).Error)
 	require.NoError(t, model.DB.First(&secondToken, secondToken.Id).Error)
 	assert.EqualValues(t, 70, 10000-firstToken.RemainQuota)

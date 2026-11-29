@@ -39,8 +39,8 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { BillingDiscountDetail } from '@/components/billing/billing-discount'
-import { BillingDisplayAmount } from '@/components/billing/billing-display-amount'
 import { BillingFilterPanel } from '@/components/billing/billing-filter-panel'
+import { BillingPeriodControls } from '@/components/billing/billing-period-controls'
 import { formatHistoricalCNY } from '@/components/billing/historical-billing'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
@@ -78,14 +78,15 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import {
-  BillingExportButton,
-  type BillingExportReport,
-} from '@/features/billing-export/report-export-button'
+import type { BillingExportReport } from '@/features/billing-export/report-export-button'
 import { RealtimePricingEditor } from '@/features/realtime-pricing/editor'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatBillQuota } from '@/lib/billing-amount'
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
+import {
+  beijingDateStartToUnix,
+  formatTimestampInBeijingTime,
+  getBeijingMonthToDateRange,
+  unixTimestampToBeijingDateInput,
+} from '@/lib/beijing-time'
 import {
   formatNumber,
   formatPercent,
@@ -119,10 +120,6 @@ import {
   updateCurrentOrganizationMemberBillingStart,
   updateAdminOrganizationMemberBillingStart,
 } from './api'
-import {
-  formatTimestampInBeijingTime,
-  unixTimestampToBeijingDateInput,
-} from './beijing-time'
 import { organizationUsageExportScope } from './billing-export-reports'
 import { canViewOrganizationBillingChannels } from './billing-visibility'
 import { FilterDraftNotice } from './filter-draft-notice'
@@ -131,9 +128,13 @@ import {
   searchOrganizationMemberCandidates,
   type OrganizationMemberCandidate,
 } from './member-candidates'
+import {
+  OrganizationBillingPeriodBar,
+  OrganizationPeriodToolbar,
+  OrganizationUsagePeriodActions,
+} from './organization-billing-period-bar'
 import { OrganizationRecalculateButton } from './organization-recalculate-button'
 import { OrganizationUsageBuildNotice } from './organization-usage-build-notice'
-import { OrganizationReportPeriodControls } from './report-period-controls'
 import {
   ORGANIZATION_STATUS_DISABLED,
   ORGANIZATION_STATUS_ENABLED,
@@ -149,14 +150,14 @@ import {
   type OrganizationTrendRow,
   type OrganizationUsageParams,
 } from './types'
-import { getBeijingUsageDefaultRange } from './usage-default-range'
 import {
   buildUsageSnapshotExportUrl,
   type OrganizationUsageLogItem,
   type OrganizationUsageSnapshot,
 } from './usage-snapshot-api'
 import { useOrganizationUsageQuery } from './use-organization-usage-query'
-import { dateToUnix, type useUsageFilters } from './use-usage-filters'
+import { useOrganizationUsageUSD } from './use-organization-usage-usd'
+import type { useUsageFilters } from './use-usage-filters'
 
 const ROLE_OPTIONS: OrganizationRole[] = ['admin', 'member']
 type OrganizationDetailTab =
@@ -307,14 +308,12 @@ function FieldLabel({
 function BillingStatCard({
   label,
   value,
-  description,
   icon: Icon,
   iconTone,
   emphasis,
 }: {
   label: string
   value: string
-  description?: string
   icon: LucideIcon
   iconTone: IconBadgeTone
   emphasis?: boolean
@@ -342,11 +341,6 @@ function BillingStatCard({
       >
         {value}
       </div>
-      {description ? (
-        <div className='text-muted-foreground mt-0.5 text-xs'>
-          {description}
-        </div>
-      ) : null}
     </div>
   )
 }
@@ -512,6 +506,8 @@ export function UsageFilters({
   recalculateAction,
   showMemberFilter,
   showChannelFilter,
+  alwaysVisible,
+  organizationMembers,
 }: {
   filters: ReturnType<typeof useUsageFilters>
   appliedParams?: OrganizationUsageParams
@@ -526,15 +522,29 @@ export function UsageFilters({
   recalculateAction?: React.ReactNode
   showMemberFilter: boolean
   showChannelFilter: boolean
+  alwaysVisible?: boolean
+  organizationMembers?: OrganizationMember[]
 }) {
   const { t } = useTranslation()
+  const memberOptionsLoading = optionsLoading && !organizationMembers
   const memberOptions = useMemo(() => {
-    return [...(options?.members ?? [])].sort((a, b) =>
+    const names = new Map(
+      options?.members.map((member) => [member.user_id, member.username])
+    )
+    for (const member of organizationMembers ?? []) {
+      if (member.username || !names.has(member.user_id)) {
+        names.set(member.user_id, member.username)
+      }
+    }
+    return Array.from(names, ([user_id, username]) => ({
+      user_id,
+      username,
+    })).sort((a, b) =>
       (a.username || String(a.user_id)).localeCompare(
         b.username || String(b.user_id)
       )
     )
-  }, [options?.members])
+  }, [options?.members, organizationMembers])
   const modelOptions = useMemo(
     () =>
       [...(options?.models ?? [])]
@@ -552,6 +562,149 @@ export function UsageFilters({
         )
       )
   }, [options?.channels, showChannelFilter])
+  const periodControls = (
+    <BillingPeriodControls
+      range={filters}
+      currentMonth={getBeijingMonthToDateRange()}
+    />
+  )
+  const filterFields = (
+    <div
+      className={
+        alwaysVisible
+          ? 'mt-2 grid max-w-xl items-end gap-2 sm:grid-cols-2'
+          : 'grid items-end gap-2 sm:grid-cols-2 lg:grid-cols-4'
+      }
+    >
+      {!alwaysVisible && periodControls}
+      {showMemberFilter ? (
+        <FieldLabel label={t('User')}>
+          <NativeSelect
+            className='w-full'
+            value={filters.userId}
+            disabled={memberOptionsLoading}
+            onChange={(event) => {
+              filters.setUserId(event.target.value)
+            }}
+          >
+            {memberOptionsLoading ? (
+              <NativeSelectOption value=''>
+                {t('Preparing usage statistics...')}
+              </NativeSelectOption>
+            ) : (
+              <NativeSelectOption value=''>{t('All')}</NativeSelectOption>
+            )}
+            {memberOptions.map((row) => (
+              <NativeSelectOption key={row.user_id} value={row.user_id}>
+                {row.username || `${t('User')} #${row.user_id}`}
+              </NativeSelectOption>
+            ))}
+            {filters.userId &&
+            !memberOptions.some(
+              (row) => String(row.user_id) === filters.userId
+            ) ? (
+              <NativeSelectOption value={filters.userId}>
+                {t('User')} #{filters.userId}
+              </NativeSelectOption>
+            ) : null}
+          </NativeSelect>
+        </FieldLabel>
+      ) : null}
+      <FieldLabel label={t('Model')}>
+        <NativeSelect
+          className='w-full'
+          value={filters.modelName}
+          disabled={optionsLoading}
+          onChange={(event) => {
+            filters.setModelName(event.target.value)
+          }}
+        >
+          {optionsLoading ? (
+            <NativeSelectOption value=''>
+              {t('Preparing usage statistics...')}
+            </NativeSelectOption>
+          ) : (
+            <NativeSelectOption value=''>{t('All')}</NativeSelectOption>
+          )}
+          {modelOptions.map((row) => (
+            <NativeSelectOption key={row.model_name} value={row.model_name}>
+              {row.model_name}
+            </NativeSelectOption>
+          ))}
+          {filters.modelName &&
+          !modelOptions.some((row) => row.model_name === filters.modelName) ? (
+            <NativeSelectOption value={filters.modelName}>
+              {filters.modelName}
+            </NativeSelectOption>
+          ) : null}
+        </NativeSelect>
+      </FieldLabel>
+      {showChannelFilter ? (
+        <FieldLabel label={t('Channel')}>
+          <NativeSelect
+            className='w-full'
+            value={filters.channelId}
+            disabled={optionsLoading}
+            onChange={(event) => {
+              filters.setChannelId(event.target.value)
+            }}
+          >
+            {optionsLoading ? (
+              <NativeSelectOption value=''>
+                {t('Preparing usage statistics...')}
+              </NativeSelectOption>
+            ) : (
+              <NativeSelectOption value=''>{t('All')}</NativeSelectOption>
+            )}
+            {channelOptions.map((row) => (
+              <NativeSelectOption key={row.channel_id} value={row.channel_id}>
+                {row.channel_name || `${t('Channel')} ${row.channel_id}`}
+              </NativeSelectOption>
+            ))}
+            {filters.channelId &&
+            !channelOptions.some(
+              (row) => String(row.channel_id) === filters.channelId
+            ) ? (
+              <NativeSelectOption value={filters.channelId}>
+                {t('Channel')} #{filters.channelId}
+              </NativeSelectOption>
+            ) : null}
+          </NativeSelect>
+        </FieldLabel>
+      ) : null}
+    </div>
+  )
+  const actions = (
+    <OrganizationUsagePeriodActions
+      isDateRangeValid={filters.isDateRangeValid}
+      onRefresh={onRefresh}
+      hasChanges={hasChanges}
+      isRefreshing={isRefreshing}
+      recalculateAction={recalculateAction}
+      exportReport={exportReport}
+    />
+  )
+  const status = <FilterDraftNotice visible={Boolean(hasChanges)} />
+  const directoryError = optionsError ? (
+    <ErrorState
+      description={optionsError.message}
+      onRetry={onRetry ?? onRefresh}
+    />
+  ) : null
+
+  if (alwaysVisible) {
+    return (
+      <OrganizationPeriodToolbar
+        periodControls={periodControls}
+        actions={actions}
+        status={status}
+      >
+        {directoryError}
+        {filterFields}
+      </OrganizationPeriodToolbar>
+    )
+  }
+
   const appliedStart = appliedParams?.start_timestamp
   const appliedEnd = appliedParams?.end_timestamp
   const dateRange =
@@ -568,171 +721,20 @@ export function UsageFilters({
           appliedParams?.channel,
         ].filter(Boolean).length
       }
-      status={<FilterDraftNotice visible={Boolean(hasChanges)} />}
-      actions={
-        <>
-          <Button
-            variant='outline'
-            size='sm'
-            onClick={onRefresh}
-            disabled={!filters.isDateRangeValid || isRefreshing}
-            aria-busy={isRefreshing}
-          >
-            <RefreshCw />
-            {t('Query')}
-          </Button>
-          {recalculateAction}
-          <BillingExportButton
-            report={exportReport}
-            disabled={!filters.isDateRangeValid || hasChanges || isRefreshing}
-          />
-        </>
-      }
+      status={status}
+      actions={actions}
     >
-      {optionsError ? (
-        <ErrorState
-          description={optionsError.message}
-          onRetry={onRetry ?? onRefresh}
-        />
-      ) : null}
-      <div className='grid items-end gap-2 sm:grid-cols-2 lg:grid-cols-4'>
-        <OrganizationReportPeriodControls
-          range={filters}
-          currentMonth={getBeijingUsageDefaultRange()}
-        />
-        {showMemberFilter ? (
-          <FieldLabel label={t('User')}>
-            <NativeSelect
-              className='w-full'
-              value={filters.userId}
-              disabled={optionsLoading}
-              onChange={(event) => {
-                filters.setUserId(event.target.value)
-              }}
-            >
-              {optionsLoading ? (
-                <NativeSelectOption value=''>
-                  {t('Preparing usage statistics...')}
-                </NativeSelectOption>
-              ) : (
-                <NativeSelectOption value=''>{t('All')}</NativeSelectOption>
-              )}
-              {memberOptions.map((row) => (
-                <NativeSelectOption key={row.user_id} value={row.user_id}>
-                  {row.username || `${t('User')} #${row.user_id}`}
-                </NativeSelectOption>
-              ))}
-              {filters.userId &&
-              !memberOptions.some(
-                (row) => String(row.user_id) === filters.userId
-              ) ? (
-                <NativeSelectOption value={filters.userId}>
-                  {t('User')} #{filters.userId}
-                </NativeSelectOption>
-              ) : null}
-            </NativeSelect>
-          </FieldLabel>
-        ) : null}
-        <FieldLabel label={t('Model')}>
-          <NativeSelect
-            className='w-full'
-            value={filters.modelName}
-            disabled={optionsLoading}
-            onChange={(event) => {
-              filters.setModelName(event.target.value)
-            }}
-          >
-            {optionsLoading ? (
-              <NativeSelectOption value=''>
-                {t('Preparing usage statistics...')}
-              </NativeSelectOption>
-            ) : (
-              <NativeSelectOption value=''>{t('All')}</NativeSelectOption>
-            )}
-            {modelOptions.map((row) => (
-              <NativeSelectOption key={row.model_name} value={row.model_name}>
-                {row.model_name}
-              </NativeSelectOption>
-            ))}
-            {filters.modelName &&
-            !modelOptions.some(
-              (row) => row.model_name === filters.modelName
-            ) ? (
-              <NativeSelectOption value={filters.modelName}>
-                {filters.modelName}
-              </NativeSelectOption>
-            ) : null}
-          </NativeSelect>
-        </FieldLabel>
-        {showChannelFilter ? (
-          <FieldLabel label={t('Channel')}>
-            <NativeSelect
-              className='w-full'
-              value={filters.channelId}
-              disabled={optionsLoading}
-              onChange={(event) => {
-                filters.setChannelId(event.target.value)
-              }}
-            >
-              {optionsLoading ? (
-                <NativeSelectOption value=''>
-                  {t('Preparing usage statistics...')}
-                </NativeSelectOption>
-              ) : (
-                <NativeSelectOption value=''>{t('All')}</NativeSelectOption>
-              )}
-              {channelOptions.map((row) => (
-                <NativeSelectOption key={row.channel_id} value={row.channel_id}>
-                  {row.channel_name || `${t('Channel')} ${row.channel_id}`}
-                </NativeSelectOption>
-              ))}
-              {filters.channelId &&
-              !channelOptions.some(
-                (row) => String(row.channel_id) === filters.channelId
-              ) ? (
-                <NativeSelectOption value={filters.channelId}>
-                  {t('Channel')} #{filters.channelId}
-                </NativeSelectOption>
-              ) : null}
-            </NativeSelect>
-          </FieldLabel>
-        ) : null}
-      </div>
+      {directoryError}
+      {filterFields}
     </BillingFilterPanel>
   )
 }
 
 function SummaryGrid({ summary }: { summary?: OrganizationSummary }) {
-  const { t } = useTranslation()
-  const history = summary?.historical_amounts
-  const coverage = summary?.historical_amount_coverage
-  let historicalDescription = history
-    ? t('Records without a historical exchange rate: {{count}}', {
-        count: history.missing,
-      })
-    : t('Historical exchange rate unavailable')
-  if (coverage?.status === 'complete') {
-    historicalDescription = t(
-      'Historical amount fully verified: {{count}} records',
-      {
-        count: coverage.verified,
-      }
-    )
-  } else if (coverage?.status === 'partial') {
-    historicalDescription = t(
-      'Historical amount partially verified. Uncovered records: {{count}}',
-      {
-        count: coverage.missing,
-      }
-    )
-  } else if (coverage?.status === 'unavailable') {
-    historicalDescription = t(
-      'Historical amount unavailable. Uncovered records: {{count}}',
-      {
-        count: coverage.missing,
-      }
-    )
-  }
+  const { t, i18n } = useTranslation()
+  const usd = useOrganizationUsageUSD(
+    toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  )
   const items = [
     {
       label: t('Requests'),
@@ -741,12 +743,8 @@ function SummaryGrid({ summary }: { summary?: OrganizationSummary }) {
       iconTone: 'chart-1' as IconBadgeTone,
     },
     {
-      label: t('Recorded historical amount'),
-      value:
-        history && (history.recorded > 0 || summary?.request_count === 0)
-          ? formatHistoricalCNY(history.consume_cny)
-          : '—',
-      description: historicalDescription,
+      label: t('Consumption total'),
+      value: summary ? usd.quota(summary.total_quota) : '—',
       icon: Wallet,
       iconTone: 'primary' as IconBadgeTone,
       emphasis: true,
@@ -778,7 +776,6 @@ function SummaryGrid({ summary }: { summary?: OrganizationSummary }) {
           key={item.label}
           label={item.label}
           value={item.value}
-          description={item.description}
           icon={item.icon}
           iconTone={item.iconTone}
           emphasis={item.emphasis}
@@ -828,7 +825,8 @@ function formatQuotaShare(rowQuota: number, totalQuota?: number) {
 
 function formatPricingSnapshot(
   row: OrganizationDimensionRow,
-  t: (key: string) => string
+  t: (key: string) => string,
+  formatUSD: (amount: number) => string
 ) {
   const pricing = row.pricing
   if (!pricing) return '-'
@@ -836,7 +834,7 @@ function formatPricingSnapshot(
     return t('Tiered')
   }
   if (pricing.quota_type === 1) {
-    return `${t('Fixed price')} ${formatBillingCurrencyFromUSD(pricing.model_price)}`
+    return `${t('Fixed price')} ${formatUSD(pricing.model_price)}`
   }
   return `${t('Ratio')} ${formatNumber(pricing.model_ratio)}`
 }
@@ -847,7 +845,10 @@ function DimensionTable(props: {
   totalQuota?: number
   showPricing?: boolean
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const usd = useOrganizationUsageUSD(
+    toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  )
   return (
     <div className='overflow-x-auto'>
       <Table>
@@ -858,9 +859,7 @@ function DimensionTable(props: {
             <TableHead className='text-right'>{t('Share')}</TableHead>
             <TableHead className='text-right'>{t('Requests')}</TableHead>
             <TableHead className='text-right'>{t('Input Tokens')}</TableHead>
-            <TableHead className='text-right'>
-              {t('Output Tokens')}
-            </TableHead>
+            <TableHead className='text-right'>{t('Output Tokens')}</TableHead>
             <TableHead className='text-right'>{t('Tokens')}</TableHead>
             {props.showPricing ? (
               <TableHead>{t('Current pricing')}</TableHead>
@@ -908,7 +907,7 @@ function DimensionTable(props: {
                 </TableCell>
                 {props.showPricing ? (
                   <TableCell className='whitespace-nowrap'>
-                    {formatPricingSnapshot(row, t)}
+                    {formatPricingSnapshot(row, t, usd.amount)}
                   </TableCell>
                 ) : null}
               </TableRow>
@@ -1088,6 +1087,7 @@ function UsageLogCursorTable(props: {
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const usd = useOrganizationUsageUSD(locale)
   return (
     <Table>
       {props.previewTruncated ? (
@@ -1106,6 +1106,9 @@ function UsageLogCursorTable(props: {
             {t('Recorded consumption amount')}
           </TableHead>
           <TableHead className='text-right'>{t('Customer discount')}</TableHead>
+          <TableHead className='text-right'>
+            {t('Historical CNY amount')}
+          </TableHead>
           <TableHead className='text-right'>{t('Input Tokens')}</TableHead>
           <TableHead className='text-right'>{t('Output Tokens')}</TableHead>
         </TableRow>
@@ -1121,18 +1124,20 @@ function UsageLogCursorTable(props: {
             </TableCell>
             <TableCell>{row.model_name || '-'}</TableCell>
             <TableCell className='text-right whitespace-nowrap tabular-nums'>
-              <BillingDisplayAmount
-                quota={row.quota}
-                snapshot={row.money_snapshot}
-              />
+              {usd.quota(row.quota)}
             </TableCell>
             <TableCell className='text-right'>
               <BillingDiscountDetail
                 price={row.pricing}
                 status={row.pricing_status}
                 kind='consume'
-                format={(quota) => formatBillQuota(quota, locale)}
+                format={usd.quota}
               />
+            </TableCell>
+            <TableCell className='text-right'>
+              {row.money_snapshot
+                ? formatHistoricalCNY(row.money_snapshot.amount)
+                : t('Historical exchange rate unavailable')}
             </TableCell>
             <TableCell className='text-right whitespace-nowrap tabular-nums'>
               {formatNumber(row.prompt_tokens)}
@@ -1142,7 +1147,7 @@ function UsageLogCursorTable(props: {
             </TableCell>
           </TableRow>
         ))}
-        {!props.rows?.length ? <EmptyTableRow colSpan={7} /> : null}
+        {!props.rows?.length ? <EmptyTableRow colSpan={8} /> : null}
       </TableBody>
     </Table>
   )
@@ -1512,7 +1517,9 @@ function BillingStartAdjustDialog({
     },
   })
 
-  const candidate = candidateDate ? (dateToUnix(candidateDate) ?? 0) : 0
+  const candidate = candidateDate
+    ? (beijingDateStartToUnix(candidateDate) ?? 0)
+    : 0
   const conflict = Boolean(preview?.conflict)
   const previewMatches = preview?.candidate_billing_start === candidate
   const canApply = Boolean(preview) && previewMatches && !conflict
@@ -2093,7 +2100,7 @@ export function OrganizationLogsPage() {
             ) : (
               <UsageLogCursorTable
                 rows={logsData?.items}
-                  previewTruncated={logsData?.preview_truncated}
+                previewTruncated={logsData?.preview_truncated}
               />
             )}
             <CursorPager
@@ -2533,16 +2540,9 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
       ) : null}
       {tab === 'billing' ? (
         <div className='space-y-4'>
-          <UsageFilters
-            filters={filters}
-            appliedParams={usage.appliedParams}
-            options={directoryOptions}
-            optionsLoading={directoryLoading}
-            optionsError={directoryError}
-            showMemberFilter
-            showChannelFilter
+          <OrganizationBillingPeriodBar
+            range={filters}
             onRefresh={usage.refresh}
-            onRetry={usage.retry}
             hasChanges={usage.hasChanges}
             isRefreshing={usage.isRefreshing}
             recalculateAction={
@@ -2601,9 +2601,11 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
       {tab === 'logs' ? (
         <div className='space-y-4'>
           <UsageFilters
+            alwaysVisible
             filters={filters}
             appliedParams={usage.appliedParams}
             options={directoryOptions}
+            organizationMembers={membersQuery.data?.data}
             optionsLoading={directoryLoading}
             optionsError={directoryError}
             showMemberFilter
@@ -2642,7 +2644,7 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
             ) : (
               <UsageLogCursorTable
                 rows={logsData?.items}
-                  previewTruncated={logsData?.preview_truncated}
+                previewTruncated={logsData?.preview_truncated}
               />
             )}
             <CursorPager

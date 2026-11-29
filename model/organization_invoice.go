@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	OrganizationInvoiceTimezone                   = "Asia/Shanghai"
+	OrganizationInvoiceTimezone                   = common.BeijingTimezone
 	organizationInvoiceMaxMonths                  = 24
 	organizationInvoiceFallbackCategoryPrefix     = "model."
 	OrganizationInvoiceGenerationStatusGenerating = "generating"
@@ -22,7 +22,7 @@ const (
 	OrganizationInvoiceGenerationStatusOutOfScope = "out_of_scope"
 )
 
-var organizationInvoiceLocation = time.FixedZone(OrganizationInvoiceTimezone, 8*60*60)
+var organizationInvoiceLocation = common.BeijingBillingLocation
 
 // OrganizationBillingSettlementRule preserves the retired settings table for historical audits.
 type OrganizationBillingSettlementRule struct {
@@ -101,9 +101,8 @@ type OrganizationInvoice struct {
 	ModelRows               []OrganizationInvoiceModelRow      `json:"model_rows"`
 	GrossTotalQuota         int64                              `json:"gross_total_quota"`
 	GrossTotalAmountUSD     string                             `json:"gross_total_amount_usd"`
-	// Build reports the blocking month, stage, and coarse progress while the
-	// requested snapshot itself is still generating (typically an earlier
-	// dependency month). It is nil on ready responses.
+	// Build reports the period, stage and progress of pending work. A ready
+	// daily preview can carry the build of its replacement publication.
 	Build *OrganizationInvoiceBuildInfo `json:"build,omitempty"`
 }
 

@@ -6,6 +6,8 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BillingFilterPanel } from '@/components/billing/billing-filter-panel'
+import { BillingPeriodControls } from '@/components/billing/billing-period-controls'
+import { useBillingDateRange } from '@/components/billing/use-billing-date-range'
 import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -20,27 +22,22 @@ import { BillingExportButton } from '@/features/billing-export/report-export-but
 import { BillingDailyPilot } from '@/features/billing-statements/billing-daily-pilot'
 import { BillingStatement } from '@/features/billing-statements/billing-statement'
 import {
+  beijingDateEndExclusiveToUnix,
+  beijingDateStartToUnix,
+  getBeijingMonthToDateRange,
   getBeijingMonthUnixRange,
   unixTimestampToBeijingDateInput,
-} from '@/features/organizations/beijing-time'
-import { OrganizationReportPeriodControls } from '@/features/organizations/report-period-controls'
-import { getBeijingUsageDefaultRange } from '@/features/organizations/usage-default-range'
-import { useUsageDateRange } from '@/features/organizations/use-usage-date-range'
-import {
-  dateToUnix,
-  unixEndOfDate,
-} from '@/features/organizations/use-usage-filters'
+} from '@/lib/beijing-time'
 
 import { billKeys, getBillGroups, getBillSummary } from './api'
 import { BillDetailsDrawer } from './components/bill-details-drawer'
 import { BillFilterBar } from './components/bill-filter-bar'
 import { BillGroupsTable } from './components/bill-groups'
+import { BillPerspectiveNav } from './components/bill-perspective-nav'
 import { BillSummaryPanel } from './components/bill-summary'
-import {
-  BILL_DEFAULT_PAGE_SIZE,
-  BILL_DIMENSIONS,
-  BILL_PERSPECTIVES,
-} from './constants'
+import { ChannelBillPage } from './components/channel-bill-page'
+import { CustomerBillPage } from './components/customer-bill-page'
+import { BILL_DEFAULT_PAGE_SIZE, BILL_DIMENSIONS } from './constants'
 import { reconciliationExportReport } from './export-report'
 import type {
   BillDimension,
@@ -54,7 +51,6 @@ const route = getRouteApi('/_authenticated/reconciliation/')
 
 function defaultDimension(perspective: BillPerspective): BillDimension {
   if (perspective === 'customer') return 'user'
-  if (perspective === 'api_address') return 'upstream_channel'
   return 'channel'
 }
 
@@ -85,12 +81,27 @@ function QueryErrorState(props: { onRetry: () => void }) {
 }
 
 export function Reconciliation() {
+  const search = route.useSearch()
+  if (search.perspective === 'upstream') return <ChannelBillPage />
+  if (
+    search.view === 'logs' ||
+    (search.perspective && search.perspective !== 'customer')
+  ) {
+    return <ReconciliationLogs />
+  }
+  return <CustomerBillPage />
+}
+
+function ReconciliationLogs() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const search = route.useSearch()
-  const currentMonth = getBeijingUsageDefaultRange()
+  const currentMonth = getBeijingMonthToDateRange()
   const monthBounds = getBeijingMonthUnixRange()
-  const perspective = (search.perspective ?? 'customer') as BillPerspective
+  const perspective =
+    search.perspective === 'upstream' ? 'upstream' : 'customer'
+  let perspectiveTitle = t('Recorded log details')
+  if (perspective === 'upstream') perspectiveTitle = t('Channel bill')
   const allowedDimensions = BILL_DIMENSIONS[perspective].map(
     (item) => item.value
   )
@@ -103,7 +114,7 @@ export function Reconciliation() {
     startTimestamp: search.start ?? monthBounds.startTimestamp,
     endTimestamp:
       search.end ??
-      unixEndOfDate(currentMonth.endDate) ??
+      beijingDateEndExclusiveToUnix(currentMonth.endDate) ??
       monthBounds.endTimestamp + 1,
     perspective,
     dimension,
@@ -111,22 +122,21 @@ export function Reconciliation() {
     organizationId: search.organizationId,
     modelName: search.modelName,
     channelId: search.channelId,
-    apiAddress: undefined,
     requestId: search.requestId,
     page: search.page ?? 1,
     pageSize: BILL_DEFAULT_PAGE_SIZE,
   }
   const [showConfirmed, setShowConfirmed] = useState(false)
   const [requestDirty, setRequestDirty] = useState(false)
-  const period = useUsageDateRange({
+  const period = useBillingDateRange({
     initialRange: {
       startDate: unixTimestampToBeijingDateInput(filters.startTimestamp),
       endDate: unixTimestampToBeijingDateInput(filters.endTimestamp - 1),
     },
     required: true,
   })
-  const start = dateToUnix(period.startDate)
-  const end = unixEndOfDate(period.endDate)
+  const start = beijingDateStartToUnix(period.startDate)
+  const end = beijingDateEndExclusiveToUnix(period.endDate)
   const datesDirty =
     start !== filters.startTimestamp || end !== filters.endTimestamp
   const validPeriod =
@@ -154,6 +164,8 @@ export function Reconciliation() {
       search: {
         start: next.startTimestamp,
         end: next.endTimestamp,
+        view: next.perspective === 'customer' ? 'logs' : undefined,
+        customerId: search.customerId,
         perspective:
           next.perspective === 'customer' ? undefined : next.perspective,
         dimension:
@@ -171,6 +183,17 @@ export function Reconciliation() {
   }
 
   const changePerspective = (nextPerspective: BillPerspective) => {
+    if (nextPerspective === 'customer') {
+      void navigate({
+        to: '/reconciliation',
+        search: {
+          start: filters.startTimestamp,
+          end: filters.endTimestamp,
+          customerId: search.customerId,
+        },
+      })
+      return
+    }
     setSelectedGroup(undefined)
     updateFilters({
       perspective: nextPerspective,
@@ -184,16 +207,10 @@ export function Reconciliation() {
     void Promise.all([summaryQuery.refetch(), groupsQuery.refetch()])
   }
 
-  let perspectiveNote = t(
-    'API addresses use current channel configuration, not historical snapshots.'
-  )
-  if (perspective === 'customer') {
-    perspectiveNote = t('Refunds reduce the customer net bill.')
-  } else if (perspective === 'upstream') {
-    perspectiveNote = t(
-      'Channel usage is recorded consumption, not provider cost.'
-    )
-  }
+  const perspectiveNote =
+    perspective === 'customer'
+      ? t('Refunds reduce the customer net bill.')
+      : t('Channel usage is recorded consumption, not provider cost.')
   const displayedPeriod = `${unixTimestampToBeijingDateInput(filters.startTimestamp)} – ${unixTimestampToBeijingDateInput(filters.endTimestamp - 1)}`
   const activeFilterCount = [
     filters.billType !== 'all',
@@ -219,6 +236,7 @@ export function Reconciliation() {
               initial={{
                 start: unixTimestampToBeijingDateInput(filters.startTimestamp),
                 end: unixTimestampToBeijingDateInput(filters.endTimestamp - 1),
+                customer: search.customerId ? String(search.customerId) : '',
                 request: filters.requestId ?? '',
                 model: filters.modelName ?? '',
               }}
@@ -232,7 +250,7 @@ export function Reconciliation() {
 
   return (
     <SectionPageLayout fixedContent>
-      <SectionPageLayout.Title>{t('Customer bill')}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>{perspectiveTitle}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         {perspective === 'customer' ? (
           <Button variant='outline' onClick={() => setShowConfirmed(true)}>
@@ -263,22 +281,10 @@ export function Reconciliation() {
               dateRange={displayedPeriod}
               activeCount={activeFilterCount}
               leading={
-                <div className='border-border flex max-w-full flex-wrap rounded-lg border p-0.5'>
-                  {BILL_PERSPECTIVES.map((item) => (
-                    <Button
-                      key={item.value}
-                      type='button'
-                      size='sm'
-                      variant={
-                        perspective === item.value ? 'secondary' : 'ghost'
-                      }
-                      aria-pressed={perspective === item.value}
-                      onClick={() => changePerspective(item.value)}
-                    >
-                      {t(item.labelKey)}
-                    </Button>
-                  ))}
-                </div>
+                <BillPerspectiveNav
+                  value={search.view === 'logs' ? undefined : perspective}
+                  onChange={changePerspective}
+                />
               }
               actions={
                 <Button
@@ -310,7 +316,7 @@ export function Reconciliation() {
                 ) : null
               }
             >
-              <OrganizationReportPeriodControls
+              <BillingPeriodControls
                 range={period}
                 currentMonth={currentMonth}
                 compact

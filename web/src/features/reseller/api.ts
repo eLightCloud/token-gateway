@@ -95,6 +95,8 @@ export type BillingRow = {
   id: number
   request_id: string
   original_operation_id: string
+  operation_id?: string
+  refund_number?: string
   usage: Record<string, number> | null
   customer_ratio: string
   agent_ratio: string

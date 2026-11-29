@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/model"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -237,18 +238,49 @@ func TestOrganizationReviewKeepsIndependentSectionsWhenDiscountsFail(t *testing.
 		ExpenseCoverage: model.OrganizationInvoiceExpenseCoverage{TotalRows: 4},
 		Discounts: &model.OrganizationInvoiceDiscounts{
 			Status: "unavailable", Reason: "source_read_failed", RawRows: 4, RefundsAvailable: true,
-			Refunds:                []model.OrganizationInvoiceRefundRow{{RequestID: "refund-proof", Kind: "settled", Quota: -5}},
+			Refunds:                []model.OrganizationInvoiceRefundRow{{RequestID: "refund-proof", Kind: "settled", Quota: -5, HistoricalCNY: "-0.000070"}},
 			FundingBridgeAvailable: true,
 			FundingBridge:          []model.OrganizationInvoiceFundingBridgeRow{{Reference: "funding-proof", Kind: "topup", Quota: 10}},
 		},
 	}
 	var buf bytes.Buffer
 	writer := csv.NewWriter(&buf)
-	require.NoError(t, writeOrganizationInvoiceDeliveryControls(writer, invoice, func(int64) string { return "0.000000" }, nil))
+	require.NoError(t, writeOrganizationInvoiceDeliveryControls(writer, invoice, func(int64) string { return "0.000000" }, nil, model.OrganizationInvoiceLegacyExportFormat))
 	writer.Flush()
 	require.NoError(t, writer.Error())
 	assert.Contains(t, buf.String(), "优惠覆盖,不可用")
 	assert.Contains(t, buf.String(), "优惠覆盖说明,证据读取失败")
 	assert.Contains(t, buf.String(), "refund-proof")
 	assert.Contains(t, buf.String(), "funding-proof")
+
+	buf.Reset()
+	writer = csv.NewWriter(&buf)
+	archive := &model.OrganizationInvoiceArchive{Number: "official-invoice", Format: model.OrganizationInvoiceExportFormat}
+	amount := func(quota int64) string {
+		return decimal.NewFromInt(quota).Div(decimal.NewFromInt(500000)).StringFixed(6)
+	}
+	require.NoError(t, writeOrganizationInvoiceDeliveryControls(writer, invoice, amount, archive, archive.Format))
+	writer.Flush()
+	require.NoError(t, writer.Error())
+	assert.Contains(t, buf.String(), "正式账单")
+	assert.Contains(t, buf.String(), "优惠金额（账单 USD）,\n")
+	assert.Contains(t, buf.String(), "优惠缺少凭据笔数,4")
+	assert.Contains(t, buf.String(), "refund-proof,已关联结算后退款,-0.000010\n")
+	assert.Contains(t, buf.String(), "funding-proof,充值,0.000020")
+	assert.NotContains(t, buf.String(), "CNY")
+	assert.NotContains(t, buf.String(), "历史优惠无法核对")
+
+	invoice.Discounts.Status = "partial"
+	invoice.Discounts.Rows = []model.OrganizationInvoiceDiscountRow{{
+		Model: "verified-zero", Source: "system", Ratio: 1_000_000, Records: 1, Base: 500, Charged: 500,
+	}}
+	buf.Reset()
+	writer = csv.NewWriter(&buf)
+	require.NoError(t, writeOrganizationInvoiceDeliveryControls(writer, invoice, amount, archive, archive.Format))
+	writer.Flush()
+	require.NoError(t, writer.Error())
+	assert.Contains(t, buf.String(), "优惠金额（账单 USD）,0.000000,计价说明,优惠金额仅含可核对的消费")
+	assert.Contains(t, buf.String(), "优惠缺少凭据笔数,3")
+	assert.Contains(t, buf.String(), "# 计价详情\n账号,模型,计价来源,约定倍率")
+	assert.Contains(t, buf.String(), "verified-zero,基础计价,1,0.001000,0.000000,0.001000\n")
 }

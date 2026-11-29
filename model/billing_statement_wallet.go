@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,7 +12,11 @@ import (
 
 func readPersonalWalletStatement(main, logs *gorm.DB, f BillingStatementFilter, result *BillingStatement) error {
 	var user User
-	if err := main.Select("id", "quota").First(&user, f.Viewer).Error; err != nil {
+	userQuery := main.Select("id", "quota")
+	if f.View == BillingStatementPlatform {
+		userQuery = userQuery.Unscoped()
+	}
+	if err := userQuery.First(&user, f.Viewer).Error; err != nil {
 		return err
 	}
 	result.Balance = &user.Quota
@@ -38,6 +43,14 @@ func readPersonalWalletStatement(main, logs *gorm.DB, f BillingStatementFilter, 
 		}
 		return nil
 	}
+	var expectedLogs map[string]int64
+	if f.customerBill {
+		expectedLogs = make(map[string]int64)
+	}
+	verified, err := readWalletMovementStatement(main, f, appendRow, expectedLogs)
+	if err != nil {
+		return err
+	}
 	var receipts []ResellerBillingReceipt
 	if err := main.Where("wallet_user_id = ? AND occurred_at >= ? AND occurred_at < ? AND wallet_delta IS NOT NULL", f.Viewer, f.From, f.Until).
 		Limit(billingStatementLimit + 1).Find(&receipts).Error; err != nil {
@@ -46,8 +59,36 @@ func readPersonalWalletStatement(main, logs *gorm.DB, f BillingStatementFilter, 
 	if len(receipts) > billingStatementLimit {
 		return ErrBillingReadLimit
 	}
-	verified := make(map[string]bool, len(receipts))
+	var claims map[string]CustomerBillIssuedCharge
+	if f.customerBill {
+		// The original settlement receipt and historical operation share the
+		// log's canonical settlement operation ID.
+		requests := make([]string, 0, len(receipts))
+		for _, receipt := range receipts {
+			if request, ok := strings.CutPrefix(receipt.WalletLogOperation, "settle:"); ok {
+				requests = append(requests, request)
+			} else if receipt.WalletLogOperation == "" {
+				var fact types.PersonalBillingFact
+				if err := common.UnmarshalJsonStr(receipt.Fact, &fact); err != nil {
+					return err
+				}
+				if fact.Kind == "settle" && fact.RequestID != "" &&
+					receipt.OperationID == PersonalOperationID(fact.RequestID, "settle:"+fact.RequestID) {
+					requests = append(requests, fact.RequestID)
+				}
+			}
+		}
+		var err error
+		claims, err = readCustomerBillIssuedCharges(main, f.Viewer, requests)
+		if err != nil {
+			return err
+		}
+	}
+	seenClaims := make(map[string]bool)
 	for _, receipt := range receipts {
+		if verified[receipt.OperationID] {
+			continue
+		}
 		var fact types.PersonalBillingFact
 		if err := common.UnmarshalJsonStr(receipt.Fact, &fact); err != nil {
 			return err
@@ -59,6 +100,31 @@ func readPersonalWalletStatement(main, logs *gorm.DB, f BillingStatementFilter, 
 		if receipt.WalletLogOperation != "" {
 			verified[receipt.WalletLogOperation] = true
 		}
+		at := receipt.OccurredAt
+		operation := "settle:" + fact.RequestID
+		canonicalSettle := f.customerBill && fact.Kind == "settle" && fact.RequestID != "" &&
+			(receipt.WalletLogOperation == operation || receipt.OperationID == PersonalOperationID(fact.RequestID, operation))
+		if canonicalSettle {
+			verified[operation] = true
+		}
+		if claim, ok := claims[fact.RequestID]; ok && claim.Historical && canonicalSettle {
+			if fact.CustomerTarget != claim.Quota || *receipt.WalletDelta != -claim.Quota {
+				// Preserve the issued charge and expose the conflicting receipt
+				// only as a gap in the live wallet proof.
+				if err := appendRow(BillingStatementRow{At: at, Request: fact.RequestID, Kind: "review", Account: "wallet"}); err != nil {
+					return err
+				}
+				continue
+			}
+			if seenClaims[fact.RequestID] {
+				continue
+			}
+			seenClaims[fact.RequestID] = true
+			at = claim.At
+			if at < f.From || at >= f.Until {
+				continue
+			}
+		}
 		if *receipt.WalletDelta == 0 || fact.PlatformRefundAt != 0 {
 			continue
 		}
@@ -68,21 +134,56 @@ func readPersonalWalletStatement(main, logs *gorm.DB, f BillingStatementFilter, 
 		} else if fact.Kind == "reserve" || fact.Kind == "pending" {
 			kind = "wallet_reserve"
 		}
-		if err := appendRow(BillingStatementRow{At: receipt.OccurredAt, Operation: receipt.OperationID, Request: fact.RequestID,
+		if err := appendRow(BillingStatementRow{At: at, Operation: receipt.OperationID, Request: fact.RequestID,
 			Model: fact.Model, Kind: kind, Account: "wallet", Quota: receipt.WalletDelta}); err != nil {
 			return err
 		}
 	}
-	read := logs.Model(&Log{}).Where("user_id = ? AND created_at >= ? AND created_at < ? AND type IN ?", f.Viewer, f.From, f.Until, []int{LogTypeConsume, LogTypeRefund})
+	read := excludeLegacyBillingDiagnostics(logs.Model(&Log{})).Where("user_id = ? AND created_at >= ? AND created_at < ? AND type IN ?", f.Viewer, f.From, f.Until, []int{LogTypeConsume, LogTypeRefund})
 	var logRows []Log
-	if err := read.Select("id,created_at,type,quota,request_id,model_name,billing_source,billing_operation_id,other").Limit(billingStatementLimit + 1).Find(&logRows).Error; err != nil {
+	if err := read.Select(tokenBillDiscountColumns + ",billing_source,use_time,prompt_tokens,completion_tokens").Limit(billingStatementLimit + 1).Find(&logRows).Error; err != nil {
 		return err
 	}
 	if len(logRows) > billingStatementLimit {
 		return ErrBillingReadLimit
 	}
+	var settlementTimes map[string]int64
+	if f.customerBillLogs != nil {
+		settlementTimes = maps.Clone(expectedLogs)
+	}
+	if len(expectedLogs) > 0 {
+		for _, row := range logRows {
+			if row.Type == LogTypeConsume && row.BillingOperationId != nil {
+				delete(expectedLogs, *row.BillingOperationId)
+			}
+		}
+		var err error
+		logRows, err = appendCustomerBillPriorSettlementLogs(logs, f, logRows, expectedLogs)
+		if err != nil {
+			return err
+		}
+		for _, at := range expectedLogs {
+			result.customerBillUnloggedSettlements = append(result.customerBillUnloggedSettlements, at)
+		}
+	}
+	if err := verifyWalletLogMovements(main, f.Viewer, logRows, verified, settlementTimes); err != nil {
+		return err
+	}
+	if f.customerBillLogs != nil {
+		f.customerBillLogs.rows, f.customerBillLogs.settlementTimes = logRows, settlementTimes
+	}
+	if err := readLegacyWalletReceiptMovements(main, logs, f, logRows, verified, appendRow); err != nil {
+		return err
+	}
+	historicalDebits, err := customerBillHistoricalWalletDebits(main, logs, f, logRows, verified)
+	if err != nil {
+		return err
+	}
 	seen := make(map[string]bool)
 	for _, log := range logRows {
+		if log.Quota == 0 {
+			continue
+		}
 		if log.BillingOperationId != nil && *log.BillingOperationId != "" {
 			if strings.HasPrefix(*log.BillingOperationId, platformWalletRefundLogPrefix) || seen[*log.BillingOperationId] || verified[*log.BillingOperationId] {
 				continue
@@ -94,6 +195,12 @@ func readPersonalWalletStatement(main, logs *gorm.DB, f BillingStatementFilter, 
 		source := billingWalletSource(log)
 		if source == "wallet" || source == "subscription" {
 			row.Account = source
+		}
+		if log.BillingOperationId != nil {
+			if debit, ok := historicalDebits[*log.BillingOperationId]; ok {
+				row.historicalWalletDebit = &debit
+				row.Operation = *log.BillingOperationId
+			}
 		}
 		if err := appendRow(row); err != nil {
 			return err
@@ -162,7 +269,11 @@ func readPersonalWalletStatement(main, logs *gorm.DB, f BillingStatementFilter, 
 	}
 	for _, a := range adjustments {
 		quota := a.After - a.Before
-		if err := appendRow(BillingStatementRow{At: a.OccurredAt, Request: a.OperationID, Kind: "adjustment", Account: "wallet", Quota: &quota}); err != nil {
+		row := BillingStatementRow{At: a.OccurredAt, Request: a.OperationID, Kind: "adjustment", Account: "wallet", Quota: &quota}
+		if f.View == BillingStatementPlatform {
+			row.walletAdjustment = &customerBillAdjustment{before: a.Before, after: a.After, mode: a.Mode, operator: a.OperatorID, key: fmt.Sprintf("reseller-adjustment-%d", a.ID)}
+		}
+		if err := appendRow(row); err != nil {
 			return err
 		}
 	}
@@ -172,7 +283,11 @@ func readPersonalWalletStatement(main, logs *gorm.DB, f BillingStatementFilter, 
 		return err
 	}
 	for _, a := range admin {
-		if err := appendRow(BillingStatementRow{At: a.CreatedAt, Request: fmt.Sprint(a.Id), Kind: "adjustment", Account: "wallet", Quota: &a.DeltaQuota}); err != nil {
+		row := BillingStatementRow{At: a.CreatedAt, Request: fmt.Sprint(a.Id), Kind: "adjustment", Account: "wallet", Quota: &a.DeltaQuota}
+		if f.View == BillingStatementPlatform {
+			row.walletAdjustment = &customerBillAdjustment{before: a.BalanceBefore, after: a.BalanceAfter, mode: a.Mode, operator: a.OperatorUserId, key: fmt.Sprintf("admin-adjustment-%d", a.Id)}
+		}
+		if err := appendRow(row); err != nil {
 			return err
 		}
 	}

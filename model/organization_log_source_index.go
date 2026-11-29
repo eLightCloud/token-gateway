@@ -13,7 +13,7 @@ const organizationLogSourceHeaderIndex = "idx_org_source_header"
 // Optional PostgreSQL covering access is created only by explicit maintenance.
 // Every baseline index is retained throughout preparation and rollback.
 func MaintainOrganizationLogSourceIndex(ctx context.Context, db *gorm.DB, kind common.DatabaseType, phase string) error {
-	return maintainOrganizationLogCoveringIndex(ctx, db, kind, phase, "source-header")
+	return maintainOrganizationLogCandidateIndex(ctx, db, kind, phase, "source-header")
 }
 
 // Wallet partitions exactly match the existing source predicates. Historical
@@ -23,18 +23,27 @@ func MaintainOrganizationLogWalletIndex(ctx context.Context, db *gorm.DB, kind c
 	if candidate != "wallet-structured" && candidate != "wallet-unmarked" && candidate != "wallet-legacy" {
 		return organizationLogIndexMaintenanceError("unknown wallet index candidate")
 	}
-	return maintainOrganizationLogCoveringIndex(ctx, db, kind, phase, candidate)
+	return maintainOrganizationLogCandidateIndex(ctx, db, kind, phase, candidate)
 }
 
-func maintainOrganizationLogCoveringIndex(ctx context.Context, db *gorm.DB, kind common.DatabaseType, phase, candidate string) error {
+func maintainOrganizationLogCandidateIndex(ctx context.Context, db *gorm.DB, kind common.DatabaseType, phase, candidate string) error {
+	minimumVersion, versionLabel := 110000, "11+"
+	if candidate == "invoice-discount" {
+		minimumVersion, versionLabel = 90600, "9.6+"
+	}
 	if kind != common.DatabaseTypePostgreSQL {
-		return organizationLogIndexMaintenanceError("optional covering indexes require PostgreSQL 11+; ordinary reads remain supported without them")
+		return organizationLogIndexMaintenanceError("optional log index requires PostgreSQL %s", versionLabel)
 	}
 	if phase != "prepare" && phase != "verify" && phase != "activate" && phase != "recover" && phase != "drop" {
-		return organizationLogIndexMaintenanceError("unknown covering-index maintenance phase")
+		return organizationLogIndexMaintenanceError("unknown optional log index maintenance phase")
 	}
 	name, keys, columns, definition, predicate := organizationLogSourceHeaderIndex, 2, "user_id,id,created_at,type", "(user_id,id) INCLUDE (created_at,type)", ""
-	if candidate != "source-header" {
+	switch candidate {
+	case "source-header":
+	case "invoice-discount":
+		name, columns = organizationLogDiscountIndex, "created_at,id"
+		definition, predicate = organizationLogDiscountIndexDefinition()
+	default:
 		name = "idx_org_" + strings.ReplaceAll(candidate, "-", "_")
 		keys, columns, definition = 4, "user_id,type,created_at,id,quota,billing_source", "(user_id,type,created_at,id) INCLUDE (quota,billing_source)"
 		switch candidate {
@@ -56,8 +65,8 @@ func maintainOrganizationLogCoveringIndex(ctx context.Context, db *gorm.DB, kind
 	if err := db.Raw("SELECT current_setting('server_version_num')::integer").Scan(&version).Error; err != nil {
 		return err
 	}
-	if version < 110000 {
-		return organizationLogIndexMaintenanceError("optional covering indexes require PostgreSQL 11+")
+	if version < minimumVersion {
+		return organizationLogIndexMaintenanceError("optional log index requires PostgreSQL %s", versionLabel)
 	}
 	index, err := inspectOrganizationLogRecoveryIndex(db, name)
 	if err != nil {
@@ -68,7 +77,7 @@ func maintainOrganizationLogCoveringIndex(ctx context.Context, db *gorm.DB, kind
 			return nil
 		}
 		if phase != "prepare" {
-			return organizationLogIndexMaintenanceError("prepare the covering candidate before verification")
+			return organizationLogIndexMaintenanceError("prepare the index candidate before verification")
 		}
 		// Both identifiers and SQL definitions come only from the fixed cases above.
 		if err := db.Exec("CREATE INDEX CONCURRENTLY " + name + " ON logs " + definition).Error; err != nil {
@@ -80,13 +89,17 @@ func maintainOrganizationLogCoveringIndex(ctx context.Context, db *gorm.DB, kind
 		}
 	}
 	if index == nil || !index.OnLogs || index.Unique || index.Constrained || index.Partial != (predicate != "") || index.Expression || !index.Btree || index.Columns != columns {
-		return organizationLogIndexMaintenanceError("unexpected covering candidate structure; refusing mutation")
+		return organizationLogIndexMaintenanceError("unexpected index candidate structure; refusing mutation")
 	}
 	var shape struct {
 		Keys      int
 		Predicate string
 	}
-	if err := db.Raw("SELECT indnkeyatts AS keys,COALESCE(pg_get_expr(indpred,indrelid),'') AS predicate FROM pg_index WHERE indexrelid=to_regclass(?)", name).Scan(&shape).Error; err != nil {
+	keyCountColumn := "indnkeyatts"
+	if version < 110000 {
+		keyCountColumn = "indnatts" // INCLUDE did not exist before PostgreSQL 11.
+	}
+	if err := db.Raw("SELECT "+keyCountColumn+" AS keys,COALESCE(pg_get_expr(indpred,indrelid),'') AS predicate FROM pg_index WHERE indexrelid=to_regclass(?)", name).Scan(&shape).Error; err != nil {
 		return err
 	}
 	if shape.Keys != keys {
@@ -104,7 +117,7 @@ func maintainOrganizationLogCoveringIndex(ctx context.Context, db *gorm.DB, kind
 		return db.Exec("DROP INDEX CONCURRENTLY " + name).Error
 	}
 	if !index.Valid || !index.Ready {
-		return organizationLogIndexMaintenanceError("covering candidate is invalid or not ready; inspect and use recover before preparing again")
+		return organizationLogIndexMaintenanceError("index candidate is invalid or not ready; inspect and use recover before preparing again")
 	}
 	return nil
 }

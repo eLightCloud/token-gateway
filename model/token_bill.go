@@ -31,6 +31,7 @@ const (
 
 type TokenBillFilters struct {
 	DiscountExport bool
+	USDOnly        bool
 	StartTimestamp int64
 	EndTimestamp   int64
 	Perspective    string
@@ -193,7 +194,7 @@ func tokenBillQuery(filters TokenBillFilters) (*gorm.DB, error) {
 }
 
 func tokenBillQueryOn(mainDB, logDB *gorm.DB, filters TokenBillFilters) (*gorm.DB, error) {
-	query := applyTokenBillFilters(logDB.Model(&Log{}), filters)
+	query := applyTokenBillFilters(excludeLegacyBillingDiagnostics(logDB.Model(&Log{})), filters)
 	if filters.APIAddressSet {
 		channels, err := tokenBillChannelsOn(mainDB)
 		if err != nil {
@@ -312,8 +313,10 @@ func GetTokenBillSummary(filters TokenBillFilters) (*TokenBillSummary, error) {
 	summary.RecordCount = aggregates[LogTypeConsume].RecordCount + aggregates[LogTypeRefund].RecordCount
 	summary.PromptTokens = aggregates[LogTypeConsume].PromptTokens + aggregates[LogTypeRefund].PromptTokens
 	summary.CompletionTokens = aggregates[LogTypeConsume].CompletionTokens + aggregates[LogTypeRefund].CompletionTokens
-	if err := summary.HistoricalAmounts.readLogs(query); err != nil {
-		return nil, err
+	if !filters.USDOnly {
+		if err := summary.HistoricalAmounts.readLogs(query); err != nil {
+			return nil, err
+		}
 	}
 	if filters.Perspective == TokenBillPerspectiveCustomer {
 		coverage, complete := readTokenBillDiscountCoverage(query, "", nil)

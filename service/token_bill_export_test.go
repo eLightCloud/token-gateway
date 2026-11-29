@@ -2,11 +2,13 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"fmt"
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -136,12 +138,12 @@ func TestWriteTokenBillCSVExportsDisplayAmountAndRawSignedQuota(t *testing.T) {
 	writer := csv.NewWriter(&buffer)
 	amountFormatter, err := NewBillingExportAmountFormatter(10)
 	require.NoError(t, err)
-	err = WriteTokenBillCSV(writer, model.TokenBillFilters{
+	err = WriteTokenBillCSVWithContext(context.Background(), writer, model.TokenBillFilters{
 		StartTimestamp: 100,
 		EndTimestamp:   200,
 		Perspective:    model.TokenBillPerspectiveCustomer,
 		BillType:       model.TokenBillTypeAll,
-	}, amountFormatter)
+	}, amountFormatter, time.Local)
 	require.NoError(t, err)
 
 	records, err := csv.NewReader(strings.NewReader(buffer.String())).ReadAll()
@@ -191,7 +193,7 @@ func TestTokenBillCSVRetainsHistoricalRateAcrossRateChanges(t *testing.T) {
 		assert.Equal(t, "-0.07", summary.HistoricalAmounts.NetCNY().String())
 		assert.EqualValues(t, 2, summary.HistoricalAmounts.Recorded)
 		assert.EqualValues(t, 1, summary.HistoricalAmounts.Missing)
-		require.NoError(t, WriteTokenBillCSV(csv.NewWriter(&buffer), filters, formatter))
+		require.NoError(t, WriteTokenBillCSVWithContext(context.Background(), csv.NewWriter(&buffer), filters, formatter, time.Local))
 		records, err := csv.NewReader(strings.NewReader(buffer.String())).ReadAll()
 		require.NoError(t, err)
 		require.Len(t, records, 4)

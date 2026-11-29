@@ -12,7 +12,7 @@ import uuid
 from reseller_s0 import ROOT, BASELINE_COMMIT, command
 
 
-def run_matrix(baseline, output, postgres_image, selected):
+def run_matrix(baseline, output, postgres_image, selected, *, mysql_image):
     if output.exists() and any(output.iterdir()):
         raise RuntimeError("output directory must be empty; preserve existing evidence")
     manifest = json.loads((baseline / "matrix-summary.json").read_text())
@@ -29,7 +29,7 @@ def run_matrix(baseline, output, postgres_image, selected):
         raise RuntimeError("selected baseline snapshots are required")
     output.mkdir(parents=True, exist_ok=True)
     results = []
-    for kind, image in (("sqlite", None), ("mysql", "mysql:5.7.44"), ("postgres", postgres_image)):
+    for kind, image in (("sqlite", None), ("mysql", mysql_image), ("postgres", postgres_image)):
         if selected != "all" and kind != selected:
             continue
         name = "token-gateway-s1-" + kind + "-" + uuid.uuid4().hex[:8]
@@ -60,7 +60,7 @@ def run_matrix(baseline, output, postgres_image, selected):
                     if kind == "sqlite":
                         environment["S1_BASELINE_SQLITE"] = str(snapshots[kind])
                     elif kind == "mysql":
-                        command(["docker", "exec", name, "mysql", "-uroot", "-ps1-synthetic", "-e", "DROP DATABASE s1_test; CREATE DATABASE s1_test CHARACTER SET utf8mb4"])
+                        command(["docker", "exec", name, "mysql", "-uroot", "-ps1-synthetic", "-e", "DROP DATABASE s1_test; CREATE DATABASE s1_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"])
                         command(["docker", "exec", "-i", name, "mysql", "-uroot", "-ps1-synthetic", "s1_test"], input=snapshots[kind].read_text())
                     else:
                         command(["docker", "exec", name, "dropdb", "-U", "s1", "s1_test"])
@@ -97,7 +97,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--mysql-image", default="mysql:8.4.13",
+                        help="pre-pulled MySQL test image (default: %(default)s)")
     parser.add_argument("--postgres-image", default="postgres:9.6")
     parser.add_argument("--database", choices=("all", "sqlite", "mysql", "postgres"), default="all")
     args = parser.parse_args()
-    run_matrix(args.baseline.resolve(), args.output.resolve(), args.postgres_image, args.database)
+    run_matrix(args.baseline.resolve(), args.output.resolve(), args.postgres_image, args.database,
+               mysql_image=args.mysql_image)

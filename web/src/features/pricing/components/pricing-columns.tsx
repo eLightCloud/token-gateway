@@ -28,6 +28,7 @@ import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
+import { getCatalogEndpointLabels } from '../lib/catalog-endpoints'
 import { parseTags } from '../lib/filters'
 import type { PricingModel } from '../types'
 import { CachedPriceCell } from './cached-price-cell'
@@ -163,14 +164,15 @@ export function usePricingColumns(
       accessorKey: 'supported_endpoint_types',
       header: t('Endpoints'),
       cell: ({ row }) => {
-        const endpoints = row.original.supported_endpoint_types || []
+        const endpoints = getCatalogEndpointLabels(row.original, t)
+        const status = row.original.catalog_endpoint_display?.status
         return (
           <BadgeListCell
             items={endpoints.map((ep) => (
               <StatusBadge
                 key={ep}
                 label={ep}
-                autoColor={ep}
+                autoColor={status ? undefined : ep}
                 size='sm'
                 copyable={false}
               />

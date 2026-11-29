@@ -628,8 +628,17 @@ func (user *User) TransferAffQuotaToQuota(quota int64) error {
 		return err
 	}
 
-	// 提交事务
-	return tx.Commit().Error
+	if err := recordWalletMovementTx(tx, WalletMovement{
+		OperationID: "affiliate-transfer:" + common.GetUUID(), UserID: user.Id,
+		Kind: "affiliate_transfer", Delta: quota,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit().Error; err != nil {
+		return err
+	}
+	invalidateBillingBalanceCaches(user.Id, 0, "wallet", false)
+	return nil
 }
 
 func (user *User) prepareForInsert(tx *gorm.DB) error {
@@ -699,7 +708,7 @@ func (user *User) Insert(inviterId int) error {
 				user.SetSetting(defaultSetting)
 			}
 
-			return tx.Create(user).Error
+			return createUserWithWalletGrant(tx, user, inviterId)
 		})
 	}); err != nil {
 		return err
@@ -730,7 +739,6 @@ func (user *User) finishInsert(inviterId int) {
 	}
 	if inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
 		if common.QuotaForInvitee > 0 {
-			_ = IncreaseUserQuota(user.Id, int64(common.QuotaForInvitee), true)
 			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
 		}
 		if common.QuotaForInviter > 0 {
@@ -762,7 +770,7 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 			user.SetSetting(defaultSetting)
 		}
 
-		return tx.Create(user).Error
+		return createUserWithWalletGrant(tx, user, inviterId)
 	})
 }
 
@@ -787,7 +795,6 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int) {
 	}
 	if inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
 		if common.QuotaForInvitee > 0 {
-			_ = IncreaseUserQuota(user.Id, int64(common.QuotaForInvitee), true)
 			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
 		}
 		if common.QuotaForInviter > 0 {

@@ -210,7 +210,7 @@ func organizationInvoiceChainPeriods(
 	if err != nil {
 		return nil, err
 	}
-	location := time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)
+	location := common.BeijingBillingLocation
 	baseline, baselineErr := model.GetOrganizationInvoiceBaseline(organizationId)
 	if baselineErr != nil && !errors.Is(baselineErr, gorm.ErrRecordNotFound) {
 		return nil, baselineErr

@@ -525,6 +525,66 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	assert.Equal(t, http.StatusOK, middlewareBearerRequest(router, "/api/user/self", profile).Code, "the deadline only retires legacy tokens")
 }
 
+func TestPlatformBillingDetailsAndExportRequireRootSession(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	const legacy = "channel-bill-legacy-fixture"
+	root := createMiddlewarePATUser(t, "bill-root", legacy)
+	require.NoError(t, model.DB.Model(root).Update("role", common.RoleRootUser).Error)
+	scoped, _ := createMiddlewareScopedToken(t, root.Id, 0, "channel:read")
+	rootSession, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "channel-bill-test")
+	require.NoError(t, err)
+	ordinary := createMiddlewarePATUser(t, "bill-common", "channel-bill-common-fixture")
+	ordinarySession, err := service.CreateLoginSession(ordinary.Id, "password", "127.0.0.1", "channel-bill-test")
+	require.NoError(t, err)
+	identity, internal, err := service.ParseDashboardAccessToken(rootSession.AccessToken)
+	require.NoError(t, err)
+	require.True(t, internal)
+
+	const path = "/api/reconciliation/transactions/channel-bill/export/prepare"
+	router := gin.New()
+	const cost = "/api/reconciliation/transactions/channel-bill/attempts/:attempt/cost"
+	const costRequest = "/api/reconciliation/transactions/channel-bill/attempts/fixture-attempt/cost"
+	const expense = "/api/reconciliation/transactions/customer-bill/expense-log"
+	const transactions = "/api/reconciliation/transactions/customer-bill/transactions/export"
+	const issue = "/api/reconciliation/transactions/customer-bill/issue"
+	reachable := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	router.POST(path, RootAuth(), reachable)
+	router.GET(cost, RootAuth(), reachable)
+	router.GET(expense, RootAuth(), reachable)
+	router.GET(transactions, RootAuth(), reachable)
+	router.POST(issue, RootAuth(), reachable)
+	router.POST(cost, RootAuth(), reachable)
+	for _, test := range []struct {
+		name, token, code string
+		status            int
+	}{
+		{name: "root session", token: rootSession.AccessToken, status: http.StatusNoContent},
+		{name: "ordinary session", token: ordinarySession.AccessToken, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{name: "root scoped token", token: scoped, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED"},
+		{name: "root legacy token", token: legacy, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED"},
+		{name: "expired root session token", token: issueExpiredDashboardAccessToken(t, identity), status: http.StatusUnauthorized},
+		{name: "anonymous", status: http.StatusUnauthorized},
+	} {
+		for _, operation := range []struct{ method, path string }{
+			{http.MethodPost, path}, {http.MethodGet, costRequest}, {http.MethodPost, costRequest},
+			{http.MethodGet, expense}, {http.MethodGet, transactions}, {http.MethodPost, issue},
+		} {
+			t.Run(test.name+"/"+operation.method+" "+operation.path, func(t *testing.T) {
+				request := httptest.NewRequest(operation.method, operation.path, nil)
+				if test.token != "" {
+					request.Header.Set("Authorization", "Bearer "+test.token)
+				}
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, request)
+				assert.Equal(t, test.status, response.Code, response.Body.String())
+				if test.code != "" {
+					assert.Contains(t, response.Body.String(), test.code)
+				}
+			})
+		}
+	}
+}
+
 func TestAccessTokenIdentityAndSingleLookup(t *testing.T) {
 	setupDashboardAuthMiddlewareTest(t)
 	gin.SetMode(gin.TestMode)

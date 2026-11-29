@@ -34,7 +34,18 @@ func PreConsumeBillingBalances(params BillingBalancePreConsumeParams) (*Subscrip
 		return nil, errors.New("invalid billing pre-consume params")
 	}
 	var subscription *SubscriptionPreConsumeResult
+	movement := WalletMovement{}
+	if params.BillingSource == "wallet" && params.Amount > 0 && params.RequestId != "" {
+		movement = WalletMovement{OperationID: "preconsume:" + params.RequestId, RequestID: params.RequestId,
+			UserID: params.UserId, Model: params.ModelName, Kind: "wallet_reserve", Delta: -params.Amount}
+		if params.PersonalFact != nil {
+			movement.PersonalOperation = params.PersonalFact.OperationID
+		}
+	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if replay, err := walletMovementReplayTx(tx, movement); replay || err != nil {
+			return err
+		}
 		if replay, err := PersonalBillingReplayTx(tx, params.PersonalFact); err != nil || replay {
 			return err
 		}
@@ -70,7 +81,10 @@ func PreConsumeBillingBalances(params BillingBalancePreConsumeParams) (*Subscrip
 		if err := recordPersonalFundingTx(tx, params, subscription); err != nil {
 			return err
 		}
-		return applyPersonalBillingFactTx(tx, params.PersonalFact, personalWalletDelta(params.BillingSource, -params.Amount), "")
+		if err := applyPersonalBillingFactTx(tx, params.PersonalFact, personalWalletDelta(params.BillingSource, -params.Amount), ""); err != nil {
+			return err
+		}
+		return recordWalletMovementTx(tx, movement)
 	})
 	if err != nil {
 		return nil, err
@@ -80,6 +94,9 @@ func PreConsumeBillingBalances(params BillingBalancePreConsumeParams) (*Subscrip
 }
 
 type BillingBalanceReserveParams struct {
+	WalletOperation       string
+	RequestID             string
+	ModelName             string
 	PersonalFact          *types.PersonalBillingFact
 	RequireAvailableQuota bool
 	UserId                int
@@ -103,7 +120,18 @@ func ReserveBillingBalances(params BillingBalanceReserveParams, transaction ...*
 	if params.UserId <= 0 || params.Amount <= 0 {
 		return errors.New("invalid billing reserve params")
 	}
+	movement := WalletMovement{}
+	if params.BillingSource == "wallet" && params.WalletOperation != "" {
+		movement = WalletMovement{OperationID: params.WalletOperation, RequestID: params.RequestID,
+			UserID: params.UserId, Model: params.ModelName, Kind: "wallet_reserve", Delta: -params.Amount}
+		if params.PersonalFact != nil {
+			movement.PersonalOperation = params.PersonalFact.OperationID
+		}
+	}
 	err := database.Transaction(func(tx *gorm.DB) error {
+		if replay, err := walletMovementReplayTx(tx, movement); replay || err != nil {
+			return err
+		}
 		if replay, err := PersonalBillingReplayTx(tx, params.PersonalFact); err != nil || replay {
 			return err
 		}
@@ -133,7 +161,10 @@ func ReserveBillingBalances(params BillingBalanceReserveParams, transaction ...*
 		if err := preConsumeTokenBalanceTx(tx, params.TokenId, params.Amount, params.ApplyToken, params.TokenUnlimited); err != nil {
 			return err
 		}
-		return applyPersonalBillingFactTx(tx, params.PersonalFact, personalWalletDelta(params.BillingSource, -params.Amount), "")
+		if err := applyPersonalBillingFactTx(tx, params.PersonalFact, personalWalletDelta(params.BillingSource, -params.Amount), ""); err != nil {
+			return err
+		}
+		return recordWalletMovementTx(tx, movement)
 	})
 	if err != nil {
 		return err

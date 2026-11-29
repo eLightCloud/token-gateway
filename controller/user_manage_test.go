@@ -1361,7 +1361,7 @@ func TestResellerFinalContracts(t *testing.T) {
 			assert.Contains(t, response.Header().Get("Content-Type"), "application/json")
 			assert.NotContains(t, response.Body.String(), "private export")
 		}
-		for i := range 101 {
+		for i := range 501 {
 			require.NoError(t, db.Create(&model.ResellerEvent{OperationID: fmt.Sprintf("export-op-%d", i), RequestID: fmt.Sprintf("export-request-%d", i), Version: 1, AgentUserID: agent.Id, Kind: "settle", Model: "synthetic", Snapshot: "{}", OccurredAt: 200}).Error)
 		}
 		pages := 0

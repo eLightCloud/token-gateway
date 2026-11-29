@@ -318,8 +318,14 @@ func validateOptionValue(key string, value string) error {
 	if key == operation_setting.SystemTaskRetentionDaysOptionKey {
 		return operation_setting.ValidateSystemTaskRetentionDays(value)
 	}
-	if (key == operation_setting.BillingDailyPilotOptionKey || key == operation_setting.OrganizationInvoiceIssuanceOptionKey) && value != "true" && value != "false" {
+	if (key == operation_setting.BillingDailyPilotOptionKey || key == operation_setting.OrganizationInvoiceIssuanceOptionKey || key == operation_setting.ChannelBillSnapshotOptionKey) && value != "true" && value != "false" {
 		return fmt.Errorf("%s must be true or false", key)
+	}
+	if key == operation_setting.CustomerWalletReceiptCutoffOptionKey {
+		cutoff, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || cutoff < 0 || cutoff > common.GetTimestamp() {
+			return common.NewMessage("Wallet receipt cutoff must be 0 or a Unix timestamp in seconds no later than now")
+		}
 	}
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)

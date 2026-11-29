@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { CalendarDays, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { useBillingDateRange } from '@/components/billing/use-billing-date-range'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -50,8 +51,8 @@ import {
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getOrganizationSelf, organizationKeys } from './api'
-import { getBeijingInvoiceDefaultRange } from './beijing-time'
 import { organizationInvoiceCategoryName } from './invoice-category'
+import { getBeijingInvoiceDefaultRange } from './invoice-default-range'
 import { OrganizationInvoiceDiscountPanel } from './invoice-discount-panel'
 import { OrganizationInvoiceExportButton } from './invoice-export-button'
 import { OrganizationInvoiceFilterBar } from './invoice-filter-bar'
@@ -60,9 +61,9 @@ import { OrganizationInvoiceFinancialSummary } from './invoice-financial-summary
 import { formatOrganizationInvoiceUSD } from './invoice-format'
 import { OrganizationInvoiceOverview } from './invoice-overview'
 import type { OrganizationInvoice } from './invoice-types'
+import { isOrganizationInvoiceGenerating } from './organization-invoice-progress-options'
 import { OrganizationRecalculateButton } from './organization-recalculate-button'
 import { useOrganizationInvoiceQuery } from './use-organization-invoice-query'
-import { useUsageDateRange } from './use-usage-date-range'
 
 type OrganizationInvoicePanelProps = {
   enabled?: boolean
@@ -311,7 +312,7 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
   // previous full month on the first day of a month when no complete day
   // exists yet.
   const currentRange = getBeijingInvoiceDefaultRange()
-  const dateRange = useUsageDateRange({
+  const dateRange = useBillingDateRange({
     initialRange: currentRange,
     required: true,
   })
@@ -326,11 +327,13 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
   })
   const { invoiceQuery, params } = submitted
   const invoice = invoiceQuery.data?.data
-  const invoiceGenerating = invoice?.generation_status === 'generating'
+  const invoiceGenerating = isOrganizationInvoiceGenerating(invoice)
+  const showingPreviousPublication =
+    invoice?.previous_publication ||
+    (invoiceGenerating && invoice?.generation_status === 'ready')
   const invoiceOutsideScope = invoice?.generation_status === 'out_of_scope'
   const invoiceLoading =
-    invoiceQuery.isLoading ||
-    (invoiceGenerating && !invoice?.previous_publication)
+    invoiceQuery.isLoading || (invoiceGenerating && !showingPreviousPublication)
   const invalidRange = !dateRange.isDateRangeValid
   let invoiceError: string | undefined
   if (invoiceQuery.error instanceof Error) {
@@ -349,9 +352,11 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
           endDate: params.end_date,
         }}
         hasChanges={submitted.hasChanges}
+        alwaysVisible={Boolean(props.organizationId)}
       >
         <Button
           variant='outline'
+          size={props.organizationId ? 'sm' : 'default'}
           disabled={invalidRange || submitted.isRefreshing}
           onClick={submitted.refresh}
           aria-busy={submitted.isRefreshing}
@@ -423,7 +428,7 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
                         end: invoice.build.period.end_date,
                       })
                     : t('Generating...')}
-                  {invoice?.previous_publication
+                  {showingPreviousPublication
                     ? ` · ${t('Showing the last published result')}`
                     : ''}
                 </p>

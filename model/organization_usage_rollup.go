@@ -246,8 +246,8 @@ func organizationUsageCoverEntries(cover []OrganizationUsageSlice) []organizatio
 
 // assembleOrganizationUsagePayloadResult builds the materialized rollup for
 // one snapshot from its selected slice cover: summary, trend, member, model
-// and channel regions from the same base cells. Historical amounts are read
-// from the corresponding scoped logs. Regions assemble before truncation,
+// and channel regions from the same base cells, including historical amounts.
+// Regions assemble before truncation,
 // so conservation verifies on complete
 // sums; the displayed dimension lists are capped afterwards.
 func assembleOrganizationUsagePayloadResult(ctx context.Context, snapshot *OrganizationUsageSnapshot, cover []OrganizationUsageSlice) (*OrganizationUsageSummaryPayload, error) {
@@ -278,7 +278,7 @@ func assembleOrganizationUsagePayloadResult(ctx context.Context, snapshot *Organ
 	for _, member := range members {
 		allUsers.Add(member.UserId)
 	}
-	historical, err := organizationUsageHistoricalTotals(ctx, snapshot, members, cover)
+	historical, err := organizationUsageHistoricalTotals(ctx, snapshot, cover)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -448,18 +448,9 @@ func RunOrganizationUsageBuild(ctx context.Context, snapshot *OrganizationUsageS
 	ctx = context.WithValue(ctx, organizationStatsKindKey{}, "usage")
 	ctx, finish := observeOrganizationStatsBuild(ctx, "usage", snapshot.Id)
 	defer finish()
-	// History below the retention boundary was physically cleared: recomputing
-	// it would publish silent zeros as a complete result, so the build refuses
-	// deterministically instead of claiming coverage it cannot have. The
-	// boundary lives in the invoice retention row; without the invoice schema
-	// nothing was ever cleared.
-	var clearedBefore int64
-	if organizationInvoiceSourceTablesAvailable() {
-		read, err := organizationInvoiceClearedBefore(ctx)
-		if err != nil {
-			return err
-		}
-		clearedBefore = read
+	clearedBefore, err := organizationUsageRetentionBoundary(DB.WithContext(ctx), common.GetTimestamp())
+	if err != nil {
+		return err
 	}
 	if clearedBefore > 0 && snapshot.RangeStart < clearedBefore {
 		if failErr := FailOrganizationUsageSnapshot(ctx, snapshot, owner, OrganizationUsageFailureKindData,

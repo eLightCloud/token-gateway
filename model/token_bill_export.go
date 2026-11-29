@@ -11,9 +11,6 @@ import (
 
 var ErrBillingReadLimit = errors.New("billing result is too large; shorten the date range or narrow the filters")
 
-// ErrTokenBillExportLimit is retained for callers of the original exporter.
-var ErrTokenBillExportLimit = ErrBillingReadLimit
-
 const (
 	tokenBillExportBatch             = 1000
 	tokenBillExportMaxRows           = 250000
@@ -58,7 +55,7 @@ func scanTokenBillExport(main, logs *gorm.DB, filters TokenBillFilters, write fu
 			return err
 		}
 		if len(rows) > tokenBillClickHouseExportMaxRows {
-			return ErrTokenBillExportLimit
+			return ErrBillingReadLimit
 		}
 		items := projectTokenBillEntries(rows)
 		if filters.Perspective == TokenBillPerspectiveCustomer && filters.DiscountExport {
@@ -86,7 +83,7 @@ func scanTokenBillExport(main, logs *gorm.DB, filters TokenBillFilters, write fu
 		}
 		seen += len(rows)
 		if seen > tokenBillExportMaxRows {
-			return ErrTokenBillExportLimit
+			return ErrBillingReadLimit
 		}
 		items := projectTokenBillEntries(rows)
 		if filters.Perspective == TokenBillPerspectiveCustomer && filters.DiscountExport {

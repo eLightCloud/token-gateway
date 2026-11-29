@@ -188,18 +188,25 @@ func advanceOrganizationInvoiceSourceCursor(tx *gorm.DB, cursor OrganizationInvo
 // and a late low-id task delivery rewinds only the affected association
 // suffix. Installations without the invoice tables pay one cached map lookup.
 func acknowledgeOrganizationInvoiceLog(log *Log, transaction ...*gorm.DB) error {
-	if log == nil || log.UserId <= 0 {
-		return nil
-	}
-	if log.Type != LogTypeConsume && log.Type != LogTypeRefund && log.Type != LogTypeManage && log.Type != LogTypeTopup {
-		return nil
-	}
 	if !organizationInvoiceSourceTablesAvailable() {
 		return nil
 	}
 	database := DB
 	if len(transaction) > 0 {
 		database = transaction[0]
+	}
+	return acknowledgeOrganizationInvoiceLogOn(database, log, false)
+}
+
+func acknowledgeOrganizationInvoiceLogOn(database *gorm.DB, log *Log, deferTask bool) error {
+	if log == nil || log.UserId <= 0 {
+		return nil
+	}
+	if log.Type != LogTypeConsume && log.Type != LogTypeRefund && log.Type != LogTypeManage && log.Type != LogTypeTopup {
+		return nil
+	}
+	if deferTask && !organizationInvoiceSourceTablesAvailable() {
+		return nil
 	}
 	clickHouse := common.UsingLogDatabase(common.DatabaseTypeClickHouse)
 	cursorQuery := database.Where("user_id = ? AND version = ?", log.UserId, OrganizationInvoiceSummaryCalculationVersion)
@@ -217,9 +224,18 @@ func acknowledgeOrganizationInvoiceLog(log *Log, transaction ...*gorm.DB) error 
 	if len(cursors) == 0 {
 		return nil
 	}
+	taskCandidate := strings.Contains(log.Other, `"task_id"`) || strings.Contains(log.Other, `"is_task"`) || strings.HasPrefix(log.ModelName, "mj_") || log.ModelName == "swap_face"
+	if taskCandidate && deferTask {
+		var metadata organizationInvoiceTaskLogMetadata
+		_ = common.UnmarshalJsonStr(log.Other, &metadata)
+		// The worker resolves the original task date. Until then this intent
+		// conservatively blocks issuance for that account's affected history.
+		return database.Create(&OrganizationInvoiceTaskChange{
+			UserId: log.UserId, LogId: log.Id, LogAt: log.CreatedAt, LogType: log.Type, TaskId: metadata.TaskId,
+		}).Error
+	}
 	return database.Transaction(func(tx *gorm.DB) error {
 		origin := log.CreatedAt
-		taskCandidate := strings.Contains(log.Other, `"task_id"`) || strings.Contains(log.Other, `"is_task"`) || strings.HasPrefix(log.ModelName, "mj_") || log.ModelName == "swap_face"
 		// A task adjustment belongs to its original evidence day, which may sit
 		// in an earlier period than the cash log itself.
 		if taskCandidate {
@@ -310,12 +326,12 @@ func acknowledgeExistingOrganizationInvoiceLog(operation string) (bool, error) {
 		return false, err
 	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		return log.BillingOperationId != nil, nil
+		return log.BillingOperationId != nil, acknowledgeChannelBillConsumeLog(DB, &log)
 	}
 	if log.Id == 0 {
 		return false, nil
 	}
-	if err := acknowledgeOrganizationInvoiceLog(&log); err != nil {
+	if err := acknowledgeOrganizationInvoiceLogOn(DB, &log, true); err != nil {
 		return true, err
 	}
 	return true, acknowledgeOrganizationUsageLog(&log)
@@ -332,7 +348,7 @@ func createLogWithInvoiceAcknowledgement(log *Log) error {
 	if err := LOG_DB.Create(log).Error; err != nil {
 		return err
 	}
-	if err := acknowledgeOrganizationInvoiceLog(log); err != nil {
+	if err := acknowledgeOrganizationInvoiceLogOn(DB, log, true); err != nil {
 		return err
 	}
 	return acknowledgeOrganizationUsageLog(log)

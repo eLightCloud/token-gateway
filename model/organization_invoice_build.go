@@ -28,6 +28,10 @@ type OrganizationInvoiceCoverageMetrics struct {
 
 	UsageDayCacheHits    int64 `json:"usage_day_cache_hits"`
 	UsageDaysComputed    int64 `json:"usage_days_computed"`
+	DiscountDayCacheHits int64 `json:"discount_day_cache_hits"`
+	DiscountDaysScanned  int64 `json:"discount_days_scanned"`
+	DiscountScanRanges   int64 `json:"discount_scan_ranges"`
+	RefundEmptyCacheHits int64 `json:"refund_empty_cache_hits"`
 	WalletFactCacheHits  int64 `json:"wallet_fact_cache_hits"`
 	WalletDayCacheHits   int64 `json:"wallet_day_cache_hits"`
 	WalletDaysComputed   int64 `json:"wallet_days_computed"`
@@ -134,6 +138,7 @@ func RunOrganizationInvoiceMonthlyBuild(ctx context.Context, item *OrganizationI
 		return failOrganizationInvoiceBuild(summary, err)
 	}
 	financialStarted := time.Now()
+	ctx = context.WithValue(ctx, organizationInvoiceFundingProofKey{}, make(organizationInvoiceFundingProofs))
 	invoice, err := GetOrganizationInvoiceWithAggregates(ctx, organizationId, dataPeriod, aggregates, metrics)
 	if ctx.Err() != nil {
 		return ctx.Err()

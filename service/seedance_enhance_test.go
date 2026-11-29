@@ -148,7 +148,7 @@ func enhancementFixture(t *testing.T, dialect string) (*gorm.DB, model.SeedanceE
 	previousAddress := system_setting.TaskPublicAddress
 	system_setting.TaskPublicAddress = "https://gateway.example"
 	t.Cleanup(func() { system_setting.TaskPublicAddress = previousAddress })
-	tables := []any{&model.SeedanceEnhanceConfig{}, &model.SeedanceEnhanceExecution{}, &model.SeedanceEnhanceAttempt{}, &model.Option{}, &model.Task{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Log{}, &model.TaskSettlementJournal{}, &model.WalletReminder{}, &model.UserSubscription{}}
+	tables := []any{&model.SeedanceEnhanceConfig{}, &model.SeedanceEnhanceExecution{}, &model.SeedanceEnhanceAttempt{}, &model.Option{}, &model.Task{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Log{}, &model.TaskSettlementJournal{}, &model.WalletMovement{}, &model.WalletReminder{}, &model.UserSubscription{}}
 	// Test databases are dedicated to this suite. Fresh migration and restart
 	// are both exercised; released-schema upgrade is a separate acceptance run.
 	for _, table := range tables {
@@ -1044,7 +1044,7 @@ func TestSeedanceOrganizationSubmissionAndLateExpenseConfirmation(t *testing.T) 
 	const userID, orgID, channelID = 994, 995, 996
 	seedUser(t, userID, 10000)
 	seedTaskPollingChannel(t, channelID, true)
-	now := time.Now().In(time.FixedZone(model.OrganizationInvoiceTimezone, 8*3600))
+	now := time.Now().In(common.BeijingBillingLocation)
 	require.NoError(t, model.DB.Create(&model.Organization{Id: orgID, Name: "enhancement invoice", Status: model.OrganizationStatusEnabled}).Error)
 	require.NoError(t, model.DB.Create(&model.OrganizationMember{OrganizationId: orgID, UserId: userID, Role: model.OrganizationRoleMember, JoinedAt: 1, BillingStartAt: 1}).Error)
 	require.NoError(t, model.DB.Create(&model.OrganizationInvoiceBaseline{OrganizationId: orgID, StartMonth: now.Year()*100 + int(now.Month())}).Error)
@@ -1090,7 +1090,11 @@ func TestSeedanceOrganizationSubmissionAndLateExpenseConfirmation(t *testing.T) 
 	require.NoError(t, err)
 	summary, _, err := model.RegisterOrganizationInvoiceSummary(orgID, period, false, common.GetTimestamp())
 	require.NoError(t, err)
-	require.NoError(t, model.RunOrganizationInvoiceMonthlyBuild(t.Context(), &model.OrganizationInvoiceBuildItem{Summary: summary, Period: period}))
+	item, err := model.ClaimNextOrganizationInvoiceBuild(t.Context(), 0)
+	require.NoError(t, err)
+	require.NotNil(t, item)
+	require.Equal(t, summary.Id, item.Summary.Id)
+	require.NoError(t, model.RunOrganizationInvoiceMonthlyBuild(t.Context(), item))
 	require.NoError(t, model.DB.First(&summary, summary.Id).Error)
 	invoice, err := model.DecodeOrganizationInvoiceSummary(summary)
 	require.NoError(t, err)

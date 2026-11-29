@@ -19,7 +19,7 @@ const billingDailyPilotPageSize = 50
 const billingDailyPilotMaxDays = 31
 const billingDaySeconds = 86400
 
-var BillingDailyPilotZone = time.FixedZone(OrganizationInvoiceTimezone, 8*3600)
+var BillingDailyPilotZone = common.BeijingBillingLocation
 var ErrBillingDailyPilotInvalid = errors.New("invalid billing daily pilot range")
 var ErrBillingDailyPilotMismatch = errors.New("daily billing pilot does not match direct aggregation")
 

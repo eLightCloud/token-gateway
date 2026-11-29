@@ -1,4 +1,3 @@
-import { billingDiscountCSVFormat } from '@/components/billing/billing-discount'
 import { api } from '@/lib/api'
 
 import type {
@@ -25,7 +24,6 @@ export const billKeys = {
       filters.userId,
       filters.modelName,
       filters.channelId,
-      filters.apiAddress,
       filters.requestId,
     ] as const,
   groups: (filters: BillFilters) => ['token-bill', 'groups', filters] as const,
@@ -38,13 +36,13 @@ function queryParams(filters: BillFilters, includePage: boolean) {
     start_timestamp: filters.startTimestamp,
     end_timestamp: filters.endTimestamp,
     perspective: filters.perspective,
+    currency: filters.perspective === 'customer' ? undefined : 'USD',
     dimension: filters.dimension,
     type: filters.billType === 'all' ? undefined : filters.billType,
     organization_id: filters.organizationId,
     user_id: filters.userId,
     model_name: filters.modelName,
     channel_id: filters.channelId,
-    api_address: filters.apiAddress,
     request_id: filters.requestId,
   }
   if (!includePage) return params
@@ -81,7 +79,6 @@ export function getBillGroups(filters: BillFilters) {
 export function buildBillExportUrl(filters: BillFilters): string {
   const params = new URLSearchParams({
     timezone: 'Asia/Shanghai',
-    format: billingDiscountCSVFormat,
   })
   for (const [name, value] of Object.entries(queryParams(filters, false))) {
     if (value !== undefined) params.set(name, String(value))

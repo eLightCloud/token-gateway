@@ -59,9 +59,9 @@ func LookupOrganizationInvoiceSummary(
 	includePayload bool,
 ) (*OrganizationInvoicePeriodSummary, error) {
 	var summary OrganizationInvoicePeriodSummary
-	query := DB.Omit("wallet_payload", "rule_recalc_payload", "legacy_rule_publication")
+	query := DB.Omit("wallet_payload", "rule_recalc_payload", "legacy_rule_publication", "funding_evidence")
 	if !includePayload {
-		query = query.Omit("payload", "metrics", "wallet_payload", "rule_recalc_payload", "legacy_rule_publication")
+		query = query.Omit("payload", "metrics", "wallet_payload", "rule_recalc_payload", "legacy_rule_publication", "funding_evidence")
 	}
 	err := query.
 		Where(
@@ -276,19 +276,27 @@ type OrganizationInvoiceBuildItem struct {
 	Period  OrganizationInvoicePeriod
 }
 
-// ClaimNextOrganizationInvoiceBuild scans pending building summaries in
-// chronological order and returns the first one for the organization that was
-// not served in the previous claim (round-robin fairness when several
-// organizations have backlog). Rows stuck in a non-pending stage belong to a
+// ClaimNextOrganizationInvoiceBuild ranks today's and yesterday's daily work
+// before taking a bounded candidate set, then rotates among organizations.
+// Rows stuck in a non-pending stage belong to a
 // builder that died without the SystemTask lease; the lease guarantees no live
 // builder exists while this scan runs, so they are resumed in place — shard
 // progress stays valid and the revision is preserved.
 func ClaimNextOrganizationInvoiceBuild(ctx context.Context, skipOrganizationId int) (*OrganizationInvoiceBuildItem, error) {
+	if err := applyOrganizationInvoiceTaskChanges(ctx); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	today := BillingCalendarDay(now)
+	yesterday := today.AddDate(0, 0, -1).Unix()
 	var summaries []OrganizationInvoicePeriodSummary
-	err := organizationStatsRetryDue(DB.WithContext(ctx), common.GetTimestamp()).
-		Where("calculation_version = ? AND (status IN ? OR (status = ? AND (failure_kind IS NULL OR failure_kind <> ?) AND updated_at <= ?))", OrganizationInvoiceSummaryCalculationVersion, []OrganizationInvoiceSummaryStatus{OrganizationInvoiceSummaryStatusBuilding, OrganizationInvoiceSummaryStatusInvalidated}, OrganizationInvoiceSummaryStatusFailed, OrganizationInvoiceFailureKindData, common.GetTimestamp()-int64(organizationInvoiceSummaryFailureBackoff/time.Second)).
-		Omit("payload", "metrics", "wallet_payload", "legacy_rule_publication").
-		Order("priority desc, COALESCE(stats_attempted_at,0) asc, period_start asc, updated_at asc, id asc").
+	err := organizationStatsRetryDue(DB.WithContext(ctx), now.Unix()).
+		Where("calculation_version = ? AND (status IN ? OR (status = ? AND (failure_kind IS NULL OR failure_kind <> ?) AND updated_at <= ?))", OrganizationInvoiceSummaryCalculationVersion, []OrganizationInvoiceSummaryStatus{OrganizationInvoiceSummaryStatusBuilding, OrganizationInvoiceSummaryStatusInvalidated}, OrganizationInvoiceSummaryStatusFailed, OrganizationInvoiceFailureKindData, now.Unix()-int64(organizationInvoiceSummaryFailureBackoff/time.Second)).
+		Omit("payload", "metrics", "wallet_payload", "legacy_rule_publication", "funding_evidence").
+		Clauses(clause.OrderBy{Expression: clause.Expr{
+			SQL:  "CASE WHEN period_start IN (?, ?) AND period_end = period_start + ? THEN ? WHEN priority >= ? THEN 0 ELSE COALESCE(priority, 0) END DESC, COALESCE(stats_attempted_at, 0), period_start, updated_at, id",
+			Vars: []any{yesterday, today.Unix(), billingDaySeconds - 1, organizationInvoiceRecentPriority, organizationInvoiceRecentPriority},
+		}}).
 		Limit(64).
 		Find(&summaries).Error
 	if err != nil {
@@ -323,7 +331,7 @@ func ClaimNextOrganizationInvoiceBuild(ctx context.Context, skipOrganizationId i
 			// Adopt its current building row instead of treating a CAS conflict
 			// as a failed no-progress pass and backing off useful new work.
 			var current OrganizationInvoicePeriodSummary
-			if err := DB.WithContext(ctx).Omit("payload", "metrics", "wallet_payload", "legacy_rule_publication").Where("id = ? AND calculation_version = ? AND status = ?", candidateId, OrganizationInvoiceSummaryCalculationVersion, OrganizationInvoiceSummaryStatusBuilding).Limit(1).Find(&current).Error; err != nil {
+			if err := DB.WithContext(ctx).Omit("payload", "metrics", "wallet_payload", "legacy_rule_publication", "funding_evidence").Where("id = ? AND calculation_version = ? AND status = ?", candidateId, OrganizationInvoiceSummaryCalculationVersion, OrganizationInvoiceSummaryStatusBuilding).Limit(1).Find(&current).Error; err != nil {
 				return nil, err
 			}
 			if current.Id == 0 || len(current.RuleRecalcPayload) > 0 {
@@ -334,8 +342,11 @@ func ClaimNextOrganizationInvoiceBuild(ctx context.Context, skipOrganizationId i
 		claimable = append(claimable, candidate)
 	}
 	summaries = claimable
+	isRecentDay := func(summary OrganizationInvoicePeriodSummary) bool {
+		return (summary.PeriodStart == yesterday || summary.PeriodStart == today.Unix()) && summary.PeriodEnd == summary.PeriodStart+billingDaySeconds-1
+	}
 	for index := range summaries {
-		if index > 0 && summaries[0].Priority >= organizationInvoiceRecentPriority && summaries[index].Priority < summaries[0].Priority {
+		if index > 0 && isRecentDay(summaries[0]) && !isRecentDay(summaries[index]) {
 			break
 		}
 		if summaries[index].OrganizationId == skipOrganizationId {
@@ -371,10 +382,11 @@ type OrganizationInvoiceDependencyState struct {
 // organization baseline and period (exclusive) that must be ready before the
 // target period can derive its opening balances.
 func organizationInvoicePriorMonths(
+	db *gorm.DB,
 	organizationId int,
 	period OrganizationInvoicePeriod,
 ) ([]OrganizationInvoicePeriod, *OrganizationInvoiceBaseline, error) {
-	baseline, err := GetOrganizationInvoiceBaseline(organizationId)
+	baseline, err := getOrganizationInvoiceBaseline(db, organizationId)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, nil
 	}
@@ -410,7 +422,7 @@ func CheckOrganizationInvoiceDependencies(
 	organizationId int,
 	period OrganizationInvoicePeriod,
 ) (*OrganizationInvoiceDependencyState, error) {
-	priorMonths, _, err := organizationInvoicePriorMonths(organizationId, period)
+	priorMonths, _, err := organizationInvoicePriorMonths(DB, organizationId, period)
 	if err != nil {
 		return nil, err
 	}
@@ -524,6 +536,9 @@ func OrganizationInvoiceBuildProgress(summary OrganizationInvoicePeriodSummary) 
 // HasOrganizationInvoiceBuildWork is the scheduler's restart-safe work signal.
 // It does not register new periods or automatically retry deterministic gaps.
 func HasOrganizationInvoiceBuildWork(ctx context.Context) (bool, error) {
+	if pending, err := hasOrganizationInvoiceTaskChanges(DB.WithContext(ctx), 0, 0); pending || err != nil {
+		return pending, err
+	}
 	var ids []int64
 	err := organizationStatsRetryDue(DB.WithContext(ctx), common.GetTimestamp()).Model(&OrganizationInvoicePeriodSummary{}).
 		Where("calculation_version = ? AND (status IN ? OR (status = ? AND (failure_kind IS NULL OR failure_kind <> ?) AND updated_at <= ?))", OrganizationInvoiceSummaryCalculationVersion, []OrganizationInvoiceSummaryStatus{OrganizationInvoiceSummaryStatusBuilding, OrganizationInvoiceSummaryStatusInvalidated}, OrganizationInvoiceSummaryStatusFailed, OrganizationInvoiceFailureKindData, common.GetTimestamp()-int64(organizationInvoiceSummaryFailureBackoff/time.Second)).

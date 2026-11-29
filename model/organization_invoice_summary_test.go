@@ -29,7 +29,7 @@ func TestOrganizationInvoiceArchiveLifecycle(t *testing.T) {
 		common.OptionMap[operation_setting.OrganizationInvoiceIssuanceOptionKey] = value
 	}
 	setIssuance("true")
-	require.NoError(t, DB.AutoMigrate(&Organization{}, &OrganizationMember{}, &OrganizationInvoicePeriodSummary{}))
+	require.NoError(t, DB.AutoMigrate(&Organization{}, &OrganizationMember{}, &OrganizationInvoicePeriodSummary{}, &OrganizationInvoiceTaskChange{}, &OrganizationInvoiceBaseline{}))
 	const org, otherOrg, owner = 9461, 9462, 49461
 	require.NoError(t, DB.Create(&Organization{Id: org, Name: "Delivery", Status: OrganizationStatusEnabled}).Error)
 	period, err := NewOrganizationInvoicePeriod("2026-08-01", "2026-08-01", time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC))
@@ -45,6 +45,7 @@ func TestOrganizationInvoiceArchiveLifecycle(t *testing.T) {
 		OrganizationId: org, PeriodStart: period.StartTimestamp, PeriodEnd: period.EndTimestamp,
 		CalculationVersion: OrganizationInvoiceSummaryCalculationVersion, Revision: 1,
 		Status: OrganizationInvoiceSummaryStatusReady, SourceAsOf: period.EndTimestamp, Finalized: true,
+		FundingEvidence: []byte("[]"),
 	}
 	require.NoError(t, DB.Create(summary).Error)
 	for range 2 {
@@ -72,31 +73,32 @@ func TestOrganizationInvoiceArchiveLifecycle(t *testing.T) {
 	}
 	setVersion()
 	assert.False(t, invoice.EligibleForOfficialIssue(period.EndTimestamp))
-	issue := func(previous string, contents []byte) (*OrganizationInvoiceArchive, error) {
+	issue := func(previous, format string, contents []byte) (*OrganizationInvoiceArchive, error) {
 		return SaveOrganizationInvoiceArchive(t.Context(), &OrganizationInvoiceArchive{
 			Number: common.GetUUID(), OrganizationId: org, PeriodStart: period.StartTimestamp, PeriodEnd: period.EndTimestamp,
-			IssuedAt: period.EndTimestamp + 60, IssuedBy: owner, Version: invoice.Export.Version, Format: OrganizationInvoiceExportFormat,
+			IssuedAt: period.EndTimestamp + 60, IssuedBy: owner, Version: invoice.Export.Version, Format: format,
 			Supersedes: previous,
 		}, invoice, contents, true)
 	}
 	invoice.Accounts[0].Financials.SourceFactsComplete = false
-	_, err = issue("", []byte("incomplete"))
+	_, err = issue("", OrganizationInvoiceHistoricalDisplayExportFormat, []byte("incomplete"))
 	require.ErrorIs(t, err, ErrOrganizationInvoiceIssueBlocked)
 	invoice.Accounts[0].Financials.SourceFactsComplete = true
 	first := []byte("账单,原始名称,6.000000\n")
-	original, err := issue("", first)
+	original, err := issue("", OrganizationInvoiceHistoricalDisplayExportFormat, first)
 	require.NoError(t, err)
-	replay, err := issue("", []byte("This attempt must never replace the original"))
+	replay, err := issue("", OrganizationInvoiceExportFormat, []byte("This attempt must never replace the original"))
 	require.NoError(t, err)
 	assert.Equal(t, original.Number, replay.Number)
+	assert.Equal(t, OrganizationInvoiceHistoricalDisplayExportFormat, replay.Format)
 	_, err = ReadOrganizationInvoiceOriginal(t.Context(), otherOrg, original.Number)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	require.NoError(t, DB.Model(summary).Update("revision", 2).Error)
 	setVersion()
-	_, err = issue("", []byte("stale correction"))
+	_, err = issue("", OrganizationInvoiceExportFormat, []byte("stale correction"))
 	require.ErrorIs(t, err, ErrOrganizationInvoiceArchiveChanged)
 	second := []byte("账单,更正名称,5.000000\n")
-	correction, err := issue(original.Number, second)
+	correction, err := issue(original.Number, OrganizationInvoiceExportFormat, second)
 	require.NoError(t, err)
 	assert.NotEqual(t, original.Number, correction.Number)
 	history, err := ListOrganizationInvoiceArchives(t.Context(), org, period)
@@ -104,6 +106,7 @@ func TestOrganizationInvoiceArchiveLifecycle(t *testing.T) {
 	require.Len(t, history, 2)
 	assert.Equal(t, correction.Number, history[0].Number)
 	assert.Equal(t, original.Number, history[0].Supersedes)
+	assert.Equal(t, OrganizationInvoiceExportFormat, history[0].Format)
 	setIssuance("false")
 	old, err := ReadOrganizationInvoiceOriginal(t.Context(), org, original.Number)
 	require.NoError(t, err)

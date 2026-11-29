@@ -128,7 +128,7 @@ func aggregateOrganizationInvoiceSlice(
 		}
 		var rows []organizationInvoiceAggregate
 		err := withOrganizationInvoiceHeavyLogQuery(ctx, func(tx *gorm.DB) error {
-			query := tx.Model(&Log{})
+			query := excludeLegacyBillingDiagnostics(tx.Model(&Log{}))
 			if source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); ok && !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 				query = query.Where("id <= ? AND created_at >= ?", source.logId, source.clearedBefore)
 			}

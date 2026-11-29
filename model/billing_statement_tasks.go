@@ -93,15 +93,16 @@ func readDirectTaskStatement(tx, logs *gorm.DB, f BillingStatementFilter, result
 		g.Records++
 		row := BillingStatementRow{At: e.InvoiceExpenseConfirmedAt, Operation: e.InvoiceExpenseSource, Request: taskID, Customer: user, Channel: channel,
 			Model: model, Kind: "settle", Ownership: "direct", Quota: e.InvoiceExpenseQuota}
-		if strings.HasPrefix(e.InvoiceExpenseSource, "task-refund:") || strings.HasPrefix(e.InvoiceExpenseSource, "midjourney-refund:") {
+		if strings.HasPrefix(e.InvoiceExpenseSource, "task-refund:") || strings.HasPrefix(e.InvoiceExpenseSource, "midjourney-refund:") || strings.HasPrefix(e.InvoiceExpenseSource, "legacy-midjourney-refund:") {
 			// The task keeps its latest net. A later refund can replace the
 			// first amount, so it cannot be split into consumption and refund.
 			row.Kind = "net"
 			g.RecordedNetOnly += *e.InvoiceExpenseQuota
-			g.CustomerDiscount.Observe(nil, *e.InvoiceExpenseQuota)
 			g.Review++
 		} else {
 			g.Confirmed += *e.InvoiceExpenseQuota
+		}
+		if !f.customerBill {
 			g.CustomerDiscount.Observe(nil, *e.InvoiceExpenseQuota)
 		}
 		if f.View == BillingStatementSelf {

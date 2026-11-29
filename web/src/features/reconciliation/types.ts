@@ -6,15 +6,13 @@ import type { BillMoneySnapshot } from '@/components/billing/historical-bill-amo
 import type { HistoricalAmounts } from '@/components/billing/historical-billing'
 
 export type BillType = 'all' | 'consume' | 'refund'
-export type BillPerspective = 'customer' | 'upstream' | 'api_address'
+export type BillPerspective = 'customer' | 'upstream'
 export type BillDimension =
   | 'user'
   | 'user_model'
   | 'user_channel'
   | 'channel'
   | 'channel_model'
-  | 'upstream_channel'
-  | 'upstream_channel_model'
 
 export type BillFilters = {
   startTimestamp: number
@@ -26,7 +24,6 @@ export type BillFilters = {
   userId?: number
   modelName?: string
   channelId?: number
-  apiAddress?: string
   requestId?: string
   page: number
   pageSize: number
@@ -64,7 +61,6 @@ export type BillGroupRow = {
   channel_id?: number
   channel_name?: string
   model_name?: string
-  api_address?: string
   record_count: number
   prompt_tokens: number
   completion_tokens: number

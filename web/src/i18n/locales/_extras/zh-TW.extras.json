@@ -1,5 +1,6 @@
 {
   "translation.Account columns show gross USD amounts. Settlement factors apply only to category totals.": "帳號欄顯示折前美元金額，結算係數僅套用於類別合計。",
+  "translation.API address × channel": "API 地址 × 渠道",
   "translation.Channel discounts": "頻道折扣",
   "translation.Configure factors": "設定係數",
   "translation.Discount history": "折扣歷史",
@@ -18,5 +19,6 @@
   "translation.Token bill": "Token 帳單",
   "translation.Token bill exported": "Token 帳單已匯出",
   "translation.Unable to export token bill": "無法匯出 Token 帳單",
-  "translation.Unable to load token bill": "無法載入 Token 帳單"
+  "translation.Unable to load token bill": "無法載入 Token 帳單",
+  "translation.Upstream × model": "上游 × 模型"
 }

@@ -80,9 +80,11 @@ async function renderRange(element = <FiltersHarness />) {
   return { i18n, client, ...view }
 }
 
-async function openCustomPeriod() {
-  fireEvent.click(await screen.findByRole('button', { name: /^Filters/ }))
-  fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+async function openCustomPeriod(collapsed = true) {
+  if (collapsed) {
+    fireEvent.click(await screen.findByRole('button', { name: /^Filters/ }))
+  }
+  fireEvent.click(await screen.findByRole('button', { name: 'Custom' }))
 }
 
 describe('organization usage date ranges', () => {
@@ -138,7 +140,7 @@ describe('organization usage date ranges', () => {
         <OrganizationInvoicePanel organizationId={organizationId} />
       )
       await waitFor(() => expect(view.client.isFetching()).toBe(0))
-      await openCustomPeriod()
+      await openCustomPeriod(organizationId === undefined)
       const fields = within(
         screen.getByRole('group', { name: 'Billing period (Beijing time)' })
       )
@@ -271,7 +273,7 @@ describe('organization usage date ranges', () => {
           })
         )
       }
-      await openCustomPeriod()
+      await openCustomPeriod(!page.startsWith('admin'))
       const start = await screen.findByLabelText('Start date (Beijing Time)')
       const end = screen.getByLabelText('End date (Beijing Time)')
       fireEvent.change(end, { target: { value: '2026-10-17' } })

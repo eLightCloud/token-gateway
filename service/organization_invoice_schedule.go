@@ -139,5 +139,6 @@ func registerOrganizationInvoiceCalendar(ctx context.Context, organization model
 			return pending, err
 		}
 	}
-	return pending, nil
+	changed, err := model.RecheckHistoricalOrganizationInvoiceFunding(ctx, org, now)
+	return pending || changed, err
 }

@@ -48,7 +48,7 @@ const (
 	// OrganizationUsageCalculationVersion bumps when aggregation semantics
 	// change; slices and snapshots of an older version are recomputed, not
 	// silently reused.
-	OrganizationUsageCalculationVersion = 2
+	OrganizationUsageCalculationVersion = 3
 )
 
 // OrganizationUsageEnabled gates new background builds. Reads keep serving
@@ -159,6 +159,8 @@ type OrganizationUsageCell struct {
 	RequestCount     int64  `json:"request_count" gorm:"not null;default:0"`
 	PromptTokens     int64  `json:"prompt_tokens" gorm:"not null;default:0"`
 	CompletionTokens int64  `json:"completion_tokens" gorm:"not null;default:0"`
+	HistoricalCNY    string `json:"historical_cny" gorm:"type:varchar(96);not null;default:''"`
+	HistoricalCount  int64  `json:"historical_count" gorm:"not null;default:0"`
 }
 
 type OrganizationUsageSnapshot struct {
@@ -667,18 +669,23 @@ func InvalidateOrganizationUsageClearedTx(tx *gorm.DB, before int64) error {
 // still reference them once their retention window passed) and stale queue
 // claims after snapshot retirement. Source logs are never deleted.
 func retireOrganizationUsageSnapshotsTx(tx *gorm.DB, organizationId int, now int64, reserve bool) error {
-	// Old calculation versions must not retain abandoned building rows or
-	// consume the new version's build capacity after an upgrade.
-	if err := tx.Where("organization_id = ? AND version <> ?", organizationId, OrganizationUsageCalculationVersion).Delete(&OrganizationUsageSnapshot{}).Error; err != nil {
+	if err := tx.Where("organization_id = ? AND version <> ? AND payload_generation = 0", organizationId, OrganizationUsageCalculationVersion).Delete(&OrganizationUsageSnapshot{}).Error; err != nil {
 		return err
 	}
 	retention := now - organizationUsageSliceRetentionDays()*86400
-	query := tx.Where("organization_id = ? AND status <> ?", organizationId, OrganizationUsageStatusBuilding)
-	if err := query.Where("updated_at < ? OR version <> ?", retention, OrganizationUsageCalculationVersion).Delete(&OrganizationUsageSnapshot{}).Error; err != nil {
+	protected, err := organizationUsageUnrecoverablePublishedIDs(tx, organizationId, now)
+	if err != nil {
+		return err
+	}
+	query := tx.Model(&OrganizationUsageSnapshot{}).Where("organization_id = ? AND status <> ?", organizationId, OrganizationUsageStatusBuilding)
+	if len(protected) > 0 {
+		query = query.Where("id NOT IN ?", protected)
+	}
+	if err := query.Session(&gorm.Session{}).Where("updated_at < ?", retention).Delete(&OrganizationUsageSnapshot{}).Error; err != nil {
 		return err
 	}
 	var rows []OrganizationUsageSnapshot
-	if err := tx.Select("id").Where("organization_id = ? AND status <> ?", organizationId, OrganizationUsageStatusBuilding).Order("updated_at desc, id desc").Find(&rows).Error; err != nil {
+	if err := query.Select("id").Order("updated_at desc, id desc").Find(&rows).Error; err != nil {
 		return err
 	}
 	keep := 128
@@ -812,9 +819,12 @@ func acknowledgeOrganizationUsageLog(log *Log) error {
 		return nil
 	}
 	if !organizationUsageTablesAvailable() {
-		return nil
+		return acknowledgeChannelBillConsumeLog(DB, log)
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := acknowledgeChannelBillConsumeLog(tx, log); err != nil {
+			return err
+		}
 		organizationIds, err := organizationUsageLogOrganizations(tx, log)
 		if err != nil {
 			return err

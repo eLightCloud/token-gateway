@@ -1,5 +1,6 @@
 {
   "translation.Account columns show gross USD amounts. Settlement factors apply only to category totals.": "Các cột tài khoản hiển thị số tiền USD trước điều chỉnh. Hệ số chỉ áp dụng cho tổng danh mục.",
+  "translation.API address × channel": "Địa chỉ API × kênh",
   "translation.Channel discounts": "Giảm giá theo kênh",
   "translation.Configure factors": "Cấu hình hệ số",
   "translation.Discount history": "Lịch sử giảm giá",
@@ -18,5 +19,6 @@
   "translation.Token bill": "Hóa đơn Token",
   "translation.Token bill exported": "Đã xuất hóa đơn Token",
   "translation.Unable to export token bill": "Không thể xuất hóa đơn Token",
-  "translation.Unable to load token bill": "Không thể tải hóa đơn Token"
+  "translation.Unable to load token bill": "Không thể tải hóa đơn Token",
+  "translation.Upstream × model": "Thượng nguồn × mô hình"
 }

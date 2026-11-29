@@ -37,6 +37,7 @@ import {
   getEndpointTypeLabels,
   getQuotaTypeLabels,
 } from '../constants'
+import { getCatalogEndpointTypes } from '../lib/catalog-endpoints'
 import { getModelQuotaType, parseTags } from '../lib/filters'
 import type { PricingModel, PricingVendor } from '../types'
 
@@ -168,7 +169,7 @@ export const PricingSidebar = memo(function PricingSidebar(
       )) {
         tags.set(tag, (tags.get(tag) ?? 0) + 1)
       }
-      for (const endpoint of new Set(model.supported_endpoint_types ?? [])) {
+      for (const endpoint of new Set(getCatalogEndpointTypes(model))) {
         endpoints.set(endpoint, (endpoints.get(endpoint) ?? 0) + 1)
       }
       const quotaType = getModelQuotaType(model)

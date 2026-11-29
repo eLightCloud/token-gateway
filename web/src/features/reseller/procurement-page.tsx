@@ -21,15 +21,14 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
-import { billingDiscountCSVFormat } from '@/components/billing/billing-discount'
 import { StaticDataTable } from '@/components/data-table'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { BillingExportButton } from '@/features/billing-export/report-export-button'
 import { BillingStatement } from '@/features/billing-statements/billing-statement'
-import { formatTimestampInBeijingTime } from '@/features/organizations/beijing-time'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatTimestampInBeijingTime } from '@/lib/beijing-time'
 import { formatBillQuota } from '@/lib/billing-amount'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -40,10 +39,7 @@ import {
   type ResellerAccount,
 } from './api'
 import { ResellerBillingTable } from './billing-page'
-import {
-  ProcurementSummary,
-  ResellerQueryStatus,
-} from './shared'
+import { ProcurementSummary, ResellerQueryStatus } from './shared'
 
 function ProcurementAdjustments() {
   const { t, i18n } = useTranslation()
@@ -68,7 +64,9 @@ function ProcurementAdjustments() {
         <ProcurementSummary account={query.data.account} compact />
       )}
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <p className='text-muted-foreground text-xs'><BillingAmountBasis /></p>
+        <p className='text-muted-foreground text-xs'>
+          <BillingAmountBasis />
+        </p>
         <Button
           variant='outline'
           onClick={() => {
@@ -89,7 +87,7 @@ function ProcurementAdjustments() {
                     cutoff: formatTimestampInBeijingTime(query.data.until - 1),
                   }),
                   cutoff: formatTimestampInBeijingTime(query.data.until - 1),
-                  url: `/api/reseller/self/procurement/export?until=${query.data.until}&format=${billingDiscountCSVFormat}`,
+                  url: `/api/reseller/self/procurement/export?until=${query.data.until}`,
                 }
               : undefined
           }
@@ -115,7 +113,8 @@ function ProcurementAdjustments() {
             {
               id: 'mode',
               header: t('Transaction type'),
-              cell: (row) => (row.mode === 'add' ? t('Credit quota') : t('Debit quota')),
+              cell: (row) =>
+                row.mode === 'add' ? t('Credit quota') : t('Debit quota'),
             },
             {
               id: 'amount',
@@ -166,9 +165,7 @@ export function ResellerProcurementPage() {
   const { t } = useTranslation()
   return (
     <SectionPageLayout>
-      <SectionPageLayout.Title>
-        {t('Agent statement')}
-      </SectionPageLayout.Title>
+      <SectionPageLayout.Title>{t('Agent statement')}</SectionPageLayout.Title>
       <SectionPageLayout.Content>
         <Tabs defaultValue='events'>
           <TabsList className='h-auto max-w-full flex-wrap justify-start'>

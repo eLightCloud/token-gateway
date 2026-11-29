@@ -55,6 +55,8 @@ export type BillingPluginVariant = {
   billing_usage_examples?: BillingUsageExample[]
 }
 
+export type CatalogEndpoint = { path: string; type: string }
+
 export type PricingModel = {
   billing_plugin_variants?: BillingPluginVariant[]
   // Requests outside the plugin variants still pay the model-level price.
@@ -79,6 +81,11 @@ export type PricingModel = {
   enable_groups: string[]
   tags?: string
   supported_endpoint_types?: string[]
+  catalog_endpoint_display?: {
+    endpoints?: CatalogEndpoint[]
+    additional_endpoints?: CatalogEndpoint[]
+    status?: 'disabled' | 'unavailable'
+  }
   key?: string
   group_ratio?: Record<string, number>
   /** Billing mode (e.g. "tiered_expr") used to flag dynamic pricing */

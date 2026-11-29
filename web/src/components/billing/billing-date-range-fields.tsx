@@ -28,10 +28,10 @@ import {
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
-import type { useUsageDateRange } from './use-usage-date-range'
+import type { BillingDateRange } from './use-billing-date-range'
 
-export function UsageDateRangeFields(props: {
-  range: ReturnType<typeof useUsageDateRange>
+export function BillingDateRangeFields(props: {
+  range: BillingDateRange
   onChange?: () => void
   className?: string
   compact?: boolean

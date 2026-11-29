@@ -16,15 +16,30 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { unixTimestampToBeijingDateInput } from './beijing-time'
+import type { ParameterEnabled, PlaygroundConfig } from '../../types'
 
-export function getBeijingUsageDefaultRange(timestamp = Date.now()): {
-  startDate: string
-  endDate: string
-} {
-  const endDate = unixTimestampToBeijingDateInput(timestamp / 1000)
-  return {
-    startDate: `${endDate.slice(0, 7)}-01`,
-    endDate,
+export const PARAMETER_PREFERENCES_VERSION = 2
+
+const IMPLICIT_V1_VALUES = {
+  temperature: 0.7,
+  top_p: 1,
+  frequency_penalty: 0,
+  presence_penalty: 0,
+} as const
+
+export function migrateLegacyParameterDefaults(
+  enabled: Partial<ParameterEnabled>,
+  config: Partial<PlaygroundConfig>
+): Partial<ParameterEnabled> {
+  const migrated = { ...enabled }
+  const keys = Object.keys(
+    IMPLICIT_V1_VALUES
+  ) as (keyof typeof IMPLICIT_V1_VALUES)[]
+  for (const key of keys) {
+    const defaultValue = IMPLICIT_V1_VALUES[key]
+    if (enabled[key] && (config[key] ?? defaultValue) === defaultValue) {
+      migrated[key] = false
+    }
   }
+  return migrated
 }

@@ -16,14 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-
-import { billingDiscountCSVFormat } from '@/components/billing/billing-discount'
 import { api } from '@/lib/api'
-
 import {
   BEIJING_TIMEZONE_OFFSET_MINUTES,
   getBeijingMonthUnixRange,
-} from './beijing-time'
+} from '@/lib/beijing-time'
+
 import type {
   ApiResponse,
   MemberPayload,
@@ -295,7 +293,6 @@ export function buildOrganizationLogsExportUrl(
 ) {
   const query = buildOrganizationLogsExportQuery(params)
   query.set('timezone_offset', String(BEIJING_TIMEZONE_OFFSET_MINUTES))
-  query.set('format', billingDiscountCSVFormat)
   return `/api/organization/current/billing/logs/display-export?${query}`
 }
 
@@ -508,6 +505,5 @@ export function buildAdminOrganizationLogsExportUrl(
 ) {
   const query = buildOrganizationLogsExportQuery(params)
   query.set('timezone_offset', String(BEIJING_TIMEZONE_OFFSET_MINUTES))
-  query.set('format', billingDiscountCSVFormat)
   return `/api/admin/organizations/${id}/billing/logs/display-export?${query}`
 }

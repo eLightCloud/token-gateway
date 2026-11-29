@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 
+import type { BillingDateRange } from '@/components/billing/use-billing-date-range'
+
 import { getOrganizationInvoice, organizationInvoiceKeys } from './invoice-api'
 import type { OrganizationInvoiceParams } from './invoice-types'
 import { organizationInvoiceProgressOptions } from './organization-invoice-progress-options'
@@ -26,7 +28,6 @@ import {
   recalculateOrganizationInvoice,
   useOrganizationRecalculation,
 } from './organization-recalculation'
-import type { useUsageDateRange } from './use-usage-date-range'
 
 export function useOrganizationInvoiceQuery(props: {
   enabled?: boolean
@@ -34,7 +35,7 @@ export function useOrganizationInvoiceQuery(props: {
   currentOrganizationId?: number
   authenticatedUserId?: number
   initialParams: OrganizationInvoiceParams
-  dateRange: ReturnType<typeof useUsageDateRange>
+  dateRange: BillingDateRange
 }) {
   const client = useQueryClient()
   const [params, setParams] = useState(props.initialParams)

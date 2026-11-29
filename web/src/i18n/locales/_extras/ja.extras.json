@@ -1,5 +1,6 @@
 {
   "translation.Account columns show gross USD amounts. Settlement factors apply only to category totals.": "アカウント列には割引前の USD 金額が表示され、決済係数はカテゴリ合計にのみ適用されます。",
+  "translation.API address × channel": "API アドレス × チャネル",
   "translation.Channel discounts": "チャネル割引",
   "translation.Configure factors": "係数を設定",
   "translation.Discount history": "割引履歴",
@@ -18,5 +19,6 @@
   "translation.Token bill": "Token 請求",
   "translation.Token bill exported": "Token 請求をエクスポートしました",
   "translation.Unable to export token bill": "Token 請求をエクスポートできません",
-  "translation.Unable to load token bill": "Token 請求を読み込めません"
+  "translation.Unable to load token bill": "Token 請求を読み込めません",
+  "translation.Upstream × model": "上流 × モデル"
 }

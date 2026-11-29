@@ -1,14 +1,9 @@
 import {
+  formatBeijingDateRange,
   formatTimestampInBeijingTime,
-  unixTimestampToBeijingDateInput,
-} from './beijing-time'
-import type { OrganizationUsageParams } from './types'
+} from '@/lib/beijing-time'
 
-export function organizationReportRange(start: number, end: number) {
-  const first = unixTimestampToBeijingDateInput(start)
-  const last = unixTimestampToBeijingDateInput(end - 1)
-  return first === last ? first : `${first} – ${last}`
-}
+import type { OrganizationUsageParams } from './types'
 
 export function organizationUsageExportScope(
   params: OrganizationUsageParams,
@@ -16,7 +11,7 @@ export function organizationUsageExportScope(
   end: number
 ) {
   return {
-    range: organizationReportRange(start, end),
+    range: formatBeijingDateRange(start, end),
     cutoff: formatTimestampInBeijingTime(end - 1),
     filters: [
       params.user_id && `#${params.user_id}`,

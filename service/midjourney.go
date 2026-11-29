@@ -83,25 +83,15 @@ func SettleMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.M
 	if relayInfo.PersonalPricing != nil {
 		return settlePersonalMidjourney(relayInfo, task)
 	}
-	result, billingErr := postConsumeQuotaWithResult(relayInfo, task.Quota, 0, true)
-	if !result.FundingApplied {
-		task.Quota = 0
-		task.TokenId = 0
-		task.BillingChannelId = 0
-		if updateErr := task.UpdateBillingState(); updateErr != nil {
-			return false, errors.Join(billingErr, fmt.Errorf("clear Midjourney billing state: %w", updateErr))
-		}
-		return false, billingErr
+	tokenID := 0
+	if !relayInfo.IsPlayground {
+		tokenID = relayInfo.TokenId
 	}
-
-	task.TokenId = 0
-	if result.TokenApplied {
-		task.TokenId = relayInfo.TokenId
+	billed, err := model.SettleLegacyMidjourneyWallet(task, relayInfo.RequestId, tokenID)
+	if billed && task.Quota > 0 {
+		model.ObserveLegacyWalletSettlement(relayInfo.UserId, relayInfo.UserQuota, int64(task.Quota))
 	}
-	if updateErr := task.UpdateBillingState(); updateErr != nil {
-		return true, errors.Join(billingErr, fmt.Errorf("update Midjourney billing state: %w", updateErr))
-	}
-	return true, billingErr
+	return billed, err
 }
 
 // RefundMidjourneyQuota reverses every accounting element recorded for a billed legacy task.
@@ -114,23 +104,8 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 		return true
 	}
 
-	if err := model.IncreaseUserQuota(task.UserId, int64(quota), false); err != nil {
-		logger.LogWarn(ctx, common.LogText("failed to refund Midjourney user quota, task %s: %s", task.MjId, err.Error()))
-		return false
-	}
-
-	if task.TokenId > 0 {
-		tokenKey := resolveTokenKey(ctx, task.TokenId, task.MjId)
-		if tokenKey != "" {
-			if err := model.IncreaseTokenQuota(task.TokenId, tokenKey, quota); err != nil {
-				logger.LogWarn(ctx, common.LogText("failed to refund Midjourney token quota, task %s: %s", task.MjId, err.Error()))
-			}
-		}
-	}
-
+	operation := fmt.Sprintf("legacy-midjourney-refund:%d", task.Id)
 	billingChannelId := task.GetBillingChannelId()
-	model.UpdateUserUsedQuota(task.UserId, -quota)
-	model.UpdateChannelUsedQuota(billingChannelId, -quota)
 	other := model.NewLogOther()
 	other.SetPublic("billing_source", BillingSourceWallet)
 	other.SetPublic("task_id", task.MjId)
@@ -138,6 +113,7 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 	logParams := model.RecordTaskBillingLogParams{
 		UserId:    task.UserId,
 		LogType:   model.LogTypeRefund,
+		RequestId: task.MjId,
 		ChannelId: billingChannelId,
 		ModelName: CovertMjpActionToModelName(task.Action),
 		Quota:     quota,
@@ -147,14 +123,17 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 	if err := attachBillingMoney(&logParams, task.PrivateData.MoneySnapshot); err != nil {
 		logger.LogWarn(ctx, "Midjourney refund monetary evidence is invalid")
 	}
-	model.RecordTaskBillingLog(logParams)
-
-	task.Quota = 0
-	if err := task.UpdateBillingState(); err != nil {
-		logger.LogError(ctx, common.LogText("Midjourney refund succeeded but clearing the quota failed, task %s: %s", task.MjId, err.Error()))
-	} else if err := model.ConfirmTaskInvoiceExpense(model.TaskSettlementEntityMidjourney, int64(task.Id), 0, fmt.Sprintf("midjourney-refund:%d", task.Id)); err != nil {
-		logger.LogWarn(ctx, "Midjourney invoice confirmation needs review: "+err.Error())
+	journal := &model.TaskSettlementJournal{
+		RequestId: operation, Operation: model.TaskSettlementOperationRefund,
+		EntityType: model.TaskSettlementEntityMidjourney, EntityId: int64(task.Id), EntityExpectedQuota: quota,
+		ExpectedQuota: quota, UserId: task.UserId, ChannelId: billingChannelId, TokenId: task.TokenId,
+		BillingSource: BillingSourceWallet, Delta: -quota, UsageDelta: -quota, ApplyUsage: true, ApplyToken: task.TokenId > 0,
 	}
+	if err := applyTaskSettlementJournal(ctx, journal, &logParams); err != nil {
+		logger.LogWarn(ctx, fmt.Sprintf("Midjourney refund needs recovery: task=%s err=%v", task.MjId, err))
+		return false
+	}
+	task.Quota = 0
 	return true
 }
 

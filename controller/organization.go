@@ -912,8 +912,8 @@ func writeOrganizationBillingDisplayLogsCsvRows(
 		}
 		fields := []string{
 			createdAt,
-			service.BillingCSVText(username),
-			service.BillingCSVText(modelName),
+			common.BillingCSVText(username),
+			common.BillingCSVText(modelName),
 			amount,
 			amountFormatter.Currency,
 			strconv.Itoa(item.PromptTokens),
@@ -934,7 +934,7 @@ func writeOrganizationBillingDisplayLogsCsvRows(
 func organizationBillingLogExportLocation(c *gin.Context) *time.Location {
 	timezoneOffset, err := strconv.Atoi(c.Query("timezone_offset"))
 	if err != nil || timezoneOffset < -14*60 || timezoneOffset > 14*60 {
-		return time.FixedZone(model.OrganizationInvoiceTimezone, 8*60*60)
+		return common.BeijingBillingLocation
 	}
 	return time.FixedZone("organization-billing-export", -timezoneOffset*60)
 }
@@ -1029,7 +1029,13 @@ func exportOrganizationBillingLogs(c *gin.Context, organizationId int, filters m
 // exportOrganizationBillingDisplayLogs 为组织日志页面提供展示型单表 CSV；
 // 旧 logs/export 端点继续保持上游兼容，不承载新的列或格式。
 func exportOrganizationBillingDisplayLogs(c *gin.Context, organizationId int, filters model.OrganizationBillingFilters) {
-	amountFormatter, err := service.NewBillingExportAmountFormatter(6)
+	format := c.Query("format")
+	current := common.UsesCurrentBillingReportFormat(format)
+	newFormatter, scale := service.NewBillingExportAmountFormatter, int32(6)
+	if current || format == organizationUSDLogCSVFormat {
+		newFormatter, scale = service.NewUSDBillingExportAmountFormatter, 8
+	}
+	amountFormatter, err := newFormatter(scale)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1041,14 +1047,25 @@ func exportOrganizationBillingDisplayLogs(c *gin.Context, organizationId int, fi
 		if err != nil {
 			return err
 		}
-		if c.Query("format") == service.BillingDisplayCSVFormat {
+		if current {
+			if err := common.WriteBillingReportMetadata(writer, "报表", "组织消费日志", "组织编号", strconv.Itoa(organizationId),
+				"账期开始（北京时间）", common.BillingReportTime(filters.StartTimestamp), "账期结束（含）", common.BillingReportTime(filters.EndTimestamp),
+				"数据范围", "下载时可用日志", "数据截至（北京时间）", common.BillingReportTime(common.GetTimestamp())); err != nil {
+				return err
+			}
+			return writeOrganizationDisplayBillingCSV(ctx, writer, logs, location, amountFormatter)
+		}
+		if format == organizationUSDLogCSVFormat {
+			return writeOrganizationUSDLogCSV(ctx, writer, logs, location, amountFormatter)
+		}
+		if format == service.BillingDisplayCSVFormat {
 			formatter, err := service.NewBillingDisplayAmountFormatter()
 			if err != nil {
 				return err
 			}
 			return writeOrganizationDisplayBillingCSV(ctx, writer, logs, location, formatter)
 		}
-		unified := c.Query("format") == service.BillingDiscountCSVFormat
+		unified := format == service.BillingDiscountCSVFormat
 		var prices []*model.BillingStatementPricing
 		if unified {
 			prices = model.BillingLogCustomerDiscounts(ctx, logs)

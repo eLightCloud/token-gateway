@@ -36,6 +36,8 @@ export function OrganizationInvoiceOverview(props: {
 }) {
   const { t } = useTranslation()
   const invoice = props.invoice
+  const delivery = invoice?.export
+  const discount = delivery?.customer_discount
   const start = invoice?.period?.start_date ?? props.params.start_date
   const end = invoice?.period?.end_date ?? props.params.end_date
   const differentPeriod =
@@ -67,14 +69,14 @@ export function OrganizationInvoiceOverview(props: {
             )}
           </dd>
         </div>
-        {invoice?.export ? (
+        {delivery && discount ? (
           <div className='flex flex-wrap items-baseline gap-x-2'>
             <dt>{t('Customer discount')}</dt>
             <dd className='text-foreground text-base font-semibold tabular-nums'>
               <BillingDiscountTotal
-                coverage={invoice.export.customer_discount}
+                coverage={discount}
                 format={(quota) =>
-                  `$${formatOrganizationInvoiceUSD(String(quota / Number(invoice.export?.quota_per_usd)))}`
+                  `$${formatOrganizationInvoiceUSD(String(quota / Number(delivery.quota_per_usd)))}`
                 }
               />
             </dd>

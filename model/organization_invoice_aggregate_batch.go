@@ -67,7 +67,7 @@ func getOrganizationInvoiceAggregatesBatch(
 			"user_id, model_name, %s AS period_month, COALESCE(sum(quota), 0) AS total_quota, count(*) AS request_count, COALESCE(min(quota), 0) AS min_quota",
 			periodExpression,
 		)
-		if err := LOG_DB.WithContext(ctx).Model(&Log{}).
+		if err := excludeLegacyBillingDiagnostics(LOG_DB.WithContext(ctx).Model(&Log{})).
 			Select(selectExpression, periodArgs...).
 			Where("type = ?", LogTypeConsume).
 			Where("("+membershipFilter.String()+")", membershipArgs...).

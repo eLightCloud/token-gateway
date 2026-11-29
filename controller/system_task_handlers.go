@@ -77,8 +77,9 @@ func (channelTestHandler) NewPayload() any { return nil }
 // Notify=true to reproduce the legacy manual behavior (test every channel and
 // notify root on completion).
 type channelTestTaskPayload struct {
-	Mode   string `json:"mode,omitempty"`
-	Notify bool   `json:"notify,omitempty"`
+	ActorID int    `json:"actor_id,omitempty"`
+	Mode    string `json:"mode,omitempty"`
+	Notify  bool   `json:"notify,omitempty"`
 }
 
 func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
@@ -87,6 +88,14 @@ func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runne
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
 		return
 	}
+	trigger := "scheduled"
+	if payload.Notify {
+		trigger = "manual_bulk"
+	} else if payload.Mode == operation_setting.ChannelTestModePassiveRecovery ||
+		(payload.Mode == "" && operation_setting.GetMonitorSetting().ChannelTestMode == operation_setting.ChannelTestModePassiveRecovery) {
+		trigger = "recovery"
+	}
+	ctx = service.WithChannelBillTestRun(ctx, payload.ActorID, trigger, task.TaskID)
 	summary, err := runChannelTestTask(ctx, payload.Mode, payload.Notify, service.NewSystemTaskProgressReporter(task, runnerID))
 	if err != nil {
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)

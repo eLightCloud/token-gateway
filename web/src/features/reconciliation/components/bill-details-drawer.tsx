@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { BillingExportButton } from '@/features/billing-export/report-export-button'
-import { organizationReportRange } from '@/features/organizations/billing-export-reports'
+import { formatBeijingDateRange } from '@/lib/beijing-time'
 
 import { billKeys, getBillEntries, getBillGroups } from '../api'
 import { reconciliationExportReport } from '../export-report'
@@ -65,10 +65,6 @@ export function BillDetailsDrawer(props: {
     selectedLabel += ` / ${props.selected?.channel_name || '-'}`
   } else if (props.dimension === 'channel_model') {
     selectedLabel += ` / ${props.selected?.model_name || '-'}`
-  } else if (props.dimension === 'upstream_channel') {
-    selectedLabel = `${props.selected?.api_address || t('Unknown API address')} / ${props.selected?.channel_name || '-'}`
-  } else if (props.dimension === 'upstream_channel_model') {
-    selectedLabel = `${props.selected?.api_address || t('Unknown API address')} / ${props.selected?.channel_name || '-'} / ${props.selected?.model_name || '-'}`
   }
 
   const entries = detailsQuery.isError ? (
@@ -112,7 +108,7 @@ export function BillDetailsDrawer(props: {
           </div>
           <SheetDescription className='text-xs tabular-nums'>
             {t('Billing period (Beijing time)')}{' '}
-            {organizationReportRange(
+            {formatBeijingDateRange(
               selectedFilters.startTimestamp,
               selectedFilters.endTimestamp
             )}
@@ -143,6 +139,7 @@ export function BillDetailsDrawer(props: {
                 ) : (
                   <BillDetailBreakdown
                     dimension={breakdownDimension}
+                    customer={props.filters.perspective === 'customer'}
                     page={breakdownQuery.data}
                     isLoading={breakdownQuery.isLoading}
                     onPageChange={setBreakdownPage}

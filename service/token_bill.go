@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -19,10 +20,6 @@ func GetTokenBillEntries(filters model.TokenBillFilters, page int, pageSize int)
 
 func GetTokenBillGroups(filters model.TokenBillFilters, dimension string, page int, pageSize int) (*model.TokenBillGroupsPage, error) {
 	return model.GetTokenBillGroups(filters, dimension, page, pageSize)
-}
-
-func WriteTokenBillCSV(writer *csv.Writer, filters model.TokenBillFilters, amountFormatter BillingExportAmountFormatter) error {
-	return WriteTokenBillCSVWithContext(context.Background(), writer, filters, amountFormatter, time.Local)
 }
 
 func WriteTokenBillCSVWithContext(ctx context.Context, writer *csv.Writer, filters model.TokenBillFilters, amountFormatter BillingExportAmountFormatter, zone *time.Location, formats ...bool) error {
@@ -69,6 +66,9 @@ func WriteTokenBillCSVWithContext(ctx context.Context, writer *csv.Writer, filte
 			headers[19] = "平台记录消费（历史 CNY）"
 		}
 	}
+	if filters.USDOnly {
+		headers = headers[:17]
+	}
 	if err := writer.Write(headers); err != nil {
 		return err
 	}
@@ -77,24 +77,24 @@ func WriteTokenBillCSVWithContext(ctx context.Context, writer *csv.Writer, filte
 		for _, entry := range entries {
 			amount, rate, cny := amountFormatter.HistoricalRow(entry.MoneySnapshot, int64(entry.Quota))
 			source := amountFormatter.HistoricalBillAmountSource(rate)
-			if display {
+			if display || filters.USDOnly {
 				amount = amountFormatter.Amount(int64(entry.Quota))
 				source = "按当前显示设置换算"
 			}
 			record := []string{
 				time.Unix(entry.CreatedAt, 0).In(zone).Format("2006-01-02 15:04:05"),
 				model.TokenBillTypeLabel(entry.Type),
-				BillingCSVText(entry.RequestId),
-				BillingCSVText(entry.UpstreamRequestId),
-				BillingCSVText(entry.OrganizationName),
+				common.BillingCSVText(entry.RequestId),
+				common.BillingCSVText(entry.UpstreamRequestId),
+				common.BillingCSVText(entry.OrganizationName),
 				strconv.Itoa(entry.UserId),
-				BillingCSVText(entry.Username),
+				common.BillingCSVText(entry.Username),
 				strconv.Itoa(entry.TokenId),
-				BillingCSVText(entry.TokenName),
-				BillingCSVText(entry.ModelName),
+				common.BillingCSVText(entry.TokenName),
+				common.BillingCSVText(entry.ModelName),
 				strconv.Itoa(entry.ChannelId),
-				BillingCSVText(entry.ChannelName),
-				BillingCSVText(entry.ChannelAPIAddress),
+				common.BillingCSVText(entry.ChannelName),
+				common.BillingCSVText(entry.ChannelAPIAddress),
 				strconv.Itoa(entry.PromptTokens),
 				strconv.Itoa(entry.CompletionTokens),
 				amount,
@@ -104,7 +104,9 @@ func WriteTokenBillCSVWithContext(ctx context.Context, writer *csv.Writer, filte
 				cny,
 				source,
 			}
-			if display {
+			if filters.USDOnly {
+				record = record[:17]
+			} else if display {
 				if customer {
 					discount, note := BillingDisplayDiscountCSV(entry.Pricing, entry.Type, entry.PricingStatus, amountFormatter.Amount)
 					record = append(record, discount, note)

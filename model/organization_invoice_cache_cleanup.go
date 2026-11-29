@@ -32,6 +32,8 @@ func CleanupOrganizationInvoiceDayCachesWithContext(ctx context.Context, now int
 		// historical failures must not protect obsolete caches forever.
 		obsolete := tx.Model(&OrganizationInvoiceDayCache{}).Select("1").Table("organization_invoice_day_caches AS newer").
 			Where("newer.organization_id = organization_invoice_day_caches.organization_id AND newer.start_at = organization_invoice_day_caches.start_at AND newer.end_at = organization_invoice_day_caches.end_at AND newer.version = organization_invoice_day_caches.version AND newer.scope_hash <> organization_invoice_day_caches.scope_hash AND newer.id > organization_invoice_day_caches.id AND newer.updated_at >= organization_invoice_day_caches.updated_at").
+			Where("(newer.scope_hash LIKE ?) = (organization_invoice_day_caches.scope_hash LIKE ?)", organizationInvoiceDiscountCacheScope+"%", organizationInvoiceDiscountCacheScope+"%").
+			Where("(newer.scope_hash LIKE ?) = (organization_invoice_day_caches.scope_hash LIKE ?)", organizationInvoiceEmptyRefundCacheScope+"%", organizationInvoiceEmptyRefundCacheScope+"%").
 			Where("newer.scope_hash NOT LIKE ?", organizationInvoiceTaskAssociationScope+":%")
 		active := tx.Model(&OrganizationInvoicePeriodSummary{}).Select("1").
 			Where("organization_invoice_period_summaries.organization_id = organization_invoice_day_caches.organization_id").

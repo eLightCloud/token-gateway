@@ -92,7 +92,7 @@ func OrganizationInvoiceIssue(admin bool) gin.HandlerFunc {
 		var file organizationInvoiceArchiveBuffer
 		file.WriteString("\xEF\xBB\xBF")
 		writer := csv.NewWriter(&file)
-		if err := writeOrganizationInvoiceDeliveryFile(writer, details, invoice, archive, false, true); err != nil {
+		if err := writeOrganizationInvoiceDeliveryFile(writer, details, invoice, archive, archive.Format); err != nil {
 			organizationInvoiceArchiveError(c, err)
 			return
 		}

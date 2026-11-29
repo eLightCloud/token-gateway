@@ -55,57 +55,41 @@ require_command() {
   command -v "$1" >/dev/null 2>&1 || fail "missing required command: $1"
 }
 
+port_listeners() {
+  local port="$1"
+  shift
+  lsof -nP -a -t -iTCP:"${port}" -sTCP:LISTEN "$@" 2>/dev/null || true
+}
+
 stop_port_listener() {
   local port="$1"
   local label="$2"
-  local -a pids=()
+  shift 2
+  local pid pids previous_pids=""
+  local deadline=$((SECONDS + 10#${PORT_KILL_GRACE_SECONDS}))
 
-  while IFS= read -r pid; do
-    if [[ -n "${pid}" ]]; then
-      pids+=("${pid}")
+  while :; do
+    pids="$(port_listeners "${port}" "$@")"
+    [[ -n "${pids}" ]] || return 0
+    if [[ "${pids}" != "${previous_pids}" ]]; then
+      log "stopping ${label} port ${port} listeners: ${pids//$'\n'/ }"
+      while IFS= read -r pid; do
+        kill -TERM "${pid}" 2>/dev/null || true
+      done <<<"${pids}"
+      previous_pids="${pids}"
     fi
-  done < <(lsof -tiTCP:"${port}" -sTCP:LISTEN 2>/dev/null || true)
-
-  if (( ${#pids[@]} == 0 )); then
-    return
-  fi
-
-  log "stopping ${label} port ${port} listeners: ${pids[*]}"
-  kill "${pids[@]}" 2>/dev/null || true
-
-  for _ in $(seq 1 "${PORT_KILL_GRACE_SECONDS}"); do
-    local listener_running=0
-    for pid in "${pids[@]}"; do
-      if kill -0 "${pid}" 2>/dev/null; then
-        listener_running=1
-        break
-      fi
-    done
-    if (( listener_running == 0 )); then
-      return
-    fi
+    (( SECONDS < deadline )) || break
     sleep 1
   done
 
   log "force stopping ${label} port ${port} listeners"
-  for pid in "${pids[@]}"; do
-    if kill -0 "${pid}" 2>/dev/null; then
+  for _ in {1..20}; do
+    while IFS= read -r pid; do
       kill -KILL "${pid}" 2>/dev/null || true
-    fi
-  done
-
-  for _ in $(seq 1 20); do
-    local listener_running=0
-    for pid in "${pids[@]}"; do
-      if kill -0 "${pid}" 2>/dev/null; then
-        listener_running=1
-        break
-      fi
-    done
-    if (( listener_running == 0 )); then
-      return
-    fi
+    done <<<"${pids}"
     sleep 0.1
+    pids="$(port_listeners "${port}" "$@")"
+    [[ -n "${pids}" ]] || return 0
   done
 
   fail "unable to release ${label} port ${port}"
@@ -164,7 +148,7 @@ start_backend() {
     export ERROR_LOG_ENABLED="${ERROR_LOG_ENABLED:-true}"
     export BATCH_UPDATE_ENABLED="${BATCH_UPDATE_ENABLED:-true}"
     export PORT="${BACKEND_PORT}"
-    exec go run . --port "${BACKEND_PORT}" --log-dir "${BACKEND_APP_LOG_DIR}"
+    exec go run -tags development . --port "${BACKEND_PORT}" --log-dir "${BACKEND_APP_LOG_DIR}"
   ) >"${BACKEND_LOG}" 2>&1 &
   BACKEND_PID="$!"
   set +m
@@ -180,10 +164,15 @@ wait_for_backend() {
     if (( SECONDS >= deadline )); then
       fail "timed out waiting for HTTP 200 from ${url}. See ${BACKEND_LOG}"
     fi
-    if status="$(curl --disable --noproxy '*' --silent --max-time 1 --output /dev/null --write-out '%{http_code}' "${url}")" &&
-      [[ "${status}" == "200" ]] && kill -0 "${BACKEND_PID}" 2>/dev/null; then
-      log "backend is ready"
-      return 0
+    if [[ -n "$(port_listeners "${BACKEND_PORT}" -g "${BACKEND_PID}")" ]]; then
+      if status="$(curl --disable --noproxy '*' --silent --max-time 1 --output /dev/null --write-out '%{http_code}' "${url}")" &&
+        [[ "${status}" == "200" ]] && kill -0 "${BACKEND_PID}" 2>/dev/null; then
+        log "backend is ready"
+        return 0
+      fi
+    else
+      # A previous launch can bind the port while go run is still starting.
+      stop_port_listener "${BACKEND_PORT}" "backend" -g "^${BACKEND_PID}"
     fi
     if (( SECONDS < deadline )); then
       sleep 1
@@ -196,12 +185,15 @@ wait_for_backend() {
 
 start_frontend() {
   log "frontend log: ${FRONTEND_LOG}"
+  # Bun and the Rsbuild child must both stop when this launcher exits.
+  set -m
   (
     cd "${ROOT_DIR}/web"
     export VITE_REACT_APP_SERVER_URL="${VITE_REACT_APP_SERVER_URL:-http://localhost:${BACKEND_PORT}}"
     exec bun run dev -- --host "${FRONTEND_HOST}" --port "${FRONTEND_PORT}" --strict-port
   ) >"${FRONTEND_LOG}" 2>&1 &
   FRONTEND_PID="$!"
+  set +m
 }
 
 start_log_monitor() {
@@ -220,7 +212,7 @@ cleanup() {
     kill -TERM -- "-${BACKEND_PID}" >/dev/null 2>&1 || true
   fi
   if [[ -n "${FRONTEND_PID}" ]]; then
-    kill "${FRONTEND_PID}" >/dev/null 2>&1 || true
+    kill -TERM -- "-${FRONTEND_PID}" >/dev/null 2>&1 || true
   fi
 
   wait "${TAIL_PID:-}" >/dev/null 2>&1 || true
@@ -262,6 +254,8 @@ main() {
   require_command curl
   [[ "${BACKEND_READY_TIMEOUT_SECONDS}" =~ ^[1-9][0-9]*$ ]] ||
     fail "BACKEND_READY_TIMEOUT_SECONDS must be a positive integer"
+  [[ "${PORT_KILL_GRACE_SECONDS}" =~ ^[0-9]+$ ]] ||
+    fail "PORT_KILL_GRACE_SECONDS must be a non-negative integer"
 
   stop_port_listener "${BACKEND_PORT}" "backend"
   stop_port_listener "${FRONTEND_PORT}" "frontend"
@@ -278,10 +272,12 @@ main() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
+  stop_port_listener "${BACKEND_PORT}" "backend"
   start_backend
   : >"${FRONTEND_LOG}"
   start_log_monitor
   wait_for_backend
+  stop_port_listener "${FRONTEND_PORT}" "frontend" -g "^${BACKEND_PID}"
   start_frontend
 
   log "frontend UI: http://localhost:${FRONTEND_PORT}"

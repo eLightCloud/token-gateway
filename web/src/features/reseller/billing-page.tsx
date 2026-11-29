@@ -1,4 +1,3 @@
-import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -26,8 +25,8 @@ import {
   BillingDiscountDetail,
   BillingDiscountTotal,
   BillingProcurementMovement,
-  billingDiscountCSVFormat,
 } from '@/components/billing/billing-discount'
+import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import { BillingFilterPanel } from '@/components/billing/billing-filter-panel'
 import {
   StaticDataTable,
@@ -41,11 +40,11 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { BillingExportButton } from '@/features/billing-export/report-export-button'
 import { BillingStatement } from '@/features/billing-statements/billing-statement'
+import { toIntlLocale } from '@/i18n/languages'
 import {
   beijingDateBoundaryToUnix,
   formatTimestampInBeijingTime,
-} from '@/features/organizations/beijing-time'
-import { toIntlLocale } from '@/i18n/languages'
+} from '@/lib/beijing-time'
 import { formatBillQuota } from '@/lib/billing-amount'
 import dayjs from '@/lib/dayjs'
 import { useAuthStore } from '@/stores/auth-store'
@@ -57,10 +56,7 @@ import {
   type BillingRow,
 } from './api'
 import { useResellerFilter } from './search'
-import {
-  ProcurementSummary,
-  ResellerQueryStatus,
-} from './shared'
+import { ProcurementSummary, ResellerQueryStatus } from './shared'
 import { ResellerUsageFacts } from './usage-facts'
 
 export function ResellerBillingTable({
@@ -91,7 +87,6 @@ export function ResellerBillingTable({
     Math.floor(Date.now() / 1000) + 1
   )
   const params = new URLSearchParams({
-    format: billingDiscountCSVFormat,
     customer_id: String(Number(customer) || 0),
     posting,
     from: String(
@@ -129,7 +124,6 @@ export function ResellerBillingTable({
   })
   const exportParams = new URLSearchParams(params)
   exportParams.set('after', '0')
-  exportParams.set('format', billingDiscountCSVFormat)
   if (query.data) {
     exportParams.set(
       'projection_revision',
@@ -231,7 +225,9 @@ export function ResellerBillingTable({
             </div>
           ) : null}
           <div>
-            <dt className='text-muted-foreground'>{t('Customer discount amount')}</dt>
+            <dt className='text-muted-foreground'>
+              {t('Customer discount amount')}
+            </dt>
             <dd>
               <BillingDiscountTotal
                 coverage={summary.customer_discount}
@@ -301,11 +297,15 @@ export function ResellerBillingTable({
                       url: `${endpoint}/export?${exportParams}`,
                       files: [
                         {
-                          file: procurement ? t('Settlement details') : t('Transaction details'),
+                          file: procurement
+                            ? t('Settlement details')
+                            : t('Transaction details'),
                           url: `${endpoint}/export?${exportParams}`,
                         },
                         {
-                          file: procurement ? t('Settlement summary') : t('Customer bill summary'),
+                          file: procurement
+                            ? t('Settlement summary')
+                            : t('Customer bill summary'),
                           url: `${endpoint}/export?${exportParams}&file=summary`,
                         },
                       ],
@@ -529,6 +529,20 @@ export function ResellerBillingTable({
               ),
             },
             {
+              id: 'operation',
+              header: t('Operation ID'),
+              cell: (row) => (
+                <span className='block max-w-44 min-w-28 wrap-anywhere whitespace-normal'>
+                  {row.operation_id || '—'}
+                </span>
+              ),
+            },
+            {
+              id: 'refund',
+              header: t('Refund number'),
+              cell: (row) => row.refund_number || '—',
+            },
+            {
               id: 'original',
               header: t('Original operation'),
               cell: (row) => (
@@ -545,7 +559,10 @@ export function ResellerBillingTable({
             {
               id: 'posting-time',
               header: t('Posting time (Beijing time)'),
-              cell: (row) => row.processed_at ? formatTimestampInBeijingTime(row.processed_at) : '—',
+              cell: (row) =>
+                row.processed_at
+                  ? formatTimestampInBeijingTime(row.processed_at)
+                  : '—',
             },
           ]}
         />

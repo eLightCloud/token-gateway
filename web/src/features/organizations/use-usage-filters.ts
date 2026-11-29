@@ -1,23 +1,18 @@
 import { useMemo, useState } from 'react'
 
-import { beijingDateBoundaryToUnix } from './beijing-time'
+import { useBillingDateRange } from '@/components/billing/use-billing-date-range'
+import {
+  beijingDateEndExclusiveToUnix,
+  beijingDateStartToUnix,
+} from '@/lib/beijing-time'
+
 import type { OrganizationUsageParams } from './types'
-import { useUsageDateRange } from './use-usage-date-range'
-
-export function dateToUnix(value: string) {
-  return beijingDateBoundaryToUnix(value, false)
-}
-
-export function unixEndOfDate(value: string) {
-  const lastSecond = beijingDateBoundaryToUnix(value, true)
-  return lastSecond === undefined ? undefined : lastSecond + 1
-}
 
 export function useUsageFilters(initialRange?: {
   startDate: string
   endDate: string
 }) {
-  const dateRange = useUsageDateRange({ initialRange })
+  const dateRange = useBillingDateRange({ initialRange })
   const { startDate, endDate } = dateRange
   const [userId, setUserId] = useState('')
   const [modelName, setModelName] = useState('')
@@ -25,8 +20,8 @@ export function useUsageFilters(initialRange?: {
 
   const params = useMemo<OrganizationUsageParams>(
     () => ({
-      start_timestamp: dateToUnix(startDate),
-      end_timestamp: unixEndOfDate(endDate),
+      start_timestamp: beijingDateStartToUnix(startDate),
+      end_timestamp: beijingDateEndExclusiveToUnix(endDate),
       user_id: userId ? Number(userId) : undefined,
       model_name: modelName || undefined,
       channel: channelId ? Number(channelId) : undefined,

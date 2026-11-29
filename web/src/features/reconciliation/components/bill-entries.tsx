@@ -1,4 +1,3 @@
-import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -7,6 +6,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 
+import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import { Button } from '@/components/ui/button'
 import {
   Empty,
@@ -68,7 +68,7 @@ export function BillEntriesTable(props: {
   return (
     <div className='min-h-0'>
       <div className='text-muted-foreground flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 py-2.5 text-xs sm:px-5'>
-        <p><BillingAmountBasis /></p>
+        <p>{props.customer ? <BillingAmountBasis /> : 'USD'}</p>
         <p className='shrink-0 tabular-nums'>
           {t('{{count}} bill records', {
             count: formatNumber(currentPage.total, toIntlLocale(i18n.language)),

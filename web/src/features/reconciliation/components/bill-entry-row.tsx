@@ -32,12 +32,13 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import { TableCell, TableRow } from '@/components/ui/table'
-import { formatTimestampInBeijingTime } from '@/features/organizations/beijing-time'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatTimestampInBeijingTime } from '@/lib/beijing-time'
 import { formatBillQuota } from '@/lib/billing-amount'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { formatPlatformBillUSD } from '../customer-bill-money'
 import type { BillEntry } from '../types'
 
 function BillEntryFact(props: {
@@ -77,7 +78,7 @@ function BillRequestId(props: { label: string; value: string }) {
   )
 }
 
-function BillEntryDetails(props: { entry: BillEntry }) {
+function BillEntryDetails(props: { entry: BillEntry; customer?: boolean }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.language)
   const entry = props.entry
@@ -87,23 +88,25 @@ function BillEntryDetails(props: { entry: BillEntry }) {
       <div className='min-w-0 space-y-2'>
         <h3>{t('Billing')}</h3>
         <dl className='grid grid-cols-2 gap-2 sm:block sm:space-y-2'>
-          <BillEntryFact
-            label={t('Billing exchange rate')}
-            className='col-span-2'
-          >
-            {entry.money_snapshot
-              ? t('1 USD = {{rate}} CNY', {
-                  rate: entry.money_snapshot.exchange_rate,
-                })
-              : t('Historical exchange rate unavailable')}
-          </BillEntryFact>
+          {props.customer && (
+            <BillEntryFact
+              label={t('Billing exchange rate')}
+              className='col-span-2'
+            >
+              {entry.money_snapshot
+                ? t('1 USD = {{rate}} CNY', {
+                    rate: entry.money_snapshot.exchange_rate,
+                  })
+                : t('Historical exchange rate unavailable')}
+            </BillEntryFact>
+          )}
           <BillEntryFact label={t('Billing quota')}>
             {formatNumber(entry.quota, locale)}
           </BillEntryFact>
-          <BillEntryFact label={t('Input tokens')}>
+          <BillEntryFact label={t('Input Tokens')}>
             {formatNumber(entry.prompt_tokens, locale)}
           </BillEntryFact>
-          <BillEntryFact label={t('Output tokens')}>
+          <BillEntryFact label={t('Output Tokens')}>
             {formatNumber(entry.completion_tokens, locale)}
           </BillEntryFact>
         </dl>
@@ -175,10 +178,14 @@ export function BillEntryRow(props: { entry: BillEntry; customer?: boolean }) {
           </Badge>
         </TableCell>
         <TableCell className='text-right leading-5 wrap-anywhere whitespace-normal'>
-          <BillingDisplayAmount
-            quota={entry.quota}
-            snapshot={entry.money_snapshot}
-          />
+          {props.customer ? (
+            <BillingDisplayAmount
+              quota={entry.quota}
+              snapshot={entry.money_snapshot}
+            />
+          ) : (
+            formatPlatformBillUSD(entry.quota, locale)
+          )}
           {props.customer && !refund ? (
             <span className='text-muted-foreground block text-xs'>
               {t('Customer discount')}{' '}
@@ -222,7 +229,7 @@ export function BillEntryRow(props: { entry: BillEntry; customer?: boolean }) {
       </TableRow>
       <CollapsibleContent render={<TableRow className='bg-muted/35' />}>
         <TableCell colSpan={4} className='px-3 py-3 whitespace-normal sm:px-5'>
-          <BillEntryDetails entry={entry} />
+          <BillEntryDetails entry={entry} customer={props.customer} />
           {props.customer && !refund ? (
             <div className='mt-3'>
               <p className='text-sm font-medium'>{t('Customer discount')}</p>

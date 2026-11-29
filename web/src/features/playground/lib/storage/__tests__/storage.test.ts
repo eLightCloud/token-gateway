@@ -23,6 +23,11 @@ import { useAuthStore } from '@/stores/auth-store'
 import { STORAGE_KEYS } from '../../../constants'
 import type { Message } from '../../../types'
 import {
+  getInitialParameterEnabled,
+  getInitialPlaygroundConfig,
+} from '../../state/playground-state-utils'
+import { buildChatCompletionPayload } from '../../streaming/payload-builder'
+import {
   clearPlaygroundData,
   loadConfig,
   loadMessages,
@@ -48,6 +53,55 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.clear()
   useAuthStore.getState().auth.reset()
+})
+
+test('a new Playground sends no optional tuning parameters until enabled', () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'A', role: 1 })
+
+  expect(
+    buildChatCompletionPayload(
+      messages,
+      { ...getInitialPlaygroundConfig(), model: 'kimi-k3' },
+      getInitialParameterEnabled()
+    )
+  ).toEqual({
+    model: 'kimi-k3',
+    group: getInitialPlaygroundConfig().group,
+    stream: true,
+    messages: [{ role: 'user', content: messages[0].versions[0].content }],
+  })
+})
+
+test('stored legacy defaults are disabled and configured values and new opt-ins survive reload', () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'A', role: 1 })
+  localStorage.setItem(
+    `${STORAGE_KEYS.PARAMETER_ENABLED}:1`,
+    JSON.stringify({
+      version: 1,
+      data: {
+        temperature: true,
+        top_p: true,
+        max_tokens: true,
+        frequency_penalty: true,
+        presence_penalty: true,
+        seed: false,
+      },
+    })
+  )
+  saveConfig({ model: 'kimi-k3', top_p: 0.8, max_tokens: 1024 })
+
+  const toggles = getInitialParameterEnabled()
+  expect(toggles).toEqual({
+    temperature: false,
+    top_p: true,
+    max_tokens: true,
+    frequency_penalty: false,
+    presence_penalty: false,
+    seed: false,
+  })
+
+  saveParameterEnabled({ ...toggles, temperature: true })
+  expect(getInitialParameterEnabled().temperature).toBe(true)
 })
 
 test('switching accounts isolates config, messages and parameter toggles and preserves returning account data', () => {

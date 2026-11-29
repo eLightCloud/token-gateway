@@ -28,6 +28,7 @@ import { formatBillQuota } from '@/lib/billing-amount'
 import { cn } from '@/lib/utils'
 
 import { BILL_DIMENSIONS } from '../constants'
+import { formatPlatformBillUSD } from '../customer-bill-money'
 import type {
   BillDimension,
   BillGroupRow,
@@ -39,7 +40,6 @@ const numberFormatter = new Intl.NumberFormat()
 
 function primaryHeading(dimension: BillDimension): string {
   if (dimension.startsWith('user')) return 'Customer'
-  if (dimension.startsWith('upstream_channel')) return 'API address'
   return 'Channel'
 }
 
@@ -47,18 +47,7 @@ function secondaryHeading(dimension: BillDimension): string | undefined {
   if (dimension === 'user_model' || dimension === 'channel_model') {
     return 'Model'
   }
-  if (
-    dimension === 'user_channel' ||
-    dimension === 'upstream_channel' ||
-    dimension === 'upstream_channel_model'
-  ) {
-    return 'Channel'
-  }
-  return undefined
-}
-
-function tertiaryHeading(dimension: BillDimension): string | undefined {
-  if (dimension === 'upstream_channel_model') return 'Model'
+  if (dimension === 'user_channel') return 'Channel'
   return undefined
 }
 
@@ -86,12 +75,13 @@ export function BillGroupsTable(props: {
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const money = (value: number) => formatBillQuota(value, locale)
+  const money = (value: number) =>
+    props.perspective === 'customer'
+      ? formatBillQuota(value, locale)
+      : formatPlatformBillUSD(value, locale)
   const dimensions = BILL_DIMENSIONS[props.perspective]
   const currentPage = props.page
   const secondHeading = secondaryHeading(props.dimension)
-  const thirdHeading = tertiaryHeading(props.dimension)
-  const groupedByUpstream = props.dimension.startsWith('upstream_channel')
   const groupedByUser = props.dimension.startsWith('user')
   const pageCount = Math.max(
     1,
@@ -139,13 +129,7 @@ export function BillGroupsTable(props: {
       )}
       {!props.isLoading && currentPage && currentPage.items.length > 0 && (
         <>
-          <Table
-            className={cn(
-              props.dimension === 'upstream_channel_model'
-                ? 'min-w-[980px]'
-                : 'min-w-[860px]'
-            )}
-          >
+          <Table className='min-w-[860px]'>
             <TableHeader>
               <TableRow>
                 <TableHead>{t(primaryHeading(props.dimension))}</TableHead>
@@ -162,13 +146,12 @@ export function BillGroupsTable(props: {
                 {secondHeading ? (
                   <TableHead>{t(secondHeading)}</TableHead>
                 ) : null}
-                {thirdHeading ? <TableHead>{t(thirdHeading)}</TableHead> : null}
                 <TableHead className='text-right'>{t('Records')}</TableHead>
                 <TableHead className='text-right'>
-                  {t('Input tokens')}
+                  {t('Input Tokens')}
                 </TableHead>
                 <TableHead className='text-right'>
-                  {t('Output tokens')}
+                  {t('Output Tokens')}
                 </TableHead>
                 <TableHead className='text-right'>
                   {t('Total tokens')}
@@ -177,9 +160,7 @@ export function BillGroupsTable(props: {
             </TableHeader>
             <TableBody className='[&>tr]:h-12'>
               {currentPage.items.map((row) => {
-                const label = groupedByUpstream
-                  ? row.api_address || t('Unknown API address')
-                  : row.label
+                const label = row.label
                 const id = groupedByUser ? row.user_id : row.channel_id
                 return (
                   <TableRow key={`${props.dimension}:${row.key}`}>
@@ -195,7 +176,7 @@ export function BillGroupsTable(props: {
                         <span title={label} className='min-w-0 truncate'>
                           {label}
                         </span>
-                        {!groupedByUpstream && Boolean(id) && (
+                        {Boolean(id) && (
                           <span
                             data-table-text='secondary'
                             className='text-muted-foreground'
@@ -239,13 +220,6 @@ export function BillGroupsTable(props: {
                             #{row.channel_id}
                           </span>
                         ) : null}
-                      </TableCell>
-                    ) : null}
-                    {thirdHeading ? (
-                      <TableCell>
-                        <span className='font-mono text-xs'>
-                          {row.model_name || '-'}
-                        </span>
                       </TableCell>
                     ) : null}
                     <TableCell className='text-right tabular-nums'>

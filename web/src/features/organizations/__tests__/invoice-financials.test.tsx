@@ -28,6 +28,7 @@ import { describe, test, expect } from 'vitest'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 
+import { OrganizationInvoiceDiscountPanel } from '../invoice-discount-panel'
 import { OrganizationInvoiceFinancialHeader } from '../invoice-financial-header'
 import { OrganizationInvoiceFinancialSummary } from '../invoice-financial-summary'
 import { OrganizationInvoiceOverview } from '../invoice-overview'
@@ -369,6 +370,145 @@ test('missing coverage and review notices stay visible above the last published 
   expect(screen.getByText('Expenses awaiting confirmation')).toBeVisible()
   expect(screen.getByText('Wallet flows need review')).toBeVisible()
   expect(screen.getByText('Confirmed usage subtotal')).toBeVisible()
+})
+
+test.each([0, 1])(
+  'the invoice distinguishes a verified zero from missing pricing when %i records are verified',
+  async (verified) => {
+    const invoice = completeInvoice()
+    invoice.export = {
+      version: 'invoice-review',
+      kind: 'review',
+      quota_per_usd: '500000',
+      balance_observed_at: 1790783999,
+      customer_discount: {
+        eligible: 1,
+        verified,
+        discount_quota: 0,
+        markup_quota: 0,
+      },
+    }
+    invoice.discounts = {
+      status: verified ? 'complete' : 'unavailable',
+      reason: verified ? undefined : 'incomplete_evidence',
+      raw_rows: 1,
+      rows: verified
+        ? [
+            {
+              user_id: 91,
+              model: 'full-price-model',
+              source: 'system',
+              ratio: 1000000,
+              records: 1,
+              base_quota: 500000,
+              charged_quota: 500000,
+              historical_records: 0,
+            },
+          ]
+        : [],
+    }
+    const i18n = createInstance()
+    await i18n.init({ lng: 'en', resources: { en } })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OrganizationInvoiceOverview
+          invoice={invoice}
+          params={invoice.period}
+          isLoading={false}
+        />
+        <OrganizationInvoiceDiscountPanel invoice={invoice} />
+      </I18nextProvider>
+    )
+    expect(screen.getByText('$20.0000')).toBeVisible()
+    expect(
+      screen.getAllByText(en.translation['Customer discount'])[0]
+    ).toBeVisible()
+    const unavailable = screen.queryByText(
+      en.translation['Missing historical pricing evidence']
+    )
+    if (verified) {
+      expect(unavailable).not.toBeInTheDocument()
+      expect(
+        within(screen.getByRole('row', { name: /full-price-model/ })).getByText(
+          '$0.0000'
+        )
+      ).toBeVisible()
+    } else {
+      expect(unavailable).toBeVisible()
+    }
+    expect(
+      screen.queryByRole('columnheader', {
+        name: en.translation['Base amount'],
+      })
+    ).not.toBeInTheDocument()
+  }
+)
+
+test('the invoice displays recorded discounts and related amounts in USD', async () => {
+  const invoice = completeInvoice()
+  invoice.export = {
+    version: 'invoice-review',
+    kind: 'review',
+    quota_per_usd: '500000',
+    balance_observed_at: 1790783999,
+    customer_discount: {
+      eligible: 2,
+      verified: 2,
+      discount_quota: 500000,
+      markup_quota: 0,
+    },
+  }
+  invoice.discounts = {
+    status: 'complete',
+    raw_rows: 2,
+    rows: [
+      {
+        user_id: 91,
+        model: 'discounted-model',
+        source: 'organization',
+        ratio: 900000,
+        records: 1,
+        base_quota: 5000000,
+        charged_quota: 4500000,
+        historical_records: 1,
+        historical_base_cny: '70',
+        historical_charged_cny: '63',
+      },
+      {
+        user_id: 91,
+        model: 'full-price-model',
+        source: 'system',
+        ratio: 1000000,
+        records: 1,
+        base_quota: 500000,
+        charged_quota: 500000,
+        historical_records: 0,
+      },
+    ],
+  }
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: { en } })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <OrganizationInvoiceOverview
+        invoice={invoice}
+        params={invoice.period}
+        isLoading={false}
+      />
+      <OrganizationInvoiceDiscountPanel invoice={invoice} />
+    </I18nextProvider>
+  )
+  const discounted = within(
+    screen.getByRole('row', { name: /discounted-model/ })
+  )
+  expect(discounted.getByText('$1.0000')).toBeVisible()
+  const fullPrice = within(
+    screen.getByRole('row', { name: /full-price-model/ })
+  )
+  expect(fullPrice.getByText('$0.0000')).toBeVisible()
+  expect(
+    screen.queryByRole('columnheader', { name: /CNY/i })
+  ).not.toBeInTheDocument()
 })
 
 test('financial headers and explanations follow the selected language without changing snapshot amounts', async () => {

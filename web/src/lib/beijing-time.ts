@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-const BEIJING_OFFSET_SECONDS = 8 * 60 * 60
+export const BEIJING_OFFSET_SECONDS = 8 * 60 * 60
 
 // Date#getTimezoneOffset uses UTC - local time, so Beijing (UTC+8) is -480.
 export const BEIJING_TIMEZONE_OFFSET_MINUTES = -8 * 60
@@ -100,34 +100,28 @@ export function getBeijingMonthDateRange(
   }
 }
 
-// Default invoice snapshot range: Beijing month start through yesterday, so
-// every covered day is a complete natural day. On the first day of a month no
-// complete day exists yet; the function then returns the previous full month
-// and flags the fallback so the UI can explain why the current month has no
-// data yet.
-export function getBeijingInvoiceDefaultRange(timestamp = Date.now()): {
+export function beijingDateStartToUnix(value: string) {
+  return beijingDateBoundaryToUnix(value, false)
+}
+
+export function beijingDateEndExclusiveToUnix(value: string) {
+  const lastSecond = beijingDateBoundaryToUnix(value, true)
+  return lastSecond === undefined ? undefined : lastSecond + 1
+}
+
+export function getBeijingMonthToDateRange(timestamp = Date.now()): {
   startDate: string
   endDate: string
-  effectiveMonth: string
-  currentMonthPending: boolean
 } {
-  const beijingNow = new Date(timestamp + BEIJING_OFFSET_SECONDS * 1000)
-  const year = beijingNow.getUTCFullYear()
-  const month = beijingNow.getUTCMonth()
-  const monthStart = new Date(Date.UTC(year, month, 1))
-    .toISOString()
-    .slice(0, 10)
-  const yesterday = new Date(Date.UTC(year, month, beijingNow.getUTCDate() - 1))
-    .toISOString()
-    .slice(0, 10)
-  if (yesterday >= monthStart) {
-    return {
-      startDate: monthStart,
-      endDate: yesterday,
-      effectiveMonth: monthStart.slice(0, 7),
-      currentMonthPending: false,
-    }
+  const endDate = unixTimestampToBeijingDateInput(timestamp / 1000)
+  return {
+    startDate: `${endDate.slice(0, 7)}-01`,
+    endDate,
   }
-  const previousMonth = getBeijingMonthDateRange(timestamp, -1)
-  return { ...previousMonth, currentMonthPending: true }
+}
+
+export function formatBeijingDateRange(start: number, endExclusive: number) {
+  const first = unixTimestampToBeijingDateInput(start)
+  const last = unixTimestampToBeijingDateInput(endExclusive - 1)
+  return first === last ? first : `${first} – ${last}`
 }

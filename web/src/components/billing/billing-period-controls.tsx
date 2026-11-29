@@ -3,14 +3,14 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-
 import {
   beijingDateBoundaryToUnix,
   getBeijingMonthDateRange,
   unixTimestampToBeijingDateInput,
-} from './beijing-time'
-import { UsageDateRangeFields } from './usage-date-range'
-import type { useUsageDateRange } from './use-usage-date-range'
+} from '@/lib/beijing-time'
+
+import { BillingDateRangeFields } from './billing-date-range-fields'
+import type { BillingDateRange } from './use-billing-date-range'
 
 type PeriodMode = 'month' | 'day' | 'custom'
 type Range = { startDate: string; endDate: string }
@@ -63,8 +63,8 @@ export function BeijingReportDayFields(props: {
   )
 }
 
-export function OrganizationReportPeriodControls(props: {
-  range: ReturnType<typeof useUsageDateRange>
+export function BillingPeriodControls(props: {
+  range: BillingDateRange
   currentMonth: Range
   compact?: boolean
 }) {
@@ -136,7 +136,7 @@ export function OrganizationReportPeriodControls(props: {
         />
       )}
       {mode === 'custom' && (
-        <UsageDateRangeFields
+        <BillingDateRangeFields
           compact={props.compact}
           range={props.range}
           className={

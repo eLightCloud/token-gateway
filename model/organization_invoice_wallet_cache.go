@@ -65,7 +65,9 @@ func getOrganizationInvoiceAccountFinancials(ctx context.Context, org int, scope
 	if _, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); !ok {
 		return getOrganizationInvoiceAccountFinancialsUncached(ctx, org, scopes, period, metrics)
 	}
-	ctx = context.WithValue(ctx, organizationInvoiceFundingProofKey{}, make(organizationInvoiceFundingProofs))
+	if _, ok := ctx.Value(organizationInvoiceFundingProofKey{}).(organizationInvoiceFundingProofs); !ok {
+		ctx = context.WithValue(ctx, organizationInvoiceFundingProofKey{}, make(organizationInvoiceFundingProofs))
+	}
 	flows := make(map[int]organizationInvoiceWalletFlow, len(scopes))
 	for _, s := range scopes {
 		flows[s.userId] = organizationInvoiceWalletFlow{Complete: true}

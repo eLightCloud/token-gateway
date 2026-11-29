@@ -8,6 +8,7 @@ import {
 } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { withVerifiedCatalogEndpoints } from '../lib/verified-catalog-endpoints'
 import type { PricingData } from '../types'
 import { usePricingView } from './use-pricing-data'
 
@@ -30,7 +31,12 @@ export function useModelCatalog() {
         signal,
         disableDuplicate: true,
       })
-      return requireServerSuccess(response.data)
+      const catalog = requireServerSuccess(response.data)
+      if (!catalog.data) return catalog
+      return {
+        ...catalog,
+        data: catalog.data.map(withVerifiedCatalogEndpoints),
+      }
     },
     enabled: !checkingAuth,
     refetchOnWindowFocus: 'always',

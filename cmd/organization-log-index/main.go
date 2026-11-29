@@ -20,8 +20,8 @@ import (
 func main() {
 	kind := flag.String("database-type", "postgres", "sqlite, mysql or postgres")
 	dsnEnv := flag.String("dsn-env", "LOG_INDEX_DSN", "environment variable containing the target log database DSN")
-	candidate := flag.String("candidate", "time", "time, source-header, wallet-structured, wallet-unmarked or wallet-legacy (covering candidates require PostgreSQL 11+)")
-	phase := flag.String("phase", "verify", "prepare, verify, activate, recover; covering candidates also support drop; plan/load comparison is manual")
+	candidate := flag.String("candidate", "time", "time, source-header, wallet-structured, wallet-unmarked, wallet-legacy or invoice-discount (PostgreSQL 9.6+; covering candidates require 11+)")
+	phase := flag.String("phase", "verify", "prepare, verify, activate, recover; optional candidates also support drop; plan/load comparison is manual")
 	timeout := flag.Duration("timeout", 5*time.Minute, "maintenance execution deadline")
 	flag.Parse()
 	if err := run(*kind, os.Getenv(*dsnEnv), *phase, *timeout, *candidate); err != nil {
@@ -65,6 +65,9 @@ func run(kind, dsn, phase string, timeout time.Duration, candidate string) error
 	defer cancel()
 	if candidate == "source-header" {
 		return model.MaintainOrganizationLogSourceIndex(ctx, db, common.DatabaseType(kind), phase)
+	}
+	if candidate == "invoice-discount" {
+		return model.MaintainOrganizationLogDiscountIndex(ctx, db, common.DatabaseType(kind), phase)
 	}
 	if candidate == "wallet-structured" || candidate == "wallet-unmarked" || candidate == "wallet-legacy" {
 		return model.MaintainOrganizationLogWalletIndex(ctx, db, common.DatabaseType(kind), phase, candidate)

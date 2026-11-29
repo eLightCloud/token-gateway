@@ -29,6 +29,7 @@ import {
 import type { ModelOrder, PricingModel } from '../types'
 import { compileBillingExpression } from './billing-expression/parser'
 import { visitExpression } from './billing-expression/types'
+import { getCatalogEndpointTypes } from './catalog-endpoints'
 import {
   getCardExamplePrice,
   getDynamicPricingSummary,
@@ -137,8 +138,8 @@ export function filterByEndpointType(
   endpointType: string
 ): PricingModel[] {
   if (endpointType === ENDPOINT_TYPES.ALL) return models
-  return models.filter((m) =>
-    m.supported_endpoint_types?.includes(endpointType)
+  return models.filter((model) =>
+    getCatalogEndpointTypes(model).includes(endpointType)
   )
 }
 

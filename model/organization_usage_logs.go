@@ -171,7 +171,7 @@ func scanOrganizationUsageLogBatch(tx *gorm.DB, batch []OrganizationMember, quer
 	logQuery := tx.Model(&Log{}).
 		Select("id, user_id, username, created_at, type, model_name, channel_id, quota, prompt_tokens, completion_tokens, other, request_id, billing_operation_id").
 		Where("type = ?", LogTypeConsume)
-	logQuery = applyOrganizationUsageMemberWindows(logQuery, batch, organizationUsageTile{start: query.RangeStart, end: query.RangeEnd})
+	logQuery = applyOrganizationUsageMemberWindows(excludeLegacyBillingDiagnostics(logQuery), batch, organizationUsageTile{start: query.RangeStart, end: query.RangeEnd})
 	if query.Scope.ChannelId > 0 {
 		logQuery = logQuery.Where("channel_id = ?", query.Scope.ChannelId)
 	}

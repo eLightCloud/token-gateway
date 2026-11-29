@@ -11,6 +11,7 @@ import { downloadBillingReport, reportChangedMessage } from './download'
 
 export type BillingExportReport = {
   title: string
+  description?: string
   file: string
   range: string
   url: string
@@ -21,9 +22,11 @@ export type BillingExportReport = {
   files?: {
     file: string
     url: string
+    original?: boolean
     run?: (signal: AbortSignal) => Promise<void>
   }[]
   run?: (signal: AbortSignal) => Promise<void>
+  original?: boolean
   timezone?: string
   pinned?: boolean
 }
@@ -31,6 +34,7 @@ export type BillingExportReport = {
 export function BillingExportButton(props: {
   report?: BillingExportReport
   disabled?: boolean
+  triggerLabel?: string
   selection?: { editor: ReactNode; onOpen: () => void; invalid: boolean }
 }) {
   const { t } = useTranslation()
@@ -84,9 +88,16 @@ export function BillingExportButton(props: {
     setPending(true)
     setFailure(undefined)
     try {
-      const run = selected.run ?? report.run
-      if (run) await run(request.signal)
-      else await downloadBillingReport(selected.url, request.signal)
+      const run = selected.run
+      if (run) {
+        await run(request.signal)
+      } else {
+        await downloadBillingReport(
+          selected.url,
+          request.signal,
+          selected.original
+        )
+      }
       if (!request.signal.aborted) {
         toast.success(t('Download started'))
         setOpen(false)
@@ -111,7 +122,10 @@ export function BillingExportButton(props: {
       open={open}
       onOpenChange={changeOpen}
       title={report?.title ?? t('Export')}
-      description={t('Includes all records matching the applied filters.')}
+      description={
+        report?.description ??
+        t('Includes all records matching the applied filters.')
+      }
       contentClassName='sm:max-w-lg'
       trigger={
         <Button
@@ -120,7 +134,7 @@ export function BillingExportButton(props: {
           disabled={!props.report || props.disabled}
         >
           <Download data-icon='inline-start' />
-          {t('Export')}
+          {props.triggerLabel ?? t('Export')}
         </Button>
       }
       footer={

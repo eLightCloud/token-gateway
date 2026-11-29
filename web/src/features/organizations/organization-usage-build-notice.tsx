@@ -19,9 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { LoadingState } from '@/components/loading-state'
+import { formatTimestampInBeijingTime } from '@/lib/beijing-time'
 import { formatNumber } from '@/lib/format'
-
-import { formatTimestampInBeijingTime } from './beijing-time'
 
 export function OrganizationUsageBuildNotice(props: {
   sliceDone: number

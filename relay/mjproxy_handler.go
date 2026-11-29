@@ -294,7 +294,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		other.SetPublic("is_task", true)
 		other.SetPublic("billing_source", service.BillingSourceWallet)
 		service.AppendRelayLogAdminInfo(c, info, other)
-		model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
+		logParams := model.BuildConsumeBillingLogParams(c, info.UserId, model.RecordConsumeLogParams{
 			ChannelId: billingChannelId,
 			ModelName: modelName,
 			TokenName: tokenName,
@@ -304,6 +304,10 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 			Group:     info.UsingGroup,
 			Other:     other,
 		})
+		logParams.OperationId = fmt.Sprintf("legacy-midjourney-settle:%d", midjourneyTask.Id)
+		if err := model.RecordTaskBillingLog(logParams); err != nil {
+			common.SysError("record Midjourney settlement log: " + err.Error())
+		}
 		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, midjourneyTask.Quota)
 		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
 	}
@@ -683,7 +687,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		other.SetPublic("is_task", true)
 		other.SetPublic("billing_source", service.BillingSourceWallet)
 		service.AppendRelayLogAdminInfo(c, relayInfo, other)
-		model.RecordConsumeLog(c, relayInfo.UserId, model.RecordConsumeLogParams{
+		logParams := model.BuildConsumeBillingLogParams(c, relayInfo.UserId, model.RecordConsumeLogParams{
 			ChannelId: billingChannelId,
 			ModelName: modelName,
 			TokenName: tokenName,
@@ -693,6 +697,10 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			Group:     relayInfo.UsingGroup,
 			Other:     other,
 		})
+		logParams.OperationId = fmt.Sprintf("legacy-midjourney-settle:%d", midjourneyTask.Id)
+		if err := model.RecordTaskBillingLog(logParams); err != nil {
+			common.SysError("record Midjourney settlement log: " + err.Error())
+		}
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, midjourneyTask.Quota)
 		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
 	}

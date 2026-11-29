@@ -33,53 +33,56 @@ func (totals *HistoricalBillTotals) readLogs(query *gorm.DB) error {
 		if err := rows.Scan(&kind, &quota, &other); err != nil {
 			return err
 		}
-		var snapshot *BillingMoneySnapshot
-		if other != nil {
-			snapshot = VerifiedBillingLogMoneySnapshot(kind, quota, *other)
-		}
-		if snapshot == nil {
-			totals.Missing++
-			continue
-		}
-		amount := decimal.RequireFromString(snapshot.Amount)
-		if kind == LogTypeRefund {
-			totals.RefundCNY = totals.RefundCNY.Sub(amount.Abs())
-		} else {
-			totals.ConsumeCNY = totals.ConsumeCNY.Add(amount)
-		}
-		totals.Recorded++
+		totals.observeLog(kind, quota, other)
 	}
 	totals.Net = totals.NetCNY()
 	return rows.Err()
 }
 
-// organizationUsageHistoricalTotals reads the same scoped consume facts used
-// by the rollup. Its result is persisted with that generation.
-func organizationUsageHistoricalTotals(ctx context.Context, snapshot *OrganizationUsageSnapshot, members []OrganizationMember, cover []OrganizationUsageSlice) (*HistoricalBillTotals, error) {
-	scope := snapshotScope(snapshot)
+func (totals *HistoricalBillTotals) observeLog(kind int, quota int64, other *string) {
+	var snapshot *BillingMoneySnapshot
+	if other != nil {
+		snapshot = VerifiedBillingLogMoneySnapshot(kind, quota, *other)
+	}
+	if snapshot == nil {
+		totals.Missing++
+		return
+	}
+	amount := decimal.RequireFromString(snapshot.Amount)
+	if kind == LogTypeRefund {
+		totals.RefundCNY = totals.RefundCNY.Sub(amount.Abs())
+	} else {
+		totals.ConsumeCNY = totals.ConsumeCNY.Add(amount)
+	}
+	totals.Recorded++
+}
+
+// organizationUsageHistoricalTotals aggregates the exact same published cells
+// and filters as usage. Decimal strings avoid SQLite's floating-point SUM.
+func organizationUsageHistoricalTotals(ctx context.Context, snapshot *OrganizationUsageSnapshot, cover []OrganizationUsageSlice) (*HistoricalBillTotals, error) {
+	rows, err := organizationUsageCellQuery(ctx, snapshot, snapshotScope(snapshot), cover).
+		Select("c.historical_cny, c.historical_count, c.request_count").Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	var totals HistoricalBillTotals
-	for _, slice := range cover {
-		tile := organizationUsageTile{start: slice.SliceStart, end: slice.SliceEnd}
-		windows := organizationUsageMemberWindows(members, tile)
-		for start := 0; start < len(windows); start += organizationUsageLogWindowBatchSize {
-			batch := windows[start:min(start+organizationUsageLogWindowBatchSize, len(windows))]
-			if err := withOrganizationLogQuery(ctx, func(tx *gorm.DB) error {
-				query := applyOrganizationUsageMemberWindows(tx.Model(&Log{}).Where("type = ?", LogTypeConsume), batch, tile)
-				if scope.ChannelId > 0 {
-					query = query.Where("channel_id = ?", scope.ChannelId)
-				}
-				if scope.ModelName != "" {
-					filtered, err := applyExplicitLogTextFilter(query, "model_name", scope.ModelName)
-					if err != nil {
-						return err
-					}
-					query = filtered
-				}
-				return totals.readLogs(query)
-			}); err != nil {
+	for rows.Next() {
+		var amount string
+		var recorded, requests int64
+		if err := rows.Scan(&amount, &recorded, &requests); err != nil {
+			return nil, err
+		}
+		if recorded > 0 {
+			value, err := decimal.NewFromString(amount)
+			if err != nil {
 				return nil, err
 			}
+			totals.ConsumeCNY = totals.ConsumeCNY.Add(value)
 		}
+		totals.Recorded += recorded
+		totals.Missing += requests - recorded
 	}
-	return &totals, nil
+	totals.Net = totals.NetCNY()
+	return &totals, rows.Err()
 }

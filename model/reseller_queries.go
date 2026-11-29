@@ -185,6 +185,8 @@ type ResellerBillingRow struct {
 	OccurredAt          int64                    `json:"occurred_at"`
 	ProcessedAt         int64                    `json:"processed_at"`
 	OriginalOperationID string                   `json:"original_operation_id"`
+	OperationID         string                   `json:"operation_id"`
+	RefundNumber        string                   `json:"refund_number,omitempty"`
 }
 type ResellerBillingPage struct {
 	DiscountSummary    *BillingStatementTotal `json:"discount_summary,omitempty"`
@@ -269,6 +271,10 @@ func QueryResellerBilling(tx *gorm.DB, operatorID int, filter ResellerBillingFil
 		events = events[:filter.Limit]
 		result.NextCursor = events[len(events)-1].ID
 	}
+	refundNumbers, err := resellerActivityRefundNumbers(tx, events, filter.From, filter.Until)
+	if err != nil {
+		return nil, err
+	}
 	for _, event := range events {
 		var fact types.PersonalBillingFact
 		if err := common.UnmarshalJsonStr(event.Snapshot, &fact); err != nil {
@@ -277,7 +283,7 @@ func QueryResellerBilling(tx *gorm.DB, operatorID int, filter ResellerBillingFil
 		if event.ProcessedRevision == 0 || event.ProcessedRevision > result.ProjectionRevision {
 			event.ProcessedAt = 0
 		}
-		row := ResellerBillingRow{Usage: fact.Usage, CustomerRatio: formatPersonalRatio(fact.CustomerRatio), AgentRatio: formatPersonalRatio(fact.AgentRatio), CustomerDelta: event.CustomerDelta, ID: event.ID, RequestID: event.RequestID, CustomerID: event.CustomerUserID, Model: event.Model, ChannelID: event.ChannelID, Kind: event.Kind, BaseQuota: event.BaseQuota, ReserveDelta: event.ReserveDelta, SpendDelta: event.SpendDelta, OccurredAt: event.OccurredAt, ProcessedAt: event.ProcessedAt, OriginalOperationID: event.OriginalOperationID}
+		row := ResellerBillingRow{Usage: fact.Usage, CustomerRatio: formatPersonalRatio(fact.CustomerRatio), AgentRatio: formatPersonalRatio(fact.AgentRatio), CustomerDelta: event.CustomerDelta, ID: event.ID, RequestID: event.RequestID, CustomerID: event.CustomerUserID, Model: event.Model, ChannelID: event.ChannelID, Kind: event.Kind, BaseQuota: event.BaseQuota, ReserveDelta: event.ReserveDelta, SpendDelta: event.SpendDelta, OccurredAt: event.OccurredAt, ProcessedAt: event.ProcessedAt, OriginalOperationID: event.OriginalOperationID, OperationID: event.OperationID, RefundNumber: refundNumbers[event.OperationID]}
 		row.ActivityKind = event.Kind
 		if originalResellerPriceFact(event, fact) {
 			price := BillingStatementRow{Quota: &event.CustomerDelta}

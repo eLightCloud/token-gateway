@@ -71,11 +71,18 @@ func prepareOrganizationInvoiceMemberLogEvidence(ctx context.Context, source *or
 		}
 		var headers []Log
 		err := withOrganizationInvoiceHeavyLogQuery(ctx, func(tx *gorm.DB) error {
-			query := tx.Model(&Log{}).Select("id,user_id,created_at,type").Where("user_id = ? AND id > ? AND id <= ?", userId, cursor.LogId, readUntil)
+			query := tx.Model(&Log{}).Select("id,user_id,created_at,type").Where("id > ? AND id <= ?", cursor.LogId, readUntil)
+			if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+				// Keep user_id in the sort keys so PostgreSQL can seek the composite
+				// index even when this user's logs are sparse in the ID range.
+				query = query.Where("user_id BETWEEN ? AND ?", userId, userId).Order("user_id, id")
+			} else {
+				query = query.Where("user_id = ?", userId).Order("id")
+			}
 			if cursor.prefix {
 				query = query.Where("created_at >= ? AND created_at < ?", cursor.FromAt, cursor.PrefixUntil)
 			}
-			return query.Order("id").Limit(organizationStatsReadBatchSize(ctx)).Find(&headers).Error
+			return query.Limit(organizationStatsReadBatchSize(ctx)).Find(&headers).Error
 		})
 		if err != nil {
 			return err
@@ -97,7 +104,7 @@ func prepareOrganizationInvoiceMemberLogEvidence(ctx context.Context, source *or
 		var candidates []organizationInvoiceExpenseLog
 		if userId > 0 {
 			err = withOrganizationInvoiceHeavyLogQuery(ctx, func(tx *gorm.DB) error {
-				query := tx.Model(&Log{}).Select("id,user_id,created_at,type,quota,model_name,other").Where("id > ? AND id <= ? AND user_id = ? AND type IN ?", cursor.LogId, last, userId, []int{LogTypeConsume, LogTypeRefund}).Where("created_at >= ?", cursor.FromAt).Where("other LIKE ? OR other LIKE ? OR model_name LIKE ? OR model_name = ?", `%"task_id"%`, `%"is_task"%`, "mj_%", "swap_face")
+				query := excludeLegacyBillingDiagnostics(tx.Model(&Log{})).Select("id,user_id,created_at,type,quota,model_name,other").Where("id > ? AND id <= ? AND user_id = ? AND type IN ?", cursor.LogId, last, userId, []int{LogTypeConsume, LogTypeRefund}).Where("created_at >= ?", cursor.FromAt).Where("other LIKE ? OR other LIKE ? OR model_name LIKE ? OR model_name = ?", `%"task_id"%`, `%"is_task"%`, "mj_%", "swap_face")
 				if cursor.prefix {
 					query = query.Where("created_at < ?", cursor.PrefixUntil)
 				}
@@ -297,6 +304,6 @@ func forEachOrganizationInvoiceTaskAssociation(ctx context.Context, org int, per
 		return err
 	}
 	return forEachOrganizationInvoiceKeysetBatch[organizationInvoiceExpenseLog](ctx, []string{"id", "user_id", "created_at", "type", "quota", "model_name", "other"}, func(q *gorm.DB) *gorm.DB {
-		return q.Where("user_id IN ? AND created_at >= ? AND created_at <= ? AND type IN ?", ids, period.StartTimestamp, evidenceAt, []int{LogTypeConsume, LogTypeRefund}).Where("other LIKE ? OR other LIKE ? OR model_name LIKE ? OR model_name = ?", `%"task_id"%`, `%"is_task"%`, "mj_%", "swap_face")
+		return excludeLegacyBillingDiagnostics(q).Where("user_id IN ? AND created_at >= ? AND created_at <= ? AND type IN ?", ids, period.StartTimestamp, evidenceAt, []int{LogTypeConsume, LogTypeRefund}).Where("other LIKE ? OR other LIKE ? OR model_name LIKE ? OR model_name = ?", `%"task_id"%`, `%"is_task"%`, "mj_%", "swap_face")
 	}, apply)
 }

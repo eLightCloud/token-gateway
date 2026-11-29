@@ -20,19 +20,21 @@ import { useId, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BillingFilterPanel } from '@/components/billing/billing-filter-panel'
+import { BillingPeriodControls } from '@/components/billing/billing-period-controls'
+import type { BillingDateRange } from '@/components/billing/use-billing-date-range'
 
 import { FilterDraftNotice } from './filter-draft-notice'
-import { OrganizationReportPeriodControls } from './report-period-controls'
-import type { useUsageDateRange } from './use-usage-date-range'
+import { OrganizationPeriodToolbar } from './organization-billing-period-bar'
 
 type InvoiceDateRange = { startDate: string; endDate: string }
 
 export function OrganizationInvoiceFilterBar(props: {
-  dateRange: ReturnType<typeof useUsageDateRange>
+  dateRange: BillingDateRange
   currentRange: InvoiceDateRange & { currentMonthPending: boolean }
   appliedRange: InvoiceDateRange
   hasChanges: boolean
   children: ReactNode
+  alwaysVisible?: boolean
 }) {
   const { t } = useTranslation()
   const labelId = useId()
@@ -41,40 +43,61 @@ export function OrganizationInvoiceFilterBar(props: {
     props.appliedRange.startDate === props.currentRange.startDate &&
     props.appliedRange.endDate === props.currentRange.endDate
 
+  const appliedRange = `${props.appliedRange.startDate} – ${props.appliedRange.endDate}`
+  const status = (
+    <>
+      <FilterDraftNotice visible={props.hasChanges} />
+      {previousMonthShown && (
+        <p className='text-muted-foreground mt-1 text-xs'>
+          {t(
+            'The current month has no completed day yet; the previous month invoice is shown.'
+          )}
+        </p>
+      )}
+    </>
+  )
+  const periodControls = (
+    <div role='group' aria-labelledby={labelId} className='grid min-w-0 gap-2'>
+      <span
+        id={labelId}
+        className={
+          props.alwaysVisible
+            ? 'sr-only'
+            : 'text-muted-foreground w-full text-sm max-sm:text-xs sm:w-auto'
+        }
+      >
+        {t('Billing period (Beijing time)')}
+      </span>
+      <BillingPeriodControls
+        compact
+        range={props.dateRange}
+        currentMonth={props.currentRange}
+      />
+    </div>
+  )
+
+  if (props.alwaysVisible) {
+    return (
+      <OrganizationPeriodToolbar
+        periodControls={periodControls}
+        actions={props.children}
+        status={status}
+      >
+        <p className='text-muted-foreground mt-1 text-xs tabular-nums'>
+          <span className='sr-only'>{t('Billing period (Beijing time)')} </span>
+          {appliedRange}
+        </p>
+      </OrganizationPeriodToolbar>
+    )
+  }
+
   return (
     <BillingFilterPanel
-      dateRange={`${props.appliedRange.startDate} – ${props.appliedRange.endDate}`}
+      dateRange={appliedRange}
       actions={props.children}
-      status={
-        <>
-          <FilterDraftNotice visible={props.hasChanges} />
-          {previousMonthShown && (
-            <p className='text-muted-foreground mt-1 text-xs'>
-              {t(
-                'The current month has no completed day yet; the previous month invoice is shown.'
-              )}
-            </p>
-          )}
-        </>
-      }
+      status={status}
     >
-      <div
-        role='group'
-        aria-labelledby={labelId}
-        className='grid min-w-0 gap-2'
-      >
-        <span
-          id={labelId}
-          className='text-muted-foreground w-full text-sm max-sm:text-xs sm:w-auto'
-        >
-          {t('Billing period (Beijing time)')}
-        </span>
-        <OrganizationReportPeriodControls
-          compact
-          range={props.dateRange}
-          currentMonth={props.currentRange}
-        />
-      </div>
+      {periodControls}
     </BillingFilterPanel>
   )
 }

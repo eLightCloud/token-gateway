@@ -37,3 +37,19 @@ func RefreshPersonalRequestQuota(info *relaycommon.RelayInfo) *types.NewAPIError
 	}
 	return nil
 }
+
+// RefreshLegacyPaidGroupQuota computes pre-consume from the paid group's
+// ratio while preserving the original pricing inputs of the request.
+func RefreshLegacyPaidGroupQuota(info *relaycommon.RelayInfo) (bool, *types.NewAPIError) {
+	price := &info.PriceData
+	if price.GroupRatioInfo.GroupRatio == 0 ||
+		(price.UsePrice && price.ModelPrice == 0) || (!price.UsePrice && price.ModelRatio == 0) {
+		return false, nil
+	}
+	quota, err := legacyRequestPreConsumeQuota(info, price)
+	if err != nil {
+		return false, types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	price.QuotaToPreConsume, price.FreeModel = quota, false
+	return true, nil
+}

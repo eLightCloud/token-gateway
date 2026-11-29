@@ -57,7 +57,7 @@ func (g *billingReportAdmission) available() bool {
 		billingReportPoolLoad.main, billingReportPoolLoad.logs = g.pools[0], logs
 		billingReportPoolLoad.samples = [2]billingReportPoolSample{}
 	}
-	available := billingReportResourcesAvailable(common.GetSystemStatus(), now)
+	available := !billingReportEnforceHostLimits || billingReportResourcesAvailable(common.GetSystemStatus(), now)
 	for i, pool := range g.pools {
 		stats := pool.Stats()
 		sample := &billingReportPoolLoad.samples[i]

@@ -16,8 +16,7 @@ export const BILL_PERSPECTIVES: ReadonlyArray<{
   labelKey: string
 }> = [
   { value: 'customer', labelKey: 'Customer bill' },
-  { value: 'upstream', labelKey: 'Channel usage' },
-  { value: 'api_address', labelKey: 'By upstream' },
+  { value: 'upstream', labelKey: 'Channel bill' },
 ]
 
 export const BILL_DIMENSIONS: Record<
@@ -32,9 +31,5 @@ export const BILL_DIMENSIONS: Record<
   upstream: [
     { value: 'channel', labelKey: 'By channel' },
     { value: 'channel_model', labelKey: 'Channel × model' },
-  ],
-  api_address: [
-    { value: 'upstream_channel', labelKey: 'API address × channel' },
-    { value: 'upstream_channel_model', labelKey: 'Upstream × model' },
   ],
 }

@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next'
 
-import { organizationReportRange } from '@/features/organizations/billing-export-reports'
+import { formatBeijingDateRange } from '@/lib/beijing-time'
 
 import { buildBillExportUrl } from './api'
 import { BILL_PERSPECTIVES, BILL_TYPES } from './constants'
@@ -29,7 +29,7 @@ export function reconciliationExportReport(
   return {
     title: customer ? t('Export transaction details') : t('Export usage'),
     file: customer ? t('Transaction details') : t('Usage details'),
-    range: organizationReportRange(
+    range: formatBeijingDateRange(
       filters.startTimestamp,
       filters.endTimestamp
     ),

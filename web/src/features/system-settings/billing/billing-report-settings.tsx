@@ -12,6 +12,7 @@ import { useUpdateOption } from '../hooks/use-update-option'
 export function BillingReportSettings(props: {
   enabled: boolean
   issuanceEnabled: boolean
+  channelSnapshotEnabled: boolean
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -19,6 +20,19 @@ export function BillingReportSettings(props: {
 
   return (
     <div className='space-y-3'>
+      <SettingsSwitchField
+        controlId='channel-bill-snapshot-enabled'
+        checked={props.channelSnapshotEnabled}
+        disabled={update.isPending}
+        label={t('Channel bill snapshots')}
+        description={t('Update channel bills in the background')}
+        onCheckedChange={(checked) => {
+          update.mutate({
+            key: 'billing_report_setting.channel_bill_snapshot_enabled',
+            value: checked,
+          })
+        }}
+      />
       <SettingsSwitchField
         controlId='billing-daily-pilot-enabled'
         checked={props.enabled}
