@@ -4,7 +4,6 @@ import (
 	"encoding/csv"
 	"gorm.io/gorm"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -29,26 +28,31 @@ func GetResellerWorkspace(c *gin.Context) {
 		resellerResponse(c, nil, model.ErrResellerInvalid)
 		return
 	}
-	admin := c.GetBool("reseller_admin")
-	if err := model.ResellerManageTarget(model.DB, c.GetInt("id"), userID, admin); err != nil {
-		resellerResponse(c, nil, err)
-		return
+	var result gin.H
+	err = model.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var err error
+		result, err = readResellerWorkspace(tx, c.GetInt("id"), userID, c.GetBool("reseller_admin"))
+		return err
+	}, pricingWorkspaceReadOptions())
+	resellerResponse(c, result, err)
+}
+
+func readResellerWorkspace(tx *gorm.DB, operator, userID int, admin bool) (gin.H, error) {
+	if err := model.ResellerManageTarget(tx, operator, userID, admin); err != nil {
+		return nil, err
 	}
-	config, err := model.ReadResellerConfig(model.DB, userID)
+	config, err := model.ReadResellerConfig(tx, userID)
 	if err != nil {
-		resellerResponse(c, nil, err)
-		return
+		return nil, err
 	}
 	var user model.User
-	fields := []string{"id", "username", "email", "display_name", "quota", "status", "remark"}
-	if err := model.DB.Select(fields).First(&user, userID).Error; err != nil {
-		resellerResponse(c, nil, err)
-		return
+	fields := []string{"id", "username", "email", "display_name", "quota", "status", "remark", "group"}
+	if err := tx.Select(fields).First(&user, userID).Error; err != nil {
+		return nil, err
 	}
-	identity, err := model.GetResellerIdentity(model.DB, userID)
+	identity, err := model.GetResellerIdentity(tx, userID)
 	if err != nil {
-		resellerResponse(c, nil, err)
-		return
+		return nil, err
 	}
 	view := model.ResellerUserView{UserID: user.Id, Username: user.Username, Email: user.Email, DisplayName: user.DisplayName, Quota: user.Quota, PlatformDisabled: user.Status != common.UserStatusEnabled}
 	if identity != nil {
@@ -60,50 +64,37 @@ func GetResellerWorkspace(c *gin.Context) {
 	}
 	if admin && identity != nil && identity.Kind == "agent" {
 		var account model.ResellerAccount
-		if err := model.DB.First(&account, "user_id = ?", userID).Error; err != nil {
-			resellerResponse(c, nil, err)
-			return
+		if err := tx.First(&account, "user_id = ?", userID).Error; err != nil {
+			return nil, err
 		}
 		view.Account = &account
 	}
-	candidates := []model.ResellerConfigItem{}
-	if admin {
-		var channels []model.Channel
-		if err := model.DB.Select("id", "models").Order("id").Find(&channels).Error; err != nil {
-			resellerResponse(c, nil, err)
-			return
-		}
-		for _, channel := range channels {
-			for name := range strings.SplitSeq(channel.Models, ",") {
-				if name != "" {
-					candidates = append(candidates, model.ResellerConfigItem{Model: name, ChannelID: channel.Id, Ratio: "1"})
-				}
-			}
-		}
-	} else {
-		parent, err := model.ReadResellerConfig(model.DB, c.GetInt("id"))
-		if err != nil {
-			resellerResponse(c, nil, err)
-			return
-		}
-		for _, item := range parent.Items {
-			if item.Authorized {
-				item.Ratio = "1"
-				candidates = append(candidates, item)
-			}
-		}
+	agentID := 0
+	if !admin {
+		agentID = operator
+	}
+	authorization := !admin || (identity != nil && identity.Kind == "agent")
+	candidates, err := model.ResellerAuthorizationCandidates(tx, agentID, config, authorization)
+	if err != nil {
+		return nil, err
 	}
 	var history []model.ResellerConfigHistoryItem
-	if err := model.DB.Model(&model.ResellerConfigRevision{}).Select("revision", "operator_id", "created_at").Where("user_id = ?", userID).Order("revision DESC").Limit(50).Find(&history).Error; err != nil {
-		resellerResponse(c, nil, err)
-		return
+	if err := tx.Model(&model.ResellerConfigRevision{}).Select("revision", "operator_id", "created_at").Where("user_id = ?", userID).Order("revision DESC").Limit(50).Find(&history).Error; err != nil {
+		return nil, err
 	}
-	phase, err := model.RealtimePricingPhase(model.DB)
+	phase, err := model.RealtimePricingPhase(tx)
 	if err != nil {
-		resellerResponse(c, nil, err)
-		return
+		return nil, err
 	}
-	resellerResponse(c, gin.H{"user": view, "config": config, "candidates": candidates, "history": history, "pricing_phase": phase}, nil)
+	result := gin.H{"user": view, "config": config, "candidates": candidates, "history": history, "pricing_phase": phase}
+	if !admin && phase == "active" {
+		pricing, err := model.ReadCustomerWorkspacePricing(tx, operator, user, config, candidates, realtimePricingGroups(user.Group))
+		if err != nil {
+			return nil, err
+		}
+		result["realtime_pricing"] = pricing
+	}
+	return result, nil
 }
 
 func SaveResellerConfiguration(c *gin.Context) {
@@ -115,7 +106,11 @@ func SaveResellerConfiguration(c *gin.Context) {
 	}
 	data, err := model.SaveResellerConfig(c.GetInt("id"), userID, c.GetBool("reseller_admin"), input)
 	if err == nil {
-		recordManageAuditFor(c, userID, "reseller.config.save", map[string]any{"revision": data.Revision})
+		revisions := map[string]any{"revision": data.Revision}
+		if data.RealtimePricing != nil {
+			revisions["pricing_revision"] = data.RealtimePricing.Revision
+		}
+		recordManageAuditFor(c, userID, "reseller.config.save", revisions)
 	}
 	resellerResponse(c, data, err)
 }

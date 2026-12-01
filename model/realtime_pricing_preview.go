@@ -4,10 +4,10 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/types"
 	"gorm.io/gorm"
 )
 
@@ -161,12 +161,8 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 				}
 			}
 		}
-		allowed := map[string]bool{}
+		var customerPrices map[string]*types.PersonalPricingSnapshot
 		if customer.ResellerKind == "agent_customer" {
-			var grants []ResellerModelConfig
-			if err := tx.Where("user_id = ? AND authorized = ?", userID, true).Find(&grants).Error; err != nil {
-				return err
-			}
 			identity, err := GetResellerIdentity(tx, userID)
 			if err != nil {
 				return err
@@ -174,21 +170,16 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 			if identity == nil {
 				return ErrResellerDataCorrupt
 			}
-			var parent []ResellerModelConfig
-			if err := tx.Where("user_id = ?", identity.AgentUserID).Find(&parent).Error; err != nil {
+			customerPrices, err = loadResellerCustomerPriceChannels(tx, userID, identity.AgentUserID)
+			if err != nil {
 				return err
 			}
-			procurementScope := configuredResellerChannels(parent, true)
-			for _, row := range grants {
-				scope := procurementScope[row.Model]
-				if len(scope) > 0 && !scope[row.ChannelID] {
-					continue
+			for name, snapshot := range customerPrices {
+				rule, price, err := effectiveRealtimeModelRule(personal, organization, name)
+				if err != nil {
+					return err
 				}
-				for _, p := range parent {
-					if p.Authorized && row.ChannelID == p.ChannelID && row.Model == p.Model {
-						allowed[row.Model+":"+strconv.Itoa(row.ChannelID)] = true
-					}
-				}
+				applyRealtimeModelScope(snapshot, rule, price)
 			}
 		}
 		for _, ch := range candidates {
@@ -196,15 +187,25 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 				if name == "" {
 					continue
 				}
-				if customer.ResellerKind == "agent_customer" && !allowed[name+":"+strconv.Itoa(ch.ID)] {
-					continue
-				}
-				rule, price, err := effectiveRealtimeModelRule(personal, organization, name)
-				if err != nil {
-					return err
-				}
-				if rule.Model != "" && !slices.Contains(rule.ChannelIDs, ch.ID) {
-					continue
+				var price types.PersonalChannelPrice
+				if customer.ResellerKind == "agent_customer" {
+					snapshot := customerPrices[name]
+					if snapshot == nil {
+						continue
+					}
+					var ok bool
+					if price, ok = snapshot.Channels[ch.ID]; !ok {
+						continue
+					}
+				} else {
+					var rule RealtimePricingItem
+					rule, price, err = effectiveRealtimeModelRule(personal, organization, name)
+					if err != nil {
+						return err
+					}
+					if rule.Model != "" && !slices.Contains(rule.ChannelIDs, ch.ID) {
+						continue
+					}
 				}
 				if subject == "organization" && price.Source != "organization" {
 					continue
@@ -239,18 +240,24 @@ func validateRealtimeAuthorizationWrite(tx *gorm.DB, userID int, input ResellerC
 		if ratio == "" {
 			ratio = "1"
 		}
-		parsed, err := ParseResellerRatio(ratio)
+		parsed, err := parseResellerRatio(ratio, maxResellerProcurementRatio)
 		if err != nil {
 			return err
 		}
 		old := int64(ResellerRatioScale)
+		configured := false
 		for _, row := range previous {
 			if row.Model == item.Model && row.ChannelID == item.ChannelID {
 				old = row.Ratio
+				configured = row.hasConfiguredProcurementBaseRatio()
 				break
 			}
 		}
-		if parsed != old {
+		baseConfigured, err := procurementBaseRatioConfigured(item, parsed, configured, true)
+		if err != nil {
+			return err
+		}
+		if parsed != old || baseConfigured != configured {
 			return fmt.Errorf("%w: consumption ratio moved to realtime pricing", ErrResellerConflict)
 		}
 	}

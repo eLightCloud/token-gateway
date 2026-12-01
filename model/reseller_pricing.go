@@ -131,33 +131,22 @@ func loadPersonalPricings(userID int, modelNames []string, admission bool) (map[
 		if err := tx.Where("user_id = ? AND model_key IN ?", identity.AgentUserID, keys).Find(&grants).Error; err != nil {
 			return err
 		}
-		procurementScope := configuredResellerChannels(grants, true)
-		parentRows := map[string]map[int]ResellerModelConfig{}
-		for _, row := range grants {
-			if models[row.ModelKey] != row.Model || row.Ratio < 1 || row.Ratio > maxResellerProcurementRatio {
-				return ErrResellerDataCorrupt
-			}
-			if !row.Authorized {
-				continue
-			}
-			if parentRows[row.Model] == nil {
-				parentRows[row.Model] = map[int]ResellerModelConfig{}
-			}
-			parentRows[row.Model][row.ChannelID] = row
+		parentPrices, err := resellerGrantedPrices(grants)
+		if err != nil {
+			return err
 		}
 		for _, row := range own {
 			if models[row.ModelKey] != row.Model {
 				return ErrResellerDataCorrupt
 			}
-			grant, ok := parentRows[row.Model][row.ChannelID]
-			scope := procurementScope[row.Model]
-			if !row.Authorized || !ok || (len(scope) > 0 && !scope[row.ChannelID]) {
+			procurement, ok := parentPrices[row.Model][row.ChannelID]
+			if !row.Authorized || !ok {
 				continue
 			}
-			if row.Ratio < 1 || row.Ratio > maxResellerConsumptionRatio {
+			if row.Ratio < 1 || row.Ratio > maxResellerProcurementRatio {
 				return ErrResellerDataCorrupt
 			}
-			snapshots[row.Model].Channels[row.ChannelID] = types.PersonalChannelPrice{CustomerRatio: row.Ratio, AgentRatio: grant.Ratio}
+			snapshots[row.Model].Channels[row.ChannelID] = resellerLegacyCustomerPrice(row, procurement)
 		}
 		if err := applyRealtimePricingTx(tx, user, snapshots); err != nil {
 			return err

@@ -27,7 +27,6 @@ import { SectionPageLayout } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { RealtimePricingEditor } from '@/features/realtime-pricing/editor'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
@@ -49,6 +48,7 @@ import {
   type Workspace,
 } from './api'
 import { ResellerConfigEditor } from './config-editor'
+import { CustomerAuthorizationPanel } from './customer-authorization-panel'
 import { ResellerQuotaDialog } from './quota-dialog'
 import {
   ProcurementSummary,
@@ -187,11 +187,15 @@ export function ResellerWorkspacePage({
   }
   const configEditor = query.data && (
     <ResellerConfigEditor
-      key={`${userID}:${query.data.config.revision}`}
+      key={`${userID}:${query.data.pricing_phase}:${query.data.config.revision}:${query.data.realtime_pricing?.revision}`}
       userID={userID}
       admin={admin}
       procurement={admin}
-      consumptionEditable={admin || query.data.pricing_phase !== 'active'}
+      realtimePricing={
+        !admin && query.data.pricing_phase === 'active'
+          ? query.data.realtime_pricing
+          : undefined
+      }
       config={query.data.config}
       candidates={query.data.candidates}
       onSuccess={() => void query.refetch()}
@@ -292,10 +296,9 @@ export function ResellerWorkspacePage({
                     {configEditor}
                   </ResellerAgentProcurementRatios>
                 ) : (
-                  configEditor
-                )}
-                {!admin && query.data.pricing_phase && (
-                  <RealtimePricingEditor subject='user' subjectID={userID} />
+                  <CustomerAuthorizationPanel workspace={query.data}>
+                    {configEditor}
+                  </CustomerAuthorizationPanel>
                 )}
                 {admin && tab === 'configuration' && (
                   <ResellerAgentConfigHistory

@@ -16,20 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
-import { Button } from '@/components/ui/button'
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible'
 import { toIntlLocale } from '@/i18n/languages'
 
-import type { ConfigItem } from './api'
+import type { ConfigItem, WorkspaceGrant } from './api'
+import { ResellerAuthorizationPanel } from './authorization-panel'
 import { formatPersonalRatio } from './format'
+import {
+  authorizationChannelLabel,
+  modelAuthorizationTableLayout,
+} from './lib/model-authorization'
 import { hasProcurementRatio } from './lib/procurement-grant'
 
 function modelChannelKey(item: ConfigItem): string {
@@ -37,43 +36,38 @@ function modelChannelKey(item: ConfigItem): string {
 }
 
 export function ResellerAgentProcurementRatios(props: {
-  items: ConfigItem[]
-  candidates: ConfigItem[]
+  items: WorkspaceGrant[]
+  candidates: WorkspaceGrant[]
   children: ReactNode
 }) {
-  const { t } = useTranslation()
-  // Mount the editor on demand, then keep the draft when it is collapsed.
-  const [editing, setEditing] = useState<boolean | null>(null)
   const available = new Set(props.candidates.map(modelChannelKey))
   const ratios = props.items.filter(
-    (item) => item.authorized && available.has(modelChannelKey(item))
+    (item) =>
+      item.authorized &&
+      !item.unavailable &&
+      available.has(modelChannelKey(item))
   )
 
   return (
-    <Collapsible
-      open={editing === true}
-      onOpenChange={setEditing}
-      className='space-y-3'
+    <ResellerAuthorizationPanel
+      summary={<ResellerProcurementRatioTable items={ratios} authorization />}
     >
-      <CollapsibleTrigger render={<Button variant='outline' />}>
-        {editing ? t('Collapse') : t('Edit')}
-      </CollapsibleTrigger>
-      {!editing && <ResellerProcurementRatioTable items={ratios} />}
-      <CollapsibleContent keepMounted={editing !== null}>
-        {props.children}
-      </CollapsibleContent>
-    </Collapsible>
+      {props.children}
+    </ResellerAuthorizationPanel>
   )
 }
 
 export function ResellerProcurementRatioTable(props: {
-  items: ConfigItem[]
+  items: WorkspaceGrant[]
+  authorization?: boolean
   filtered?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
     <StaticDataTable
+      {...(props.authorization &&
+        modelAuthorizationTableLayout(t('Model authorization and ratios')))}
       data={props.items}
       getRowKey={modelChannelKey}
       emptyContent={
@@ -84,7 +78,10 @@ export function ResellerProcurementRatioTable(props: {
         {
           id: 'channel',
           header: t('Channel'),
-          cell: (row) => row.channel_id,
+          cell: (row) =>
+            props.authorization
+              ? authorizationChannelLabel(row.channel_id, row.channel_name)
+              : row.channel_id,
         },
         {
           id: 'ratio',

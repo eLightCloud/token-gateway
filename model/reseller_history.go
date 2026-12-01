@@ -58,7 +58,11 @@ func ReadPersonalRatioHistory(userID int, before int64, cursors ...string) ([]Pe
 			if value == "" {
 				value = "1"
 			}
-			ratio, err := ParseResellerRatio(value)
+			maxRatio := maxResellerConsumptionRatio
+			if kind == "agent_customer" {
+				maxRatio = maxResellerProcurementRatio
+			}
+			ratio, err := parseResellerRatio(value, maxRatio)
 			if err != nil {
 				return nil, err
 			}

@@ -146,6 +146,9 @@ func seedPersonalRelayAccount(t *testing.T, fixture *responsesWSBillingTest, cus
 	_, err := model.SaveResellerConfig(root.Id, agent.Id, true, input)
 	require.NoError(t, err)
 	input.Items[0].Ratio = customerRatio
+	if customerRatio == "1" {
+		input.Items[0].RatioConfigured = common.GetPointer(true)
+	}
 	_, err = model.SaveResellerConfig(agent.Id, fixture.user.Id, false, input)
 	require.NoError(t, err)
 
@@ -174,9 +177,9 @@ func TestPersonalBillingHTTPProtocols(t *testing.T) {
 				initial := int64(950)
 				charge := int64(900)
 				if scenario == "default ratio" {
-					ratio = "1"
+					ratio = ""
 					initial = 1100
-					charge = 1000
+					charge = 800
 				}
 				if scenario == "insufficient before send" {
 					initial = 800

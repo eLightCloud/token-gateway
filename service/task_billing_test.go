@@ -75,6 +75,7 @@ func TestMain(m *testing.M) {
 		&model.Token{},
 		&model.Log{},
 		&model.Channel{},
+		&model.Ability{},
 		&model.Organization{},
 		&model.OrganizationMember{},
 		&model.OrganizationDiscountSnapshot{},
@@ -126,6 +127,7 @@ func truncate(t *testing.T) {
 		model.DB.Exec("DELETE FROM tokens")
 		model.DB.Exec("DELETE FROM logs")
 		model.DB.Exec("DELETE FROM channels")
+		require.NoError(t, model.DB.Exec("DELETE FROM abilities").Error)
 		model.DB.Exec("DELETE FROM organizations")
 		model.DB.Exec("DELETE FROM organization_members")
 		model.DB.Exec("DELETE FROM organization_discount_snapshots")
@@ -2006,8 +2008,9 @@ func TestPersonalTaskLifecycle(t *testing.T) {
 		wantB, wantA int64
 	}{
 		{"pending equal completion", "0.9", 90, 100, false, false, 910, 9920},
+		{"reseller promotion", "0.7", 70, 100, false, false, 930, 9920},
 		{"fixed reconciliation", "0.9", 90, 100, false, false, 910, 9920},
-		{"rounded zero fixed reconciliation", "0.000001", 0, 100, false, false, 1000, 9920},
+		{"rounded zero fixed reconciliation", "0.000001", 0, 100, false, false, 1000, 9990},
 		{"log failure recovery", "0.9", 90, 100, false, false, 910, 9920},
 		{"refund log recovery", "0.9", 90, 0, false, true, 1000, 10000},
 		{"delivery topup", "0.9", 90, 150, false, false, 865, 9880},
@@ -2015,12 +2018,12 @@ func TestPersonalTaskLifecycle(t *testing.T) {
 		{"confirmed submission", "0.9", 90, 100, true, false, 910, 9920},
 		{"zero completion", "0.9", 90, 0, false, false, 1000, 10000},
 		{"failure refund", "0.9", 90, 0, false, true, 1000, 10000},
-		{"rounded zero fixed", "0.000001", 0, 100, false, false, 1000, 9920},
+		{"rounded zero fixed", "0.000001", 0, 100, false, false, 1000, 9990},
 		{"rounded zero failure", "0.000001", 0, 0, false, true, 1000, 10000},
 		{"ratio one equal completion", "1", 100, 100, false, false, 900, 9920},
 		{"realtime markup", "5", 500, 100, false, false, 500, 9920},
 		{"realtime markup refund", "5", 500, 0, false, true, 1000, 10000},
-		{"procurement markup", "0.9", 90, 100, false, false, 910, 9500},
+		{"procurement markup", "4.9", 490, 100, false, false, 510, 9500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
@@ -2034,17 +2037,23 @@ func TestPersonalTaskLifecycle(t *testing.T) {
 			require.NoError(t, model.DB.Create(&model.ResellerIdentity{UserID: a.Id, Kind: "agent", Activation: "active"}).Error)
 			require.NoError(t, model.DB.Create(&model.ResellerIdentity{UserID: b.Id, Kind: "agent_customer", AgentUserID: a.Id, Activation: "active"}).Error)
 			require.NoError(t, model.DB.Create(&model.ResellerAccount{UserID: a.Id, Enabled: true, Balance: 10000}).Error)
-			channel := model.Channel{Id: 814, Name: "personal-task", Models: "personal-model", Key: "synthetic", Status: common.ChannelStatusEnabled}
+			channel := model.Channel{Id: 814, Name: "personal-task", Models: "personal-model", Group: "default", Key: "synthetic", Status: common.ChannelStatusEnabled}
 			require.NoError(t, model.DB.Create(&channel).Error)
+			require.NoError(t, channel.AddAbilities(model.DB))
 			procurementMarkup := tc.name == "procurement markup"
 			procurementRatio := "0.8"
 			if procurementMarkup {
 				procurementRatio = "5"
+			} else if tc.ratio == "0.000001" {
+				procurementRatio = "0.1"
 			}
 			input := model.ResellerConfigInput{Items: []model.ResellerConfigItem{{Model: "personal-model", ChannelID: channel.Id, Authorized: true, Ratio: procurementRatio}}}
 			_, err := model.SaveResellerConfig(root.Id, a.Id, true, input)
 			require.NoError(t, err)
 			input.Items[0].Ratio = tc.ratio
+			if tc.ratio == "1" {
+				input.Items[0].RatioConfigured = common.GetPointer(true)
+			}
 			if strings.HasPrefix(tc.name, "realtime ") {
 				input.Items[0].Ratio = "0.9"
 			}
@@ -2095,10 +2104,14 @@ func TestPersonalTaskLifecycle(t *testing.T) {
 				require.NoError(t, model.DB.Save(task).Error)
 				current := *task
 				require.NoError(t, ReservePersonalTaskDelivery(ctx, task, &current, 150, map[string]any{"seconds": 15}, "delivery"))
-				assert.EqualValues(t, 135, task.Quota)
+				wantReserved := 135
+				if procurementMarkup {
+					wantReserved = 735
+				}
+				assert.EqualValues(t, wantReserved, task.Quota)
 				require.NoError(t, model.DB.First(&current, task.ID).Error)
 				require.NoError(t, ReservePersonalTaskDelivery(ctx, task, &current, 150, map[string]any{"seconds": 15}, "delivery"))
-				assert.EqualValues(t, 865, getUserQuota(t, b.Id))
+				assert.EqualValues(t, 1000-wantReserved, getUserQuota(t, b.Id))
 				if procurementMarkup {
 					_, err := model.ProcessResellerEvents(100)
 					require.NoError(t, err)
@@ -2156,7 +2169,7 @@ func TestPersonalTaskLifecycle(t *testing.T) {
 				require.NoError(t, model.DB.First(&account, "user_id = ?", a.Id).Error)
 				assert.EqualValues(t, 9700, account.Balance)
 				assert.Zero(t, account.Reserved)
-				assert.EqualValues(t, 946, getUserQuota(t, b.Id))
+				assert.EqualValues(t, 706, getUserQuota(t, b.Id))
 			}
 			if tc.name == "pending equal completion" {
 				for _, remaining := range []int{60, 30, 0} {

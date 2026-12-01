@@ -175,6 +175,36 @@ func TestRealtimePricing(t *testing.T) {
 	retiredDiscount := OrganizationDiscountSnapshot{OrganizationId: org.Id, ChannelDiscounts: "{broken"}
 	require.NoError(t, db.Create(&retiredDiscount).Error)
 	require.NoError(t, db.Model(&org).Update("current_discount_snapshot_id", retiredDiscount.Id).Error)
+	agent, child := createPricingTestCustomer(t, db, "promo")
+	procurement := ResellerConfigInput{Items: []ResellerConfigItem{
+		{Model: "A", ChannelID: channels[0].Id, Authorized: true, Ratio: "0.8"},
+		{Model: "A", ChannelID: channels[1].Id, Authorized: true, Ratio: "0.75"},
+		{Model: "D", ChannelID: channels[0].Id, Authorized: true, Ratio: "2.123456"},
+	}}
+	_, err = SaveResellerConfig(root.Id, agent.Id, true, procurement)
+	require.NoError(t, err)
+	authorization := ResellerConfigInput{Items: []ResellerConfigItem{
+		{Model: "A", ChannelID: channels[0].Id, Authorized: true, Ratio: "0.69"},
+		{Model: "A", ChannelID: channels[1].Id, Authorized: true},
+		{Model: "D", ChannelID: channels[0].Id, Authorized: true},
+	}}
+	var floor *ResellerPromotionFloorError
+	_, err = SaveResellerConfig(agent.Id, child.Id, false, authorization)
+	require.ErrorAs(t, err, &floor)
+	assert.Equal(t, "0.7", floor.Minimum)
+	authorization.Items[0].Ratio = "0.70"
+	authorization.Items[2].Ratio = "1"
+	authorization.Items[2].RatioConfigured = common.GetPointer(true)
+	_, err = SaveResellerConfig(agent.Id, child.Id, false, authorization)
+	require.ErrorAs(t, err, &floor)
+	assert.Equal(t, "2.023456", floor.Minimum)
+	authorization.Items[2].Ratio = ""
+	authorization.Items[2].RatioConfigured = nil
+	_, err = SaveResellerConfig(agent.Id, child.Id, false, authorization)
+	require.NoError(t, err)
+	legacy, err := LoadPersonalPricing(child.Id, "D")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2123456, legacy.Channels[channels[0].Id].CustomerRatio)
 	conflicts, err := MigrateRealtimePricing(root.Id, "freeze")
 	require.NoError(t, err)
 	assert.Empty(t, conflicts)
@@ -183,6 +213,152 @@ func TestRealtimePricing(t *testing.T) {
 	conflicts, err = MigrateRealtimePricing(root.Id, "activate")
 	require.NoError(t, err)
 	require.Empty(t, conflicts)
+	t.Run("customer workspace saves model access and prices together", func(t *testing.T) {
+		owner, customer := createPricingTestCustomer(t, db, "inline")
+		ch := channels[0].Id
+		grants := []ResellerConfigItem{
+			{Model: "A", ChannelID: ch, Authorized: true, Ratio: "0.80"},
+			{Model: "A", ChannelID: channels[1].Id, Authorized: true},
+			{Model: "D", ChannelID: ch, Authorized: true, Ratio: "2.00"},
+		}
+		_, err := SaveResellerConfig(root.Id, owner.Id, true, ResellerConfigInput{Items: grants})
+		require.NoError(t, err)
+		candidates, err := ResellerAuthorizationCandidates(db, owner.Id, &ResellerConfigView{}, true)
+		require.NoError(t, err)
+		require.Len(t, candidates, 3)
+		for _, candidate := range candidates {
+			assert.Equal(t, candidate.ChannelID == channels[1].Id, candidate.OutsideProcurementScope)
+		}
+		input := ResellerConfigInput{
+			Items: []ResellerConfigItem{
+				{Model: "A", ChannelID: ch, Authorized: true},
+				{Model: "D", ChannelID: ch, Authorized: true},
+			},
+			RealtimePricing: &RealtimePricingInput{Items: []RealtimePricingItem{
+				{Model: "A", ChannelIDs: []int{ch}, Ratio: "0.70"},
+				{Model: "D", ChannelIDs: []int{ch}, Ratio: "1.89"},
+			}},
+		}
+		_, err = SaveResellerConfig(owner.Id, customer.Id, false, input)
+		var belowFloor *ResellerPromotionFloorError
+		require.ErrorAs(t, err, &belowFloor)
+		assert.Equal(t, "1.9", belowFloor.Minimum)
+		access, err := ReadResellerConfig(db, customer.Id)
+		require.NoError(t, err)
+		assert.Zero(t, access.Revision)
+		assert.Empty(t, access.Items)
+		rates, err := ReadRealtimePricing(db, "user", customer.Id)
+		require.NoError(t, err)
+		assert.Zero(t, rates.Revision)
+		assert.Empty(t, rates.Items)
+
+		input.RealtimePricing.Items[1].Ratio = "1.90"
+		input.Items[1].Authorized = false
+		_, err = SaveResellerConfig(owner.Id, customer.Id, false, input)
+		require.ErrorIs(t, err, ErrResellerForbidden, "a new price scope requires customer access to that channel")
+		input.Items[1].Authorized = true
+		_, err = SaveResellerConfig(agent.Id, customer.Id, false, input)
+		require.Error(t, err, "another agent cannot set this customer's price")
+		saved, err := SaveResellerConfig(owner.Id, customer.Id, false, input)
+		require.NoError(t, err)
+		require.NotNil(t, saved.RealtimePricing)
+		require.Len(t, saved.RealtimePricing.Items, 2)
+		for _, expected := range []struct {
+			model           string
+			customer, agent int64
+		}{{"A", 700000, 800000}, {"D", 1900000, 2000000}} {
+			billing, err := LoadPersonalPricing(customer.Id, expected.model)
+			require.NoError(t, err)
+			price := billing.Channels[ch]
+			assert.EqualValues(t, expected.customer, price.CustomerRatio)
+			assert.EqualValues(t, expected.agent, price.AgentRatio)
+		}
+
+		input.ExpectedRevision = saved.Revision
+		input.Items = input.Items[:1]
+		input.RealtimePricing.Items = nil
+		_, err = SaveResellerConfig(owner.Id, customer.Id, false, input)
+		require.ErrorIs(t, err, ErrResellerRevisionConflict, "a stale price revision rolls back the authorization edit")
+		access, err = ReadResellerConfig(db, customer.Id)
+		require.NoError(t, err)
+		assert.Equal(t, saved.Revision, access.Revision)
+		assert.Len(t, access.Items, 2)
+		input.RealtimePricing.ExpectedRevision = saved.RealtimePricing.Revision
+		saved, err = SaveResellerConfig(owner.Id, customer.Id, false, input)
+		require.NoError(t, err)
+		inherited, err := LoadPersonalPricing(customer.Id, "A")
+		require.NoError(t, err)
+		assert.EqualValues(t, 800000, inherited.Channels[ch].CustomerRatio)
+		input.ExpectedRevision = saved.Revision
+		input.RealtimePricing.ExpectedRevision = saved.RealtimePricing.Revision
+		input.Items = append(input.Items, ResellerConfigItem{Model: "D", ChannelID: ch, Authorized: true})
+		access, err = SaveResellerConfig(owner.Id, customer.Id, false, input)
+		require.NoError(t, err)
+		assert.Equal(t, saved.RealtimePricing.Revision, access.RealtimePricing.Revision, "an access-only edit preserves the pricing revision")
+	})
+	t.Run("customer promotions keep procurement independent", func(t *testing.T) {
+		cfg, err := ReadRealtimePricing(db, "user", child.Id)
+		require.NoError(t, err)
+		require.Len(t, cfg.Items, 1)
+		draft := RealtimePricingInput{ExpectedRevision: cfg.Revision, Items: cfg.Items}
+		draft.Items[0].ChannelIDs = []int{channels[0].Id, channels[1].Id}
+		draft.Items[0].Ratio = "0.69"
+		for _, disabled := range []bool{true, false} {
+			draft.Items[0].Disabled = disabled
+			_, err = SaveRealtimePricing(agent.Id, "user", child.Id, draft)
+			require.ErrorAs(t, err, &floor)
+			assert.Equal(t, "A", floor.Model)
+			assert.Equal(t, "0.7", floor.Minimum)
+		}
+		draft.Items[0].Ratio = "0.70"
+		cfg, err = SaveRealtimePricing(agent.Id, "user", child.Id, draft)
+		require.NoError(t, err)
+		promotion, err := LoadPersonalPricing(child.Id, "A")
+		require.NoError(t, err)
+		price := promotion.Channels[channels[0].Id]
+		assert.EqualValues(t, 700000, price.CustomerRatio)
+		assert.EqualValues(t, 800000, price.AgentRatio)
+		procurement.ExpectedRevision = 1
+		procurement.Items[1].Ratio = "2.000001"
+		_, err = SaveResellerConfig(root.Id, agent.Id, true, procurement)
+		require.NoError(t, err)
+		live, err := LoadPersonalPricing(child.Id, "A")
+		require.NoError(t, err)
+		for _, ch := range draft.Items[0].ChannelIDs {
+			assert.EqualValues(t, 1910000, live.Channels[ch].CustomerRatio)
+			assert.EqualValues(t, 700000, promotion.Channels[ch].CustomerRatio, "existing requests keep their price")
+		}
+		preview, err := PreviewRealtimePricing(agent.Id, "user", child.Id, cfg.Items, nil)
+		require.NoError(t, err)
+		require.Len(t, preview.Rows, 3)
+		for _, row := range preview.Rows {
+			if row.Model == "D" {
+				assert.Equal(t, "2.123456", row.Ratio)
+			} else {
+				assert.Equal(t, "1.91", row.Ratio)
+			}
+		}
+		draft.ExpectedRevision = cfg.Revision
+		draft.Items[0].Disabled = true
+		cfg, err = SaveRealtimePricing(agent.Id, "user", child.Id, draft)
+		require.NoError(t, err, "disabling a stale promotion restores procurement pricing")
+		draft.ExpectedRevision = cfg.Revision
+		draft.Items[0].Disabled = false
+		_, err = SaveRealtimePricing(agent.Id, "user", child.Id, draft)
+		require.ErrorAs(t, err, &floor)
+		assert.Equal(t, "1.91", floor.Minimum)
+		_, err = SaveRealtimePricing(agent.Id, "user", child.Id, RealtimePricingInput{ExpectedRevision: cfg.Revision})
+		require.NoError(t, err)
+		inherited, err := LoadPersonalPricing(child.Id, "A")
+		require.NoError(t, err)
+		assert.EqualValues(t, 800000, inherited.Channels[channels[0].Id].CustomerRatio)
+		exact := inherited.Channels[channels[1].Id]
+		assert.EqualValues(t, 2000001, exact.CustomerRatio)
+		amount, clamp, err := RealtimeCustomerQuota(1000000, exact.CustomerRatio, exact.PricingVersion)
+		require.NoError(t, err)
+		require.Nil(t, clamp)
+		assert.Equal(t, 2000001, amount)
+	})
 	config, err := ReadRealtimePricing(db, "user", user.Id)
 	require.NoError(t, err)
 	require.Len(t, config.Items, 1)
@@ -200,13 +376,7 @@ func TestRealtimePricing(t *testing.T) {
 	require.NoError(t, err)
 	t.Run("pricing permissions preserve customer ownership", func(t *testing.T) {
 		require.ErrorIs(t, AuthorizeRealtimePricing(db, user.Id, "organization", org.Id), ErrResellerForbidden)
-		agent := User{Username: "rt-agent", AffCode: "rt-agent", ResellerKind: "agent", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
-		child := User{Username: "rt-child", AffCode: "rt-child", ResellerKind: "agent_customer", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
-		require.NoError(t, db.Create(&agent).Error)
-		require.NoError(t, db.Create(&child).Error)
-		require.NoError(t, db.Create(&ResellerIdentity{UserID: agent.Id, Kind: "agent", Activation: "active"}).Error)
-		require.NoError(t, db.Create(&ResellerIdentity{UserID: child.Id, Kind: "agent_customer", AgentUserID: agent.Id, Activation: "active"}).Error)
-		require.NoError(t, db.Create(&ResellerAccount{UserID: agent.Id, Enabled: true, Balance: 1000}).Error)
+		agent, child := createPricingTestCustomer(t, db, "rt")
 		_, err := SaveResellerConfig(root.Id, agent.Id, true, ResellerConfigInput{Items: []ResellerConfigItem{
 			{Model: "A", ChannelID: channels[0].Id, Authorized: true, Ratio: "0.8"},
 			{Model: "A", ChannelID: channels[1].Id, Authorized: true},
@@ -538,6 +708,18 @@ func TestRealtimePricing(t *testing.T) {
 	_, err = MigrateRealtimePricing(admin.Id, "resume")
 	require.ErrorIs(t, err, ErrResellerForbidden)
 
+}
+
+func createPricingTestCustomer(t *testing.T, db *gorm.DB, prefix string) (User, User) {
+	t.Helper()
+	agent := User{Username: prefix + "-agent", AffCode: prefix + "-agent", ResellerKind: "agent", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	child := User{Username: prefix + "-child", AffCode: prefix + "-child", ResellerKind: "agent_customer", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&agent).Error)
+	require.NoError(t, db.Create(&child).Error)
+	require.NoError(t, db.Create(&ResellerIdentity{UserID: agent.Id, Kind: "agent", Activation: "active"}).Error)
+	require.NoError(t, db.Create(&ResellerIdentity{UserID: child.Id, Kind: "agent_customer", AgentUserID: agent.Id, Activation: "active"}).Error)
+	require.NoError(t, db.Create(&ResellerAccount{UserID: agent.Id, Enabled: true, Balance: 1000}).Error)
+	return agent, child
 }
 
 func TestRealtimePricingRulePriority(t *testing.T) {

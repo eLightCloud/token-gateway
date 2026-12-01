@@ -20,8 +20,9 @@ func (s *PersonalPricingSnapshot) RestrictsChannels() bool {
 }
 
 type PersonalChannelPrice struct {
-	Source        string `json:"source,omitempty"`
-	Revision      int64  `json:"revision,omitempty"`
-	CustomerRatio int64  `json:"customer_ratio"`
-	AgentRatio    int64  `json:"agent_ratio"`
+	Source         string `json:"source,omitempty"`
+	Revision       int64  `json:"revision,omitempty"`
+	PricingVersion int    `json:"pricing_version,omitempty"`
+	CustomerRatio  int64  `json:"customer_ratio"`
+	AgentRatio     int64  `json:"agent_ratio"`
 }

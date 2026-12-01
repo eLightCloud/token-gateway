@@ -15,7 +15,7 @@ func resellerConfigMaxRatio(tx *gorm.DB, userID int) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if kind == "agent" {
+	if kind == "agent" || kind == "agent_customer" {
 		return maxResellerProcurementRatio, nil
 	}
 	return maxResellerConsumptionRatio, nil

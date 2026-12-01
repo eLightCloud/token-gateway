@@ -895,6 +895,7 @@ it('shows saved authorized procurement ratios and validates the administrator dr
   const discount = {
     model: 'discounted-model',
     channel_id: 11,
+    channel_name: 'Primary',
     authorized: true,
     ratio: '0.3',
   }
@@ -965,7 +966,7 @@ it('shows saved authorized procurement ratios and validates the administrator dr
   )
   expect(panel.getAllByRole('row')).toHaveLength(4)
   expect(
-    panel.getByRole('row', { name: /discounted-model.*11.*0\.3/ })
+    panel.getByRole('row', { name: /discounted-model.*Primary #11.*0\.3/ })
   ).toBeVisible()
   expect(
     panel.getByRole('row', { name: /full-price-model.*Default \(1×\)$/ })
@@ -986,6 +987,11 @@ it('shows saved authorized procurement ratios and validates the administrator dr
   )
 
   const edit = panel.getByRole('button', { name: 'Edit' })
+  const summary = panel.getByRole('region', {
+    name: 'Model authorization and ratios',
+  })
+  expect(summary).toHaveClass('overflow-auto')
+  expect(summary.tabIndex).toBe(0)
   expect(edit).toHaveAttribute('aria-expanded', 'false')
   edit.focus()
   await user.keyboard('{Enter}')
@@ -995,9 +1001,19 @@ it('shows saved authorized procurement ratios and validates the administrator dr
     removedRow.getByText('Model removed from channel. Configuration retained.')
   ).toBeVisible()
   expect(removedRow.queryByText('Effective')).not.toBeInTheDocument()
+  const retiredGrant = removedRow.getByRole('checkbox')
+  await user.click(retiredGrant)
+  expect(retiredGrant).not.toBeChecked()
+  expect(retiredGrant).toHaveAttribute('aria-disabled', 'true')
   const grant = panel.getByRole('checkbox', {
     name: 'Authorize candidate-model channel 12',
   })
+  expect(
+    within(panel.getByRole('row', { name: /candidate-model/ })).getByRole(
+      'cell',
+      { name: 'Primary #12' }
+    )
+  ).toBeVisible()
   await user.click(grant)
   expect(grant).toBeChecked()
   const ratio = panel.getByLabelText('Ratio for candidate-model channel 12')
@@ -1463,7 +1479,7 @@ it('keeps a conflicting draft visible and never silently overwrites the server r
   )
   const ratio = screen.getByLabelText('Ratio for demo channel 11')
   await userEvent.clear(ratio)
-  await userEvent.type(ratio, '2.000001')
+  await userEvent.type(ratio, '5.000001')
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
   await userEvent.clear(ratio)
   await userEvent.type(ratio, '0.7')
@@ -1474,9 +1490,104 @@ it('keeps a conflicting draft visible and never silently overwrites the server r
   expect(ratio).toHaveValue('0.7')
   expect(put).toHaveBeenCalledWith('/api/reseller/self/customers/3/config', {
     expected_revision: 7,
-    items: [{ model: 'demo', channel_id: 11, authorized: true, ratio: '0.7' }],
+    items: [
+      expect.objectContaining({
+        model: 'demo',
+        channel_id: 11,
+        authorized: true,
+        ratio: '0.7',
+      }),
+    ],
   })
   expect(saved).not.toHaveBeenCalled()
+})
+
+it('distinguishes an inherited customer rate from an explicit 1 and reports the server minimum', async () => {
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: {
+      success: false,
+      code: 'RESELLER_PROMOTION_FLOOR',
+      data: { model: 'demo', minimum: '1.2' },
+    },
+  })
+  const item = { model: 'demo', channel_id: 11, authorized: true, ratio: '1' }
+  render(
+    <ResellerConfigEditor
+      userID={3}
+      admin={false}
+      config={{ revision: 7, items: [item] }}
+      candidates={[{ ...item, ratio: '1.3' }]}
+      onSuccess={() => undefined}
+      onReload={async () => undefined}
+    />,
+    { wrapper: provider() }
+  )
+  const field = screen.getByRole('textbox', {
+    name: 'Ratio for demo channel 11',
+  })
+  const save = screen.getByRole('button', { name: 'Save changes' })
+  expect(field).toHaveValue('')
+  expect(screen.getByText('1.3×')).toBeVisible()
+  await userEvent.type(field, '1')
+  await userEvent.click(save)
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'The minimum customer rate for demo is 1.2.'
+  )
+  expect(put).toHaveBeenCalledWith(expect.anything(), {
+    expected_revision: 7,
+    items: [{ ...item, ratio_configured: true }],
+  })
+  await userEvent.clear(field)
+  expect(save).toBeDisabled()
+})
+
+it('hides disabled customer models and retains their saved settings when another grant changes', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const item = {
+    model: 'live',
+    channel_id: 11,
+    authorized: true,
+    ratio: '0.8',
+    ratio_configured: true,
+  }
+  const disabled = { ...item, model: 'disabled' }
+  render(
+    <ResellerConfigEditor
+      userID={3}
+      admin={false}
+      config={{
+        revision: 7,
+        items: [
+          item,
+          { ...disabled, channel_name: 'Primary', unavailable: true },
+        ],
+      }}
+      candidates={[{ ...item, channel_name: 'Primary' }]}
+      onSuccess={() => undefined}
+      onReload={async () => undefined}
+    />,
+    { wrapper: provider() }
+  )
+  const grants = screen.getByRole('region', {
+    name: 'Model authorization and discounts',
+  })
+  expect(grants).toHaveClass('overflow-auto')
+  expect(grants.querySelector('[data-slot="table-container"]')).toBeNull()
+  expect(
+    within(grants).getByRole('cell', { name: 'Primary #11' })
+  ).toBeVisible()
+  expect(within(grants).queryByText('disabled')).not.toBeInTheDocument()
+  await user.click(
+    within(grants).getByRole('checkbox', { name: 'Authorize live channel 11' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(put).toHaveBeenCalledWith('/api/reseller/self/customers/3/config', {
+    expected_revision: 7,
+    items: [disabled, { ...item, authorized: false }],
+  })
 })
 
 it('supports keyboard radio selection and freezes controls during a quota submission', async () => {
@@ -1536,9 +1647,13 @@ it('keeps checkbox authorization keyboard-accessible and disables revoked and sa
   const enabled = screen.getByRole('checkbox', {
     name: 'Authorize demo channel 11',
   })
-  expect(
-    screen.getByRole('checkbox', { name: 'Authorize revoked channel 12' })
-  ).toHaveAttribute('aria-disabled', 'true')
+  const oldGrant = screen.getByRole('checkbox', {
+    name: 'Authorize revoked channel 12',
+  })
+  expect(oldGrant).toBeChecked()
+  await user.click(oldGrant)
+  expect(oldGrant).not.toBeChecked()
+  expect(oldGrant).toHaveAttribute('aria-disabled', 'true')
   await user.click(enabled)
   expect(enabled).not.toBeChecked()
   await user.keyboard(' ')
@@ -1549,7 +1664,7 @@ it('keeps checkbox authorization keyboard-accessible and disables revoked and sa
     expect.anything(),
     expect.objectContaining({
       items: [
-        expect.objectContaining({ model: 'revoked', authorized: true }),
+        expect.objectContaining({ model: 'revoked', authorized: false }),
         expect.objectContaining({ model: 'demo', authorized: false }),
       ],
     })
@@ -1650,6 +1765,202 @@ it('updates number display when language changes while leaving ratio input strin
   )
 })
 
+it('edits customer authorization and a shared rate in one request without changing other pricing scopes', async () => {
+  const user = userEvent.setup()
+  const grants = [11, 12, 13].map((channel_id) => ({
+    model: 'demo',
+    channel_id,
+    authorized: true,
+    ratio: '1',
+  }))
+  const hidden = {
+    model: 'hidden',
+    ratio: '1.3',
+    channel_ids: [19],
+    disabled: true,
+  }
+  const shared = { model: 'demo', ratio: '0.8', channel_ids: [11, 12, 99] }
+  const data = {
+    pricing_phase: 'active',
+    user: { user_id: 3, username: 'customer', quota: 0 },
+    config: {
+      revision: 4,
+      items: grants.map((g) => ({
+        ...g,
+        effective_customer_ratio: g.channel_id === 13 ? undefined : '0.8',
+      })),
+    },
+    candidates: grants.map((g) => ({
+      ...g,
+      ratio: '0.8',
+      channel_name: 'Primary',
+    })),
+    realtime_pricing: { revision: 8, items: [shared, hidden] },
+    history: [],
+  }
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValue({ data: { success: true, data } })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValueOnce({
+      data: {
+        success: false,
+        code: 'RESELLER_PROMOTION_FLOOR',
+        data: { model: 'demo', minimum: '0.7' },
+      },
+    })
+    .mockResolvedValueOnce({ data: { success: true, data: {} } })
+  render(<ResellerWorkspacePage userID={3} />, { wrapper: provider() })
+  await user.click(
+    await screen.findByRole('tab', {
+      name: 'Model authorization and discounts',
+    })
+  )
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  const first = within(screen.getByRole('row', { name: /demo.*Primary #11/ }))
+  expect(first.getAllByText('0.8×')).toHaveLength(2)
+  await user.click(screen.getByRole('button', { name: 'Edit' }))
+  expect(screen.getByText(/Customers pay your settlement rate/)).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Include in pricing rule' })
+  ).toBeVisible()
+  const rate = screen.getByLabelText('Ratio for demo channel 11')
+  await user.clear(rate)
+  await user.type(rate, '0.60')
+  expect(screen.getByLabelText('Ratio for demo channel 12')).toHaveValue('0.60')
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Authorize demo channel 13' })
+  )
+  const save = screen.getByRole('button', { name: 'Save changes' })
+  await user.click(save)
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'The minimum customer rate for demo is 0.7.'
+  )
+  await user.clear(rate)
+  await user.type(rate, '0.70')
+  await user.click(save)
+  expect(put).toHaveBeenLastCalledWith(
+    '/api/reseller/self/customers/3/config',
+    expect.objectContaining({
+      expected_revision: 4,
+      realtime_pricing: {
+        expected_revision: 8,
+        items: [{ ...shared, ratio: '0.70' }, hidden],
+      },
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          channel_id: 13,
+          authorized: false,
+          ratio: '1',
+        }),
+      ]),
+    })
+  )
+  expect(
+    get.mock.calls.every(([url]) => url === '/api/reseller/self/customers/3')
+  ).toBe(true)
+})
+
+it('limits a new customer rate to granted channels and tracks explicit scope changes before saving', async () => {
+  const user = userEvent.setup()
+  const items = [11, 12, 13, 14, 99].map((channel_id) => ({
+    model: 'demo',
+    channel_id,
+    authorized: channel_id !== 13,
+    ratio: '1',
+  }))
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: {} },
+  })
+  render(
+    <ResellerConfigEditor
+      userID={3}
+      admin={false}
+      config={{ revision: 2, items }}
+      candidates={items.slice(0, 4).map((item) => ({
+        ...item,
+        ratio: '0.8',
+        outside_procurement_scope: item.channel_id === 14,
+      }))}
+      realtimePricing={{ revision: 0, items: [] }}
+      onSuccess={() => undefined}
+      onReload={async () => undefined}
+    />,
+    { wrapper: provider() }
+  )
+  const rate = screen.getByLabelText('Ratio for demo channel 11')
+  expect(rate).toHaveValue('')
+  expect(rate).toHaveAttribute('placeholder', '0.8×')
+  const outside = within(screen.getByRole('row', { name: /demo #14/ }))
+  expect(outside.getByRole('checkbox')).toBeChecked()
+  expect(outside.getByText('Outside procurement channel scope')).toBeVisible()
+  expect(outside.queryByRole('textbox')).toBeNull()
+  await user.type(rate, '0.7')
+  expect(screen.getByLabelText('Ratio for demo channel 12')).toHaveValue('0.7')
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Authorize demo channel 13' })
+  )
+  const row = within(screen.getByRole('row', { name: /demo #13/ }))
+  await user.click(row.getByRole('button', { name: 'Include in pricing rule' }))
+  expect(row.getByRole('textbox')).toHaveValue('0.7')
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Authorize demo channel 12' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(put).toHaveBeenCalledWith(
+    '/api/reseller/self/customers/3/config',
+    expect.objectContaining({
+      realtime_pricing: {
+        expected_revision: 0,
+        items: [{ model: 'demo', ratio: '0.7', channel_ids: [11, 13] }],
+      },
+    })
+  )
+})
+
+it('keeps inherited and explicit rates visible while authorization and pricing are frozen', async () => {
+  const user = userEvent.setup()
+  const items = [
+    { model: 'inherited', channel_id: 11, authorized: true, ratio: '1' },
+    {
+      model: 'explicit',
+      channel_id: 12,
+      authorized: true,
+      ratio: '1',
+      ratio_configured: true,
+    },
+  ]
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        pricing_phase: 'frozen',
+        user: { user_id: 3, username: 'customer', quota: 0 },
+        config: { revision: 7, items },
+        candidates: items.map((item) => ({ ...item, ratio: '0.8' })),
+        history: [],
+      },
+    },
+  })
+  render(<ResellerWorkspacePage userID={3} />, { wrapper: provider() })
+  await user.click(
+    await screen.findByRole('tab', {
+      name: 'Model authorization and discounts',
+    })
+  )
+  const edit = screen.getByRole('button', { name: 'Edit' })
+  expect(edit).toHaveAttribute('aria-disabled', 'true')
+  await user.click(edit)
+  expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+  expect(
+    within(screen.getByRole('row', { name: /inherited/ })).getAllByText('0.8×')
+  ).toHaveLength(2)
+  expect(
+    within(screen.getByRole('row', { name: /explicit/ })).getByText('1×')
+  ).toBeVisible()
+})
+
 it('reloads a 409 configuration only after discard confirmation and preserves the draft if reloading fails', async () => {
   const user = userEvent.setup()
   useAuthStore
@@ -1694,6 +2005,7 @@ it('reloads a 409 configuration only after discard confirmation and preserves th
       name: 'Model authorization and discounts',
     })
   )
+  await user.click(screen.getByRole('button', { name: 'Edit' }))
   const ratio = screen.getByLabelText('Ratio for demo channel 11')
   await user.clear(ratio)
   await user.type(ratio, '0.7')
@@ -1811,7 +2123,10 @@ it('does not offer to discard a draft for an unrelated 409 conflict', async () =
     />,
     { wrapper: provider() }
   )
-  await userEvent.type(screen.getByLabelText('Ratio for demo channel 11'), '.1')
+  await userEvent.type(
+    screen.getByLabelText('Ratio for demo channel 11'),
+    '1.1'
+  )
   await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'Save failed or configuration changed. Refresh and compare before saving again.'

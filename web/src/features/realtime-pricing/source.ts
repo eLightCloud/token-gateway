@@ -26,6 +26,7 @@ export function pricingSourceLabel(source: string, t: TFunction): string {
     return t('Organization inherited')
   }
   if (source === 'system') return t('System default')
+  if (source === 'agent') return t('Agent agreed price')
   return t('Unknown pricing source')
 }
 

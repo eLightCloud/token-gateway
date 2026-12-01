@@ -19,7 +19,10 @@ func resellerResponse(c *gin.Context, data any, err error) {
 		return
 	}
 	status, code, message := http.StatusInternalServerError, "RESELLER_INTERNAL_ERROR", i18n.MsgOperationFailed
+	var floor *model.ResellerPromotionFloorError
 	switch {
+	case errors.As(err, &floor):
+		status, code, message = http.StatusBadRequest, "RESELLER_PROMOTION_FLOOR", i18n.MsgInvalidParams
 	case errors.Is(err, model.ErrResellerInvalid):
 		status, code, message = http.StatusBadRequest, "RESELLER_INVALID_INPUT", i18n.MsgInvalidParams
 	case errors.Is(err, model.ErrResellerAgentDisabled):
@@ -51,6 +54,9 @@ func resellerResponse(c *gin.Context, data any, err error) {
 	}
 	// Never include database errors, addresses or credential material in failures.
 	response := gin.H{"success": false, "code": code, "message": common.TranslateMessage(c, message)}
+	if floor != nil {
+		response["data"] = gin.H{"model": floor.Model, "minimum": floor.Minimum}
+	}
 	var conflict *model.ResellerRevisionConflictError
 	if errors.As(err, &conflict) {
 		response["data"] = gin.H{"revision": conflict.Revision}

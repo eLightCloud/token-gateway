@@ -15,10 +15,13 @@ func appendRealtimeRequestPricingLog(other *model.LogOther, info *relaycommon.Re
 		price.CustomerRatio = model.ResellerRatioScale
 	}
 	other.SetPublic("personal_ratio", float64(price.CustomerRatio)/float64(model.ResellerRatioScale))
-	attachRealtimePricingLog(other, &types.PersonalBillingFact{PricingVersion: personalPricingVersion(info.PersonalPricing), PricingSource: personalPricingSource(price, info.PersonalPricing), PricingRevision: price.Revision})
+	attachRealtimePricingLog(other, &types.PersonalBillingFact{PricingVersion: personalPricingVersion(price, info.PersonalPricing), PricingSource: personalPricingSource(price, info.PersonalPricing), PricingRevision: price.Revision})
 }
 
-func personalPricingVersion(snapshot *types.PersonalPricingSnapshot) int {
+func personalPricingVersion(price types.PersonalChannelPrice, snapshot *types.PersonalPricingSnapshot) int {
+	if price.PricingVersion != 0 {
+		return price.PricingVersion
+	}
 	if snapshot.Realtime == nil {
 		return 0
 	}
@@ -31,13 +34,13 @@ func personalPricingOrganization(snapshot *types.PersonalPricingSnapshot) int {
 	return snapshot.Realtime.OrganizationID
 }
 func personalPricingSource(price types.PersonalChannelPrice, snapshot *types.PersonalPricingSnapshot) string {
+	if price.Source != "" {
+		return price.Source
+	}
 	if snapshot.Realtime == nil {
 		return ""
 	}
-	if price.Source == "" {
-		return "system"
-	}
-	return price.Source
+	return "system"
 }
 func attachRealtimePricingLog(other *model.LogOther, fact *types.PersonalBillingFact) {
 	if other == nil || fact.PricingVersion == 0 {

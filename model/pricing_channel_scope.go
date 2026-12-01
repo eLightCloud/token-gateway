@@ -1,8 +1,6 @@
 package model
 
 import (
-	"slices"
-
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 )
@@ -63,15 +61,7 @@ func effectiveRealtimeModelRule(personal, organization *RealtimePricingConfig, m
 
 func applyRealtimeModelScope(snapshot *types.PersonalPricingSnapshot, rule RealtimePricingItem, price types.PersonalChannelPrice) {
 	if snapshot.AgentUserID > 0 {
-		for id, old := range snapshot.Channels {
-			if rule.Model != "" && !slices.Contains(rule.ChannelIDs, id) {
-				delete(snapshot.Channels, id)
-				continue
-			}
-			channelPrice := price
-			channelPrice.AgentRatio = old.AgentRatio
-			snapshot.Channels[id] = channelPrice
-		}
+		applyResellerRealtimePromotion(snapshot, rule, price)
 		return
 	}
 	snapshot.ChannelRestricted = rule.Model != ""

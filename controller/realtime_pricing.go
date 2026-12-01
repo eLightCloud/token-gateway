@@ -12,6 +12,13 @@ import (
 	"gorm.io/gorm"
 )
 
+func pricingWorkspaceReadOptions() *sql.TxOptions {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		return &sql.TxOptions{Isolation: sql.LevelSerializable}
+	}
+	return &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+}
+
 func GetRealtimePricing(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
@@ -20,10 +27,6 @@ func GetRealtimePricing(c *gin.Context) {
 	}
 	subject := c.Param("subject")
 	var result gin.H
-	options := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		options = &sql.TxOptions{Isolation: sql.LevelSerializable}
-	}
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := model.AuthorizeRealtimePricing(tx, c.GetInt("id"), subject, id); err != nil {
 			return err
@@ -87,7 +90,7 @@ func GetRealtimePricing(c *gin.Context) {
 		}
 		result = gin.H{"config": config, "phase": phase, "candidates": candidates, "history": entries}
 		return nil
-	}, options)
+	}, pricingWorkspaceReadOptions())
 	resellerResponse(c, result, err)
 }
 
@@ -134,15 +137,17 @@ func PreviewRealtimePricing(c *gin.Context) {
 		resellerResponse(c, nil, model.ErrResellerInvalid)
 		return
 	}
-	result, err := model.PreviewRealtimePricing(c.GetInt("id"), c.Param("subject"), id, input.Items, func(group string) []string {
-		usable := service.GetUserUsableGroups(group)
-		groups := make([]string, 0, len(usable))
-		for group := range usable {
-			if group != "auto" {
-				groups = append(groups, group)
-			}
-		}
-		return groups
-	})
+	result, err := model.PreviewRealtimePricing(c.GetInt("id"), c.Param("subject"), id, input.Items, realtimePricingGroups)
 	resellerResponse(c, result, err)
+}
+
+func realtimePricingGroups(userGroup string) []string {
+	usable := service.GetUserUsableGroups(userGroup)
+	groups := make([]string, 0, len(usable))
+	for group := range usable {
+		if group != "auto" {
+			groups = append(groups, group)
+		}
+	}
+	return groups
 }

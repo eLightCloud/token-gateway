@@ -26,6 +26,11 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  pricingRulesKey,
+  type PricingConfig,
+} from '@/features/realtime-pricing/api'
+import { ruleSchema } from '@/features/realtime-pricing/lib/rule-schema'
 import { FormNavigationGuard } from '@/features/system-settings/components/form-navigation-guard'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -35,9 +40,22 @@ import {
   resellerRequest,
   type Config,
   type ConfigItem,
+  type WorkspaceGrant,
 } from './api'
 import { ResellerConfigError } from './config-error'
 import { ResellerRatioField } from './config-ratio-field'
+import { CustomerPromotionHelp } from './customer-promotion'
+import { CustomerRealtimeRateField } from './customer-rate-field'
+import { formatPersonalRatio } from './format'
+import {
+  editCustomerModelRate,
+  revokeDraftPricingChannel,
+} from './lib/customer-pricing-draft'
+import {
+  authorizationChannelLabel,
+  modelAuthorizationSetting,
+  modelAuthorizationTableLayout,
+} from './lib/model-authorization'
 import {
   hasProcurementRatio,
   normalizeProcurementItem,
@@ -63,7 +81,7 @@ export function ResellerConfigEditor({
   onSuccess,
   onReload,
   authorization = true,
-  consumptionEditable = true,
+  realtimePricing,
   procurement = false,
   onDirtyChange,
 }: {
@@ -71,31 +89,50 @@ export function ResellerConfigEditor({
   admin: boolean
   onDirtyChange?: (dirty: boolean) => void
   authorization?: boolean
-  consumptionEditable?: boolean
+  realtimePricing?: PricingConfig
   procurement?: boolean
   config: Config
-  candidates: ConfigItem[]
+  candidates: WorkspaceGrant[]
   onSuccess: () => void
   onReload: () => Promise<void>
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [items, setItems] = useState(config.items)
+  const storedItems = config.items.map(modelAuthorizationSetting)
+  const [items, setItems] = useState(storedItems)
+  const [rules, setRules] = useState(realtimePricing?.items ?? [])
+  const rulesByModel = new Map(rules.map((rule) => [rule.model, rule]))
+  const submittedRules = rules.filter((rule) => rule.ratio !== '')
+  const pricingChanged =
+    !!realtimePricing &&
+    pricingRulesKey(submittedRules) !== pricingRulesKey(realtimePricing.items)
+  const invalidRules = submittedRules.some(
+    (rule) => !ruleSchema.shape.ratio.safeParse(rule.ratio).success
+  )
   const [filter, setFilter] = useState('')
   const [saved, setSaved] = useState(false)
-  const normalizedItems = procurement
+  const hasInheritedRate = procurement || !admin
+  const normalizedItems = hasInheritedRate
     ? items.map(normalizeProcurementItem)
     : items.map((item) => ({ ...item, ratio: item.ratio || '1' }))
   const dirty =
     !saved &&
-    (procurement
-      ? JSON.stringify(normalizedItems) !==
-        JSON.stringify(config.items.map(normalizeProcurementItem))
-      : JSON.stringify(items) !== JSON.stringify(config.items))
+    (pricingChanged ||
+      (hasInheritedRate
+        ? JSON.stringify(normalizedItems) !==
+          JSON.stringify(storedItems.map(normalizeProcurementItem))
+        : JSON.stringify(items) !== JSON.stringify(storedItems)))
   useEffect(() => {
     onDirtyChange?.(dirty)
   }, [dirty, onDirtyChange])
-  const maxRatio = procurement ? 5 : 2
+  const maxRatio = hasInheritedRate ? 5 : 2
+  let rateHeading = t('Customer rate')
+  if (admin) {
+    rateHeading = procurement ? t('Settlement rate') : t('Personal ratio')
+  }
+  let inheritedPlaceholder: string | undefined
+  if (procurement) inheritedPlaceholder = t('Default (1×)')
+  if (!admin) inheritedPlaceholder = t('Use settlement rate')
   const invalidItems = items.filter(
     (item) => !isValidResellerRatio(item.ratio, maxRatio)
   )
@@ -116,6 +153,12 @@ export function ResellerConfigEditor({
       resellerRequest(`${resellerPath(admin)}/${userID}/config`, 'put', {
         expected_revision: config.revision,
         items: normalizedItems,
+        ...(realtimePricing && {
+          realtime_pricing: {
+            expected_revision: realtimePricing.revision,
+            items: submittedRules,
+          },
+        }),
       }),
     onSuccess: () => {
       setSaved(true)
@@ -150,18 +193,33 @@ export function ResellerConfigEditor({
       ? items.filter(hasProcurementRatio).map((item) => item.model)
       : []
   )
-  const available = new Set(candidates.map(configItemKey))
-  const configured = new Set(config.items.map(configItemKey))
+  const available = new Map(
+    candidates.map((item) => [configItemKey(item), item])
+  )
+  const priceChannels = new Set(
+    candidates
+      .filter((item) => !item.outside_procurement_scope)
+      .map(configItemKey)
+  )
+  const configured = new Map(
+    config.items.map((item) => [configItemKey(item), item])
+  )
   const drafts = new Map(items.map((item) => [configItemKey(item), item]))
   const busy = mutation.isPending || preview.isPending || preview.isSuccess
   const rows = [
-    ...config.items.map((item) => drafts.get(configItemKey(item)) ?? item),
+    ...config.items
+      .filter((item) => !authorization || !item.unavailable)
+      .map(
+        (item) =>
+          drafts.get(configItemKey(item)) ?? modelAuthorizationSetting(item)
+      ),
     ...candidates
       .filter((candidate) => !configured.has(configItemKey(candidate)))
       .map(
         (candidate) =>
           drafts.get(configItemKey(candidate)) ?? {
-            ...candidate,
+            model: candidate.model,
+            channel_id: candidate.channel_id,
             authorized: false,
             ratio: '1',
           }
@@ -169,6 +227,11 @@ export function ResellerConfigEditor({
   ]
   function update(row: ConfigItem, changed: Partial<ConfigItem>) {
     setSaved(false)
+    if (realtimePricing && changed.authorized === false) {
+      setRules((draft) =>
+        revokeDraftPricingChannel(draft, realtimePricing.items, row)
+      )
+    }
     const key = configItemKey(row)
     setItems((previous) => [
       ...previous.filter((item) => configItemKey(item) !== key),
@@ -178,16 +241,22 @@ export function ResellerConfigEditor({
   return (
     <div className='space-y-4'>
       <FormNavigationGuard when={dirty} />
-      <p className='text-muted-foreground text-sm'>
-        {consumptionEditable
-          ? t(
-              'Ratios must be greater than 0 and at most {{max}}, with up to six decimal places. Missing ratios use 1.',
-              { max: maxRatio }
-            )
-          : t(
-              'Configure authorization here. Consumption ratios are managed in realtime model pricing.'
-            )}
-      </p>
+      {!admin && <CustomerPromotionHelp />}
+      {realtimePricing && (
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'A model shares one customer rate across its pricing channels. Clear the rate to restore settlement pricing for the model.'
+          )}
+        </p>
+      )}
+      {admin && (
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'Ratios must be greater than 0 and at most {{max}}, with up to six decimal places. Missing ratios use 1.',
+            { max: maxRatio }
+          )}
+        </p>
+      )}
       {procurement && (
         <p className='text-muted-foreground text-sm'>
           {t(
@@ -204,6 +273,12 @@ export function ResellerConfigEditor({
         />
       </div>
       <StaticDataTable
+        {...(authorization &&
+          modelAuthorizationTableLayout(
+            admin
+              ? t('Model authorization and ratios')
+              : t('Model authorization and discounts')
+          ))}
         data={rows.filter((row) => row.model.includes(filter))}
         getRowKey={configItemKey}
         emptyContent={t('No models available')}
@@ -212,7 +287,15 @@ export function ResellerConfigEditor({
           {
             id: 'channel',
             header: t('Channel'),
-            cell: (row) => String(row.channel_id),
+            cell: (row) => {
+              if (!authorization) return String(row.channel_id)
+              const key = configItemKey(row)
+              return authorizationChannelLabel(
+                row.channel_id,
+                available.get(key)?.channel_name ??
+                  configured.get(key)?.channel_name
+              )
+            },
           },
           {
             id: 'authorized',
@@ -226,7 +309,8 @@ export function ResellerConfigEditor({
                   })}
                   checked={row.authorized}
                   disabled={
-                    busy || (!admin && !available.has(configItemKey(row)))
+                    busy ||
+                    (!row.authorized && !available.has(configItemKey(row)))
                   }
                   onCheckedChange={(checked) =>
                     update(row, { authorized: checked })
@@ -238,31 +322,68 @@ export function ResellerConfigEditor({
           },
           {
             id: 'ratio',
-            className: consumptionEditable ? undefined : 'hidden',
-            cellClassName: consumptionEditable ? undefined : 'hidden',
-            header: procurement ? t('Settlement rate') : t('Personal ratio'),
-            cell: (row) => (
-              <ResellerRatioField
-                item={row}
-                invalid={!isValidResellerRatio(row.ratio, maxRatio)}
-                maxRatio={maxRatio}
-                procurement={procurement}
-                disabled={
-                  !consumptionEditable ||
-                  busy ||
-                  (!admin && !available.has(configItemKey(row)))
-                }
-                onChange={(ratio) =>
-                  update(
-                    row,
-                    procurement
-                      ? { ratio, ratio_configured: ratio !== '' }
-                      : { ratio }
-                  )
-                }
-              />
-            ),
+            header: rateHeading,
+            cell: (row) =>
+              realtimePricing ? (
+                <CustomerRealtimeRateField
+                  row={row}
+                  offer={available.get(configItemKey(row))}
+                  rule={rulesByModel.get(row.model)}
+                  disabled={busy}
+                  onChange={(ratio) => {
+                    setSaved(false)
+                    const authorizedChannels = items
+                      .filter(
+                        (item) =>
+                          item.model === row.model &&
+                          item.authorized &&
+                          priceChannels.has(configItemKey(item))
+                      )
+                      .map((item) => item.channel_id)
+                    setRules((draft) =>
+                      editCustomerModelRate(
+                        draft,
+                        row,
+                        ratio,
+                        authorizedChannels
+                      )
+                    )
+                  }}
+                />
+              ) : (
+                <ResellerRatioField
+                  item={row}
+                  invalid={!isValidResellerRatio(row.ratio, maxRatio)}
+                  maxRatio={maxRatio}
+                  inheritedPlaceholder={inheritedPlaceholder}
+                  disabled={
+                    busy || (!admin && !priceChannels.has(configItemKey(row)))
+                  }
+                  onChange={(ratio) =>
+                    update(
+                      row,
+                      hasInheritedRate
+                        ? { ratio, ratio_configured: ratio !== '' }
+                        : { ratio }
+                    )
+                  }
+                />
+              ),
           },
+          ...(!admin
+            ? [
+                {
+                  id: 'settlementRate',
+                  header: t('Settlement rate'),
+                  cell: (row: ConfigItem) => {
+                    const grant = available.get(configItemKey(row))
+                    return grant && !grant.outside_procurement_scope
+                      ? `${formatPersonalRatio(grant.ratio, locale)}×`
+                      : '—'
+                  },
+                },
+              ]
+            : []),
           {
             id: 'effective',
             header: t('Effective status'),
@@ -277,17 +398,28 @@ export function ResellerConfigEditor({
                 return t('Parent authorization revoked; configuration retained')
               }
               if (
-                consumptionEditable &&
+                !realtimePricing &&
                 !isValidResellerRatio(row.ratio, maxRatio)
               ) {
                 return '—'
               }
               if (
                 row.authorized &&
-                scopedProcurementModels.has(row.model) &&
-                !hasProcurementRatio(row)
+                (available.get(configItemKey(row))?.outside_procurement_scope ||
+                  (scopedProcurementModels.has(row.model) &&
+                    !hasProcurementRatio(row)))
               ) {
                 return t('Outside procurement channel scope')
+              }
+              const rule = rulesByModel.get(row.model)
+              if (
+                row.authorized &&
+                rule &&
+                rule.ratio &&
+                !rule.disabled &&
+                !rule.channel_ids.includes(row.channel_id)
+              ) {
+                return t('Outside pricing rule')
               }
               return row.authorized ? t('Effective') : t('Not authorized')
             },
@@ -333,7 +465,7 @@ export function ResellerConfigEditor({
         )}
       </ConfirmDialog>
       <Button
-        disabled={!dirty || invalidItems.length > 0 || busy}
+        disabled={!dirty || invalidItems.length > 0 || invalidRules || busy}
         onClick={() =>
           admin && authorization && grantsChanged
             ? preview.mutate()

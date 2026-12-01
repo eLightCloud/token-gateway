@@ -41,19 +41,25 @@ type ResellerConfigHead struct {
 	Revision int64 `json:"revision"`
 }
 type ResellerConfigItem struct {
-	Model           string `json:"model"`
-	ChannelID       int    `json:"channel_id"`
-	Authorized      bool   `json:"authorized"`
-	Ratio           string `json:"ratio"`
-	RatioConfigured *bool  `json:"ratio_configured,omitempty"`
+	Model                   string `json:"model"`
+	ChannelID               int    `json:"channel_id"`
+	ChannelName             string `json:"channel_name,omitempty"`
+	Unavailable             bool   `json:"unavailable,omitempty"`
+	OutsideProcurementScope bool   `json:"outside_procurement_scope,omitempty"`
+	EffectiveCustomerRatio  string `json:"effective_customer_ratio,omitempty"`
+	Authorized              bool   `json:"authorized"`
+	Ratio                   string `json:"ratio"`
+	RatioConfigured         *bool  `json:"ratio_configured,omitempty"`
 }
 type ResellerConfigInput struct {
-	ExpectedRevision int64                `json:"expected_revision"`
-	Items            []ResellerConfigItem `json:"items"`
+	ExpectedRevision int64                 `json:"expected_revision"`
+	Items            []ResellerConfigItem  `json:"items"`
+	RealtimePricing  *RealtimePricingInput `json:"realtime_pricing,omitempty"`
 }
 type ResellerConfigView struct {
-	Revision int64                `json:"revision"`
-	Items    []ResellerConfigItem `json:"items"`
+	Revision        int64                  `json:"revision"`
+	Items           []ResellerConfigItem   `json:"items"`
+	RealtimePricing *RealtimePricingConfig `json:"realtime_pricing,omitempty"`
 }
 
 // ResellerManageTarget scopes every dedicated resource before reading its data.
@@ -133,14 +139,15 @@ func readResellerConfig(tx *gorm.DB, userID int, maxRatio int64) (*ResellerConfi
 // SaveResellerConfig replaces one subject's matrix under an optimistic revision.
 // Revoked parent grants remain stored on the child and may be restored later.
 func SaveResellerConfig(operatorID, userID int, admin bool, input ResellerConfigInput) (*ResellerConfigView, error) {
-	if input.ExpectedRevision < 0 || len(input.Items) > 10000 {
+	if input.ExpectedRevision < 0 || len(input.Items) > 10000 || (admin && input.RealtimePricing != nil) {
 		return nil, ErrResellerInvalid
 	}
+	var saved *ResellerConfigView
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := guardRealtimeLegacyWriteTx(tx, userID, input); err != nil {
+		if err := ResellerManageTarget(tx, operatorID, userID, admin); err != nil {
 			return err
 		}
-		if err := ResellerManageTarget(tx, operatorID, userID, admin); err != nil {
+		if err := guardRealtimeLegacyWriteTx(tx, userID, input); err != nil {
 			return err
 		}
 		maxRatio, err := resellerConfigMaxRatio(tx, userID)
@@ -165,24 +172,32 @@ func SaveResellerConfig(operatorID, userID int, admin bool, input ResellerConfig
 		if err := tx.Where("user_id = ?", userID).Find(&previous).Error; err != nil {
 			return err
 		}
-		parent := map[string]bool{}
+		parent := map[string]int64{}
+		legacyCustomerPricing := false
 		old := map[string]ResellerModelConfig{}
 		for _, item := range previous {
 			old[fmt.Sprintf("%s:%d", item.Model, item.ChannelID)] = item
 		}
 		if !admin {
+			phase, err := RealtimePricingPhase(tx)
+			if err != nil {
+				return err
+			}
+			legacyCustomerPricing = phase == "legacy"
 			var rows []ResellerModelConfig
 			if err := tx.Where("user_id = ? AND authorized = ?", operatorID, true).Find(&rows).Error; err != nil {
 				return err
 			}
 			for _, row := range rows {
-				parent[fmt.Sprintf("%s:%d", row.Model, row.ChannelID)] = true
+				parent[fmt.Sprintf("%s:%d", row.Model, row.ChannelID)] = row.Ratio
 			}
 		}
 		rows := make([]ResellerModelConfig, 0, len(input.Items))
 		seen := map[string]bool{}
 		normalized := make([]ResellerConfigItem, 0, len(input.Items))
 		for _, item := range input.Items {
+			item.ChannelName, item.EffectiveCustomerRatio, item.Unavailable = "", "", false
+			item.OutsideProcurementScope = false
 			value := item.Ratio
 			if value == "" {
 				value = "1"
@@ -205,23 +220,36 @@ func SaveResellerConfig(operatorID, userID int, admin bool, input ResellerConfig
 			if configured {
 				item.RatioConfigured = &configured
 			}
-			if !admin && item.Authorized && !parent[key] && (!existed || !prior.Authorized || prior.Ratio != ratio) {
+			procurement, granted := parent[key]
+			if !admin && item.Authorized && !granted && (!existed || !prior.Authorized || prior.Ratio != ratio || configured != prior.hasConfiguredProcurementBaseRatio()) {
 				return ErrResellerForbidden
 			}
-			var channel Channel
-			if err := tx.First(&channel, item.ChannelID).Error; err != nil {
-				if !errors.Is(err, gorm.ErrRecordNotFound) {
+			if legacyCustomerPricing && granted && (ratio != ResellerRatioScale || configured) {
+				if err := validateLegacyResellerPromotion(item, prior, existed, configured, ratio, procurement); err != nil {
 					return err
 				}
-				if !existed || !canRetainMissingResellerChannel(prior, item.Authorized, ratio, configured, maxRatio == maxResellerProcurementRatio) {
+			}
+			if maxRatio == maxResellerConsumptionRatio {
+				var channel Channel
+				if err := tx.Select("id", "models").First(&channel, item.ChannelID).Error; err != nil {
+					if !errors.Is(err, gorm.ErrRecordNotFound) {
+						return err
+					}
+					if !existed || !canRetainUnavailableResellerChannel(prior, item.Authorized, ratio, configured, false) {
+						return ErrResellerInvalid
+					}
+				} else if !existed && !strings.Contains(","+channel.Models+",", ","+item.Model+",") {
 					return ErrResellerInvalid
 				}
-			} else if !existed && !strings.Contains(","+channel.Models+",", ","+item.Model+",") {
-				return ErrResellerInvalid
 			}
 			item.Ratio = formatPersonalRatio(ratio)
 			normalized = append(normalized, item)
 			rows = append(rows, ResellerModelConfig{UserID: userID, ModelKey: fmt.Sprintf("%x", sha256.Sum256([]byte(item.Model))), Model: item.Model, ChannelID: item.ChannelID, Authorized: item.Authorized, Ratio: ratio, ProcurementBaseRatioConfigured: item.RatioConfigured, Revision: input.ExpectedRevision + 1})
+		}
+		if maxRatio == maxResellerProcurementRatio {
+			if err := validateResellerAuthorizationAvailability(tx, rows, old); err != nil {
+				return err
+			}
 		}
 		if err := tx.Where("user_id = ?", userID).Delete(&ResellerModelConfig{}).Error; err != nil {
 			return err
@@ -235,10 +263,17 @@ func SaveResellerConfig(operatorID, userID int, admin bool, input ResellerConfig
 		if err != nil {
 			return err
 		}
-		return tx.Create(&ResellerConfigRevision{UserID: userID, Revision: input.ExpectedRevision + 1, OperatorID: operatorID, Snapshot: string(snapshot), CreatedAt: common.GetTimestamp()}).Error
+		saved = &ResellerConfigView{Revision: input.ExpectedRevision + 1, Items: normalized}
+		if err := tx.Create(&ResellerConfigRevision{UserID: userID, Revision: saved.Revision, OperatorID: operatorID, Snapshot: string(snapshot), CreatedAt: common.GetTimestamp()}).Error; err != nil {
+			return err
+		}
+		if input.RealtimePricing != nil {
+			saved.RealtimePricing, err = saveCustomerModelPricing(tx, operatorID, userID, *input.RealtimePricing)
+		}
+		return err
 	})
 	if err != nil {
 		return nil, resellerWriteError(err)
 	}
-	return ReadResellerConfig(DB, userID)
+	return saved, nil
 }

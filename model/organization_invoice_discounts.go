@@ -168,11 +168,19 @@ func organizationInvoiceDiscountEvidence(log organizationInvoiceExpenseLog) (Org
 	}
 	if common.UnmarshalJsonStr(log.Other, &facts) != nil || facts.IsTask || facts.TaskId != "" || facts.BillingStage == "reservation" ||
 		facts.Base == nil || *facts.Base < 0 || *facts.Base > int64(common.MaxQuota) ||
-		facts.Version != RealtimePricingVersion || !facts.Ratio.IsPositive() {
+		(facts.Version != RealtimePricingVersion && facts.Version != resellerDerivedPricingVersion) || !facts.Ratio.IsPositive() {
 		return OrganizationInvoiceDiscountRow{}, false
 	}
 	switch facts.Source {
-	case "organization", "user", "system":
+	case "user":
+	case "organization", "system":
+		if facts.Version != RealtimePricingVersion {
+			return OrganizationInvoiceDiscountRow{}, false
+		}
+	case "agent":
+		if facts.Version != resellerDerivedPricingVersion {
+			return OrganizationInvoiceDiscountRow{}, false
+		}
 	default:
 		return OrganizationInvoiceDiscountRow{}, false
 	}

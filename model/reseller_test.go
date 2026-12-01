@@ -878,6 +878,7 @@ func TestResellerS1(t *testing.T) {
 	require.Error(t, db.Create(&duplicate).Error)
 	t.Run("S2_security", func(t *testing.T) { testResellerSecurityCompletion(t, root.Id) })
 	t.Run("S3_S5_billing", func(t *testing.T) { testResellerBillingLifecycle(t, root.Id) })
+	t.Run("authorization_channel_availability", func(t *testing.T) { testResellerAuthorizationChannelAvailability(t, root.Id) })
 	t.Run("display_pricing_batch", func(t *testing.T) { testResellerDisplayBatch(t, root.Id) })
 	t.Run("agent_account", func(t *testing.T) {
 		profile, err := ReadResellerOwnAccount(a.UserID)
@@ -895,8 +896,9 @@ func TestResellerS1(t *testing.T) {
 		require.ErrorIs(t, UpdateResellerOwnProfile(ordinary.Id, ResellerOwnProfileInput{Phone: &phone}), ErrResellerForbidden)
 		require.NoError(t, UpdateResellerOwnProfile(a.UserID, ResellerOwnProfileInput{DisplayName: &name, Phone: &phone}))
 
-		channel := Channel{Name: "detail-channel", Models: "discount,revoked,markup,default,removed", Status: common.ChannelStatusEnabled, Type: 1, Key: "synthetic"}
+		channel := Channel{Name: "detail-channel", Models: "discount,revoked,markup,default,removed", Group: "default", Status: common.ChannelStatusEnabled, Type: 1, Key: "synthetic"}
 		require.NoError(t, db.Create(&channel).Error)
+		require.NoError(t, channel.AddAbilities(db))
 		discount := ResellerConfigItem{Model: "discount", ChannelID: channel.Id, Authorized: true, Ratio: "0.000001"}
 		revoked := ResellerConfigItem{Model: "revoked", ChannelID: channel.Id, Ratio: "0.5"}
 		markup := ResellerConfigItem{Model: "markup", ChannelID: channel.Id, Authorized: true, Ratio: "5.000000"}
@@ -1150,6 +1152,75 @@ func testResellerSecurityCompletion(t *testing.T, rootID int) {
 	require.ErrorIs(t, CompleteSecurityMail(pending.UserID, SecurityActivationPurpose, expired, "new-password", nil), ErrAuthFlowExpired)
 }
 
+func testResellerAuthorizationChannelAvailability(t *testing.T, rootID int) {
+	agent, child := createPricingTestCustomer(t, DB, "grant")
+	primary := Channel{Name: "Primary route", Models: "grant-shared,grant-paused,grant-private,grant-shared", Group: "default,vip", Status: common.ChannelStatusEnabled}
+	backup := Channel{Name: "Backup route", Models: "grant-shared", Group: "default", Status: common.ChannelStatusEnabled}
+	for _, channel := range []*Channel{&primary, &backup} {
+		require.NoError(t, DB.Create(channel).Error)
+		require.NoError(t, channel.AddAbilities(DB))
+	}
+	live := ResellerConfigItem{Model: "grant-shared", ChannelID: primary.Id, Authorized: true}
+	paused := ResellerConfigItem{Model: "grant-paused", ChannelID: primary.Id, Authorized: true}
+	offline := ResellerConfigItem{Model: "grant-shared", ChannelID: backup.Id, Authorized: true}
+	parent, err := SaveResellerConfig(rootID, agent.Id, true, ResellerConfigInput{Items: []ResellerConfigItem{live, paused, offline}})
+	require.NoError(t, err)
+	customer, err := SaveResellerConfig(agent.Id, child.Id, false, ResellerConfigInput{Items: []ResellerConfigItem{paused}})
+	require.NoError(t, err)
+
+	// Keep an enabled ability on the offline channel and one enabled group for the live pair.
+	require.NoError(t, DB.Model(&backup).Update("status", common.ChannelStatusAutoDisabled).Error)
+	require.NoError(t, DB.Model(&Ability{}).Where(map[string]any{"channel_id": primary.Id, "model": paused.Model}).Update("enabled", false).Error)
+	require.NoError(t, DB.Model(&Ability{}).Where(map[string]any{"channel_id": primary.Id, "model": live.Model, "group": "vip"}).Update("enabled", false).Error)
+	for _, tc := range []struct {
+		agentID int
+		config  *ResellerConfigView
+		want    []string
+	}{{0, parent, []string{live.Model, "grant-private"}}, {agent.Id, customer, []string{live.Model}}} {
+		candidates, err := ResellerAuthorizationCandidates(DB, tc.agentID, tc.config, true)
+		require.NoError(t, err)
+		var names []string
+		for _, item := range candidates {
+			assert.NotEqual(t, backup.Id, item.ChannelID)
+			if item.ChannelID == primary.Id {
+				assert.Equal(t, primary.Name, item.ChannelName)
+				names = append(names, item.Model)
+			}
+		}
+		assert.ElementsMatch(t, tc.want, names)
+		for _, item := range tc.config.Items {
+			assert.Equal(t, item.ChannelID == backup.Id || item.Model == paused.Model, item.Unavailable)
+		}
+	}
+	ordinary, err := ResellerAuthorizationCandidates(DB, 0, &ResellerConfigView{}, false)
+	require.NoError(t, err)
+	assert.True(t, slices.ContainsFunc(ordinary, func(item ResellerConfigItem) bool {
+		return item.ChannelID == backup.Id && item.Model == offline.Model
+	}), "ordinary customers' legacy pricing can be prepared for an offline channel")
+
+	// The child can save a usable grant alongside an unchanged historical row.
+	customer, err = SaveResellerConfig(agent.Id, child.Id, false, ResellerConfigInput{ExpectedRevision: customer.Revision, Items: []ResellerConfigItem{live, paused}})
+	require.NoError(t, err)
+	_, err = SaveResellerConfig(agent.Id, child.Id, false, ResellerConfigInput{ExpectedRevision: customer.Revision, Items: []ResellerConfigItem{live, paused, offline}})
+	require.ErrorIs(t, err, ErrResellerInvalid)
+	revoked := paused
+	revoked.Authorized = false
+	customer, err = SaveResellerConfig(agent.Id, child.Id, false, ResellerConfigInput{ExpectedRevision: customer.Revision, Items: []ResellerConfigItem{live, revoked}})
+	require.NoError(t, err)
+	_, err = SaveResellerConfig(agent.Id, child.Id, false, ResellerConfigInput{ExpectedRevision: customer.Revision, Items: []ResellerConfigItem{live, paused}})
+	require.ErrorIs(t, err, ErrResellerInvalid)
+	parent, err = SaveResellerConfig(rootID, agent.Id, true, ResellerConfigInput{ExpectedRevision: parent.Revision, Items: []ResellerConfigItem{live, revoked}})
+	require.NoError(t, err)
+	_, err = SaveResellerConfig(rootID, agent.Id, true, ResellerConfigInput{ExpectedRevision: parent.Revision, Items: []ResellerConfigItem{live, paused}})
+	require.ErrorIs(t, err, ErrResellerInvalid)
+
+	require.NoError(t, DB.Model(&Ability{}).Where(map[string]any{"channel_id": primary.Id, "model": paused.Model, "group": "default"}).Update("enabled", true).Error)
+	_, err = SaveResellerConfig(rootID, agent.Id, true, ResellerConfigInput{ExpectedRevision: parent.Revision, Items: []ResellerConfigItem{live, paused}})
+	require.NoError(t, err)
+	_, err = SaveResellerConfig(agent.Id, child.Id, false, ResellerConfigInput{ExpectedRevision: customer.Revision, Items: []ResellerConfigItem{live, paused}})
+	require.NoError(t, err)
+}
+
 func testResellerBillingLifecycle(t *testing.T, rootID int) {
 	for _, tc := range []struct {
 		input string
@@ -1171,8 +1242,9 @@ func testResellerBillingLifecycle(t *testing.T, rootID int) {
 	require.NoError(t, err)
 	require.NoError(t, DB.Model(&ResellerIdentity{}).Where("user_id = ?", b.UserID).Update("activation", "active").Error)
 	require.NoError(t, SetResellerEnabled(a.UserID, b.UserID, false, true))
-	channel := Channel{Name: "s3-channel", Models: "s3-model", Status: common.ChannelStatusEnabled, Type: 1, Key: "synthetic"}
+	channel := Channel{Name: "s3-channel", Models: "s3-model", Group: "default", Status: common.ChannelStatusEnabled, Type: 1, Key: "synthetic"}
 	require.NoError(t, DB.Create(&channel).Error)
+	require.NoError(t, channel.AddAbilities(DB))
 	_, err = AdjustResellerQuota(rootID, a.UserID, ResellerQuotaInput{OperationID: "s3-fund-a", Mode: "add", Quota: 10000, Reason: "fixture"})
 	require.NoError(t, err)
 	_, err = AdjustResellerQuota(a.UserID, b.UserID, ResellerQuotaInput{OperationID: "s3-fund-b", Mode: "add", Quota: 1000, Reason: "fixture"})
@@ -1182,7 +1254,7 @@ func testResellerBillingLifecycle(t *testing.T, rootID int) {
 	require.NoError(t, err)
 	_, err = SaveResellerConfig(rootID, a.UserID, true, input)
 	require.ErrorIs(t, err, ErrResellerConflict)
-	input.Items[0].Ratio = "5"
+	input.Items[0].Ratio = "5.000001"
 	_, err = SaveResellerConfig(a.UserID, b.UserID, false, input)
 	require.ErrorIs(t, err, ErrResellerInvalid)
 	input.Items[0].Ratio = "0.9"

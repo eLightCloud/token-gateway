@@ -28,14 +28,14 @@ func (row ResellerModelConfig) hasConfiguredProcurementBaseRatio() bool {
 	return row.ProcurementBaseRatioConfigured != nil && *row.ProcurementBaseRatioConfigured
 }
 
-// Deleted channels retain their history and can have their procurement rule
-// cleared or grant revoked. The missing channel cannot acquire a new grant or rate.
-func canRetainMissingResellerChannel(prior ResellerModelConfig, authorized bool, ratio int64, configured, procurement bool) bool {
+// A reseller can preserve or revoke an existing unavailable grant, and clear
+// its rate. Ordinary user pricing preserves only unchanged missing channels.
+func canRetainUnavailableResellerChannel(prior ResellerModelConfig, authorized bool, ratio int64, configured, reseller bool) bool {
 	if authorized && !prior.Authorized {
 		return false
 	}
 	unchangedRate := ratio == prior.Ratio && configured == prior.hasConfiguredProcurementBaseRatio()
-	if procurement {
+	if reseller {
 		return unchangedRate || (ratio == ResellerRatioScale && !configured)
 	}
 	return unchangedRate && authorized == prior.Authorized

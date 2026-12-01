@@ -99,7 +99,8 @@ func personalBillingFact(info *relaycommon.RelayInfo, base int, kind, operation 
 		price = types.PersonalChannelPrice{CustomerRatio: model.ResellerRatioScale, AgentRatio: model.ResellerRatioScale}
 	}
 	saturated := false
-	customer, clamp, err := model.RealtimeCustomerQuota(base, price.CustomerRatio, personalPricingVersion(snapshot))
+	version := personalPricingVersion(price, snapshot)
+	customer, clamp, err := model.RealtimeCustomerQuota(base, price.CustomerRatio, version)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +129,7 @@ func personalBillingFact(info *relaycommon.RelayInfo, base int, kind, operation 
 	if info.RequestId == "" {
 		info.RequestId = common.NewRequestId()
 	}
-	return &types.PersonalBillingFact{Saturated: saturated, RequestID: info.RequestId, OperationID: model.PersonalOperationID(info.RequestId, operation), Kind: kind, UserID: info.UserId, AgentUserID: snapshot.AgentUserID, Model: snapshot.Model, ChannelID: info.ChannelId, Revision: snapshot.Revision, AgentRevision: snapshot.AgentRevision, CustomerRatio: price.CustomerRatio, AgentRatio: price.AgentRatio, BaseQuota: int64(base), CustomerTarget: int64(customer), AgentTarget: int64(agent), PricingVersion: personalPricingVersion(snapshot), PricingSource: personalPricingSource(price, snapshot), PricingRevision: price.Revision, OrganizationID: personalPricingOrganization(snapshot)}, nil
+	return &types.PersonalBillingFact{Saturated: saturated, RequestID: info.RequestId, OperationID: model.PersonalOperationID(info.RequestId, operation), Kind: kind, UserID: info.UserId, AgentUserID: snapshot.AgentUserID, Model: snapshot.Model, ChannelID: info.ChannelId, Revision: snapshot.Revision, AgentRevision: snapshot.AgentRevision, CustomerRatio: price.CustomerRatio, AgentRatio: price.AgentRatio, BaseQuota: int64(base), CustomerTarget: int64(customer), AgentTarget: int64(agent), PricingVersion: version, PricingSource: personalPricingSource(price, snapshot), PricingRevision: price.Revision, OrganizationID: personalPricingOrganization(snapshot)}, nil
 }
 
 func (s *BillingSession) reservePersonal(base int) error {

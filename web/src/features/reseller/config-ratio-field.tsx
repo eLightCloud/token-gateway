@@ -29,7 +29,8 @@ export function ResellerRatioField(props: {
   item: ConfigItem
   invalid: boolean
   maxRatio: number
-  procurement?: boolean
+  inheritedPlaceholder?: string
+  realtime?: boolean
   disabled: boolean
   onChange: (value: string) => void
 }) {
@@ -49,20 +50,24 @@ export function ResellerRatioField(props: {
         className='max-w-28'
         inputMode='decimal'
         value={
-          props.procurement && !hasProcurementRatio(props.item)
+          props.inheritedPlaceholder && !hasProcurementRatio(props.item)
             ? ''
             : props.item.ratio
         }
-        placeholder={props.procurement ? t('Default (1×)') : undefined}
+        placeholder={props.inheritedPlaceholder}
         disabled={props.disabled}
         onChange={(event) => props.onChange(event.target.value)}
       />
       {invalid && (
         <FieldError id={errorID} className='max-w-56 text-xs'>
-          {t(
-            'Enter a ratio greater than 0 and at most {{max}}, with up to six decimal places.',
-            { max: props.maxRatio }
-          )}
+          {props.realtime
+            ? t(
+                'Enter a ratio above 0 and at most 5 with up to two decimal places.'
+              )
+            : t(
+                'Enter a ratio greater than 0 and at most {{max}}, with up to six decimal places.',
+                { max: props.maxRatio }
+              )}
         </FieldError>
       )}
     </Field>

@@ -82,6 +82,9 @@ func ParseRealtimePricingRatio(value string) (int64, error) {
 }
 
 func RealtimeCustomerQuota(base int, ratio int64, version int) (int, *common.QuotaClamp, error) {
+	if version == resellerDerivedPricingVersion {
+		return resellerQuota(base, ratio, maxResellerProcurementRatio)
+	}
 	if version == 0 {
 		return PersonalQuota(base, ratio)
 	}
@@ -155,52 +158,73 @@ func ReadRealtimePricing(tx *gorm.DB, subject string, id int, modelNames ...stri
 func SaveRealtimePricing(operator int, subject string, id int, input RealtimePricingInput) (*RealtimePricingConfig, error) {
 	var result *RealtimePricingConfig
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := AuthorizeRealtimePricing(tx, operator, subject, id); err != nil {
-			return err
+		var err error
+		result, err = saveRealtimePricingTx(tx, operator, subject, id, input, nil)
+		return err
+	})
+	return result, err
+}
+
+func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, input RealtimePricingInput, customerChannels map[string]map[int]bool) (*RealtimePricingConfig, error) {
+	if err := AuthorizeRealtimePricing(tx, operator, subject, id); err != nil {
+		return nil, err
+	}
+	if input.ExpectedRevision < 0 || len(input.Items) > 10000 {
+		return nil, ErrResellerInvalid
+	}
+	phase, err := RealtimePricingPhase(tx)
+	if err != nil {
+		return nil, err
+	}
+	if phase != "active" {
+		return nil, fmt.Errorf("%w: realtime pricing is not active", ErrResellerConflict)
+	}
+	previous, err := ReadRealtimePricing(tx, subject, id)
+	if err != nil {
+		return nil, err
+	}
+	if previous.Revision != input.ExpectedRevision {
+		return nil, &ResellerRevisionConflictError{Revision: previous.Revision}
+	}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&RealtimePricingHead{Subject: subject, SubjectID: id}).Error; err != nil {
+		return nil, err
+	}
+	if customerChannels != nil && sameCustomerPricingRules(previous.Items, input.Items) {
+		// Serialize an authorization-only save with independent pricing writers as well.
+		var head RealtimePricingHead
+		if err := lockForUpdate(tx).First(&head, "subject = ? AND subject_id = ?", subject, id).Error; err != nil {
+			return nil, err
 		}
-		if input.ExpectedRevision < 0 || len(input.Items) > 10000 {
-			return ErrResellerInvalid
+		if head.Revision != input.ExpectedRevision {
+			return nil, &ResellerRevisionConflictError{Revision: head.Revision}
 		}
-		phase, err := RealtimePricingPhase(tx)
-		if err != nil {
-			return err
+		return previous, nil
+	}
+	updated := tx.Model(&RealtimePricingHead{}).Where("subject = ? AND subject_id = ? AND revision = ?", subject, id, input.ExpectedRevision).Update("revision", gorm.Expr("revision + 1"))
+	if updated.Error != nil {
+		return nil, updated.Error
+	}
+	if updated.RowsAffected != 1 {
+		var current RealtimePricingHead
+		if err := lockForUpdate(tx).First(&current, "subject = ? AND subject_id = ?", subject, id).Error; err != nil {
+			return nil, err
 		}
-		if phase != "active" {
-			return fmt.Errorf("%w: realtime pricing is not active", ErrResellerConflict)
+		return nil, &ResellerRevisionConflictError{Revision: current.Revision}
+	}
+	prior := map[string]map[int]bool{}
+	for _, item := range previous.Items {
+		prior[item.Model] = map[int]bool{}
+		for _, channel := range item.ChannelIDs {
+			prior[item.Model][channel] = true
 		}
-		previous, err := ReadRealtimePricing(tx, subject, id)
-		if err != nil {
-			return err
-		}
-		if previous.Revision != input.ExpectedRevision {
-			return &ResellerRevisionConflictError{Revision: previous.Revision}
-		}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&RealtimePricingHead{Subject: subject, SubjectID: id}).Error; err != nil {
-			return err
-		}
-		updated := tx.Model(&RealtimePricingHead{}).Where("subject = ? AND subject_id = ? AND revision = ?", subject, id, input.ExpectedRevision).Update("revision", gorm.Expr("revision + 1"))
-		if updated.Error != nil {
-			return updated.Error
-		}
-		if updated.RowsAffected != 1 {
-			var current RealtimePricingHead
-			if err := lockForUpdate(tx).First(&current, "subject = ? AND subject_id = ?", subject, id).Error; err != nil {
-				return err
-			}
-			return &ResellerRevisionConflictError{Revision: current.Revision}
-		}
-		prior := map[string]map[int]bool{}
-		for _, item := range previous.Items {
-			prior[item.Model] = map[int]bool{}
-			for _, channel := range item.ChannelIDs {
-				prior[item.Model][channel] = true
-			}
-		}
+	}
+	allowed := customerChannels
+	if allowed == nil {
 		candidates, err := RealtimePricingCandidates(tx, operator)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		allowed := map[string]map[int]bool{}
+		allowed = make(map[string]map[int]bool)
 		for _, ch := range candidates {
 			for name := range strings.SplitSeq(ch.Models, ",") {
 				if allowed[name] == nil {
@@ -209,59 +233,66 @@ func SaveRealtimePricing(operator int, subject string, id int, input RealtimePri
 				allowed[name][ch.ID] = true
 			}
 		}
-		seen := map[string]bool{}
-		rows := make([]RealtimePricingRule, 0, len(input.Items))
-		items := make([]RealtimePricingItem, 0, len(input.Items))
-		for _, item := range input.Items {
-			ratio, err := ParseRealtimePricingRatio(item.Ratio)
-			if err != nil || item.Model == "" || len(item.Model) > 512 || len(item.ChannelIDs) == 0 || len(item.ChannelIDs) > 10000 || seen[item.Model] || (subject != "user" && item.Disabled) {
-				return ErrResellerInvalid
-			}
-			seen[item.Model] = true
-			ids := slices.Clone(item.ChannelIDs)
-			slices.Sort(ids)
-			for i, channelID := range ids {
-				if channelID <= 0 || i > 0 && ids[i-1] == channelID {
-					return ErrResellerInvalid
-				}
-				if !allowed[item.Model][channelID] && !prior[item.Model][channelID] {
-					return ErrResellerForbidden
-				}
-				var channel Channel
-				err := tx.Select("id", "models").First(&channel, channelID).Error
-				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-					return err
-				}
-				if (err != nil || !slices.Contains(strings.Split(channel.Models, ","), item.Model)) && !prior[item.Model][channelID] {
-					return ErrResellerInvalid
-				}
-			}
-			encoded, err := common.Marshal(ids)
-			if err != nil {
-				return err
-			}
-			items = append(items, RealtimePricingItem{Model: item.Model, Ratio: formatPersonalRatio(ratio), ChannelIDs: ids, Disabled: item.Disabled})
-			rows = append(rows, RealtimePricingRule{Subject: subject, SubjectID: id, ModelKey: fmt.Sprintf("%x", sha256.Sum256([]byte(item.Model))), Model: item.Model, Ratio: ratio, Channels: string(encoded), Disabled: item.Disabled})
+	}
+	seen := map[string]bool{}
+	rows := make([]RealtimePricingRule, 0, len(input.Items))
+	items := make([]RealtimePricingItem, 0, len(input.Items))
+	for _, item := range input.Items {
+		ratio, err := ParseRealtimePricingRatio(item.Ratio)
+		if err != nil || item.Model == "" || len(item.Model) > 512 || len(item.ChannelIDs) == 0 || len(item.ChannelIDs) > 10000 || seen[item.Model] || (subject != "user" && item.Disabled) {
+			return nil, ErrResellerInvalid
 		}
-		if err := tx.Where("subject = ? AND subject_id = ?", subject, id).Delete(&RealtimePricingRule{}).Error; err != nil {
-			return err
-		}
-		if len(rows) > 0 {
-			if err := tx.CreateInBatches(&rows, 100).Error; err != nil {
-				return err
+		seen[item.Model] = true
+		ids := slices.Clone(item.ChannelIDs)
+		slices.Sort(ids)
+		for i, channelID := range ids {
+			if channelID <= 0 || i > 0 && ids[i-1] == channelID {
+				return nil, ErrResellerInvalid
+			}
+			if !prior[item.Model][channelID] && !allowed[item.Model][channelID] {
+				return nil, ErrResellerForbidden
+			}
+			var channel Channel
+			err := tx.Select("id", "models").First(&channel, channelID).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
+			}
+			if (err != nil || !slices.Contains(strings.Split(channel.Models, ","), item.Model)) && !prior[item.Model][channelID] {
+				return nil, ErrResellerInvalid
 			}
 		}
-		encoded, err := common.Marshal(items)
+		encoded, err := common.Marshal(ids)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if len(encoded) > 65535 {
-			return ErrResellerInvalid
+		items = append(items, RealtimePricingItem{Model: item.Model, Ratio: formatPersonalRatio(ratio), ChannelIDs: ids, Disabled: item.Disabled})
+		rows = append(rows, RealtimePricingRule{Subject: subject, SubjectID: id, ModelKey: fmt.Sprintf("%x", sha256.Sum256([]byte(item.Model))), Model: item.Model, Ratio: ratio, Channels: string(encoded), Disabled: item.Disabled})
+	}
+	if subject == "user" {
+		if err := validateResellerRealtimePromotions(tx, id, items, previous.Items); err != nil {
+			return nil, err
 		}
-		result = &RealtimePricingConfig{Revision: input.ExpectedRevision + 1, Items: items}
-		return tx.Create(&RealtimePricingHistory{Subject: subject, SubjectID: id, Revision: result.Revision, OperatorID: operator, Snapshot: string(encoded), CreatedAt: common.GetTimestamp()}).Error
-	})
-	return result, err
+	}
+	if err := tx.Where("subject = ? AND subject_id = ?", subject, id).Delete(&RealtimePricingRule{}).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) > 0 {
+		if err := tx.CreateInBatches(&rows, 100).Error; err != nil {
+			return nil, err
+		}
+	}
+	encoded, err := common.Marshal(items)
+	if err != nil {
+		return nil, err
+	}
+	if len(encoded) > 65535 {
+		return nil, ErrResellerInvalid
+	}
+	result := &RealtimePricingConfig{Revision: input.ExpectedRevision + 1, Items: items}
+	if err := tx.Create(&RealtimePricingHistory{Subject: subject, SubjectID: id, Revision: result.Revision, OperatorID: operator, Snapshot: string(encoded), CreatedAt: common.GetTimestamp()}).Error; err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // applyRealtimePricingTx overlays consumption only. Parent grants and procurement
@@ -361,8 +392,8 @@ func MigrateRealtimePricing(operator int, action string) ([]RealtimeMigrationCon
 			if row.ModelKey != fmt.Sprintf("%x", sha256.Sum256([]byte(row.Model))) {
 				return ErrResellerDataCorrupt
 			}
-			if row.Ratio == ResellerRatioScale {
-				// Legacy authorization rows cannot distinguish implicit from explicit 1.
+			if row.Ratio == ResellerRatioScale && !row.hasConfiguredProcurementBaseRatio() {
+				// Historical authorization rows without a marker represent the default.
 				continue
 			}
 			if _, _, err := RealtimeCustomerQuota(0, row.Ratio, RealtimePricingVersion); err != nil {

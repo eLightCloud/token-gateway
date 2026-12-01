@@ -53,7 +53,13 @@ export type ConfigItem = {
   ratio: string
   ratio_configured?: boolean
 }
-export type Config = { revision: number; items: ConfigItem[] }
+export type WorkspaceGrant = ConfigItem & {
+  channel_name?: string
+  unavailable?: boolean
+  outside_procurement_scope?: boolean
+  effective_customer_ratio?: string
+}
+export type Config = { revision: number; items: WorkspaceGrant[] }
 export type ResellerOwnAccount = {
   user: ResellerUser
   procurement_ratios: ConfigItem[]
@@ -78,9 +84,10 @@ export type ConfigChangePage = {
 }
 export type Workspace = {
   pricing_phase?: string
+  realtime_pricing?: import('@/features/realtime-pricing/api').PricingConfig
   user: ResellerUser
   config: Config
-  candidates: ConfigItem[]
+  candidates: WorkspaceGrant[]
   history: { revision: number; operator_id: number; created_at: number }[]
 }
 export type UserPage = {

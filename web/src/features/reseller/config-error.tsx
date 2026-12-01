@@ -26,6 +26,8 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorSources } from '@/lib/server-error-message'
 
+import { formatPersonalRatio } from './format'
+
 export function ResellerConfigError(props: {
   error: unknown
   onReload: () => Promise<void>
@@ -38,10 +40,32 @@ export function ResellerConfigError(props: {
     onSuccess: () => setConfirmOpen(false),
   })
   if (!props.error) return null
-  const conflict = getServerErrorSources(props.error).find(
-    (source) => source.code === 'RESELLER_REVISION_CONFLICT'
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const source = getServerErrorSources(props.error).find(
+    (entry) =>
+      entry.code === 'RESELLER_REVISION_CONFLICT' ||
+      entry.code === 'RESELLER_PROMOTION_FLOOR'
   )
-  const data = conflict?.data
+  const data = source?.data
+  if (
+    source?.code === 'RESELLER_PROMOTION_FLOOR' &&
+    data &&
+    typeof data === 'object' &&
+    'model' in data &&
+    typeof data.model === 'string' &&
+    'minimum' in data &&
+    typeof data.minimum === 'string'
+  ) {
+    return (
+      <p role='alert' className='text-destructive text-sm'>
+        {t('The minimum customer rate for {{model}} is {{minimum}}.', {
+          model: data.model,
+          minimum: formatPersonalRatio(data.minimum, locale),
+        })}
+      </p>
+    )
+  }
+  const conflict = source?.code === 'RESELLER_REVISION_CONFLICT'
   const revision =
     data && typeof data === 'object' && 'revision' in data
       ? data.revision
@@ -50,7 +74,6 @@ export function ResellerConfigError(props: {
     typeof revision === 'number' &&
     Number.isSafeInteger(revision) &&
     revision >= 0
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
     <>
       <div role='alert' className='space-y-2'>
