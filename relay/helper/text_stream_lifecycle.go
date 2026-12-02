@@ -254,7 +254,11 @@ func (s *textStreamSession) run() {
 				return
 			}
 			s.status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
-			s.status.SetUpstreamResult(relaycommon.StreamUpstreamResultIncompleteEOF, nil)
+			var eofErr error
+			if s.status.EndReason == relaycommon.StreamEndReasonClientGone {
+				eofErr = errors.New("upstream text stream reached EOF after the client disconnected, before the gateway could confirm completion")
+			}
+			s.status.SetUpstreamResult(relaycommon.StreamUpstreamResultIncompleteEOF, eofErr)
 			return
 		case err := <-pingErr:
 			if s.c.Request.Context().Err() != nil {

@@ -921,6 +921,7 @@ type channelTestSummary struct {
 	Failed    int `json:"failed"`
 	Disabled  int `json:"disabled"`
 	Enabled   int `json:"enabled"`
+	failures  []string
 }
 
 func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, testUserID int, allowDisable bool, disableThreshold int64) channelTestSummary {
@@ -932,8 +933,6 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 	if ctx.Err() != nil {
 		return summary
 	}
-
-	summary.Tested++
 
 	shouldBanChannel := false
 	newAPIError := result.newAPIError
@@ -954,11 +953,7 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 		}
 	}
 
-	if newAPIError == nil {
-		summary.Succeeded++
-	} else {
-		summary.Failed++
-	}
+	summary.recordResult(channel, newAPIError, result.localErr)
 
 	if allowDisable && isChannelEnabled && shouldBanChannel && channel.GetAutoBan() {
 		processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(result.context, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, nil)
@@ -1057,6 +1052,9 @@ func runChannelTestWorkers(
 		summary.Tested += result.Tested
 		summary.Succeeded += result.Succeeded
 		summary.Failed += result.Failed
+		if len(summary.failures) < channelMailFailureLimit {
+			summary.failures = append(summary.failures, result.failures...)
+		}
 		summary.Disabled += result.Disabled
 		summary.Enabled += result.Enabled
 		processed++
@@ -1115,9 +1113,7 @@ func runChannelTestTask(ctx context.Context, mode string, notify bool, report fu
 	concurrency := operation_setting.GetMonitorSetting().ChannelTestConcurrency
 	summary := performChannelTests(ctx, selected, testUserID, allowDisable, concurrency, report)
 	if notify && (ctx == nil || ctx.Err() == nil) {
-		service.NotifyChannelWatchers(dto.NotifyTypeChannelTest, func(lang string) (string, string) {
-			return i18n.Translate(lang, i18n.MsgChannelTestCompletedSubject), i18n.Translate(lang, i18n.MsgChannelTestCompletedContent)
-		})
+		service.NotifyChannelWatchers(dto.NotifyTypeChannelTest, summary.notification)
 	}
 	return summary, nil
 }

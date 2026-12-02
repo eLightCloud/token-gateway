@@ -341,8 +341,9 @@ func TestTextStreamScannerPreservesOnlineEOFBehavior(t *testing.T) {
 
 	assert.Equal(t, 1, handled)
 	assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason)
-	upstreamResult, _ := info.StreamStatus.GetUpstreamResult()
+	upstreamResult, upstreamErr := info.StreamStatus.GetUpstreamResult()
 	assert.Equal(t, relaycommon.StreamUpstreamResultIncompleteEOF, upstreamResult)
+	assert.NoError(t, upstreamErr)
 	assert.Nil(t, ValidateTextStreamCompletion(info))
 }
 

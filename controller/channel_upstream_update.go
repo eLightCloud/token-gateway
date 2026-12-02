@@ -678,26 +678,24 @@ func shouldSendUpstreamModelUpdateNotification(now int64, changedChannels int, f
 
 func buildUpstreamModelUpdateTaskNotificationContent(
 	lang string,
-	checkedChannels int,
-	changedChannels int,
-	detectedAddModels int,
-	detectedRemoveModels int,
-	autoAddedModels int,
+	email bool,
+	counts upstreamModelUpdateSummary,
 	failedChannelIDs []int,
 	channelSummaries []upstreamModelUpdateChannelSummary,
 	addModelSamples []string,
 	removeModelSamples []string,
+	failureDetails []string,
 ) string {
 	var builder strings.Builder
 	failedChannels := len(failedChannelIDs)
-	builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateSummary, map[string]any{
-		"Checked":   checkedChannels,
-		"Changed":   changedChannels,
-		"Added":     detectedAddModels,
-		"Removed":   detectedRemoveModels,
-		"AutoAdded": autoAddedModels,
+	summary := i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateSummary, map[string]any{
+		"Checked":   counts.CheckedChannels,
+		"Changed":   counts.ChangedChannels,
+		"Added":     counts.DetectedAddModels,
+		"Removed":   counts.DetectedRemoveModels,
+		"AutoAdded": counts.AutoAddedModels,
 		"Failed":    failedChannels,
-	}))
+	})
 
 	if len(channelSummaries) > 0 {
 		displayCount := min(len(channelSummaries), channelUpstreamModelUpdateNotifyMaxChannelDetails)
@@ -749,7 +747,7 @@ func buildUpstreamModelUpdateTaskNotificationContent(
 		}
 	}
 
-	if failedChannels > 0 {
+	if failedChannels > 0 && !email {
 		displayCount := min(failedChannels, channelUpstreamModelUpdateNotifyMaxFailedChannelIDs)
 		displayIDs := lo.Map(failedChannelIDs[:displayCount], func(channelID int, _ int) string {
 			return fmt.Sprintf("%d", channelID)
@@ -766,7 +764,16 @@ func buildUpstreamModelUpdateTaskNotificationContent(
 			}))
 		}
 	}
-	return builder.String()
+	if !email {
+		return summary + builder.String()
+	}
+	return common.EmailBrief{
+		Summary: summary,
+		Details: []common.EmailDetail{
+			{Label: i18n.Translate(lang, "channel.mail_model_details"), Text: strings.TrimSpace(builder.String())},
+			channelFailureDetails(lang, failureDetails, failedChannels),
+		},
+	}.HTML()
 }
 
 type upstreamModelUpdateSummary struct {
@@ -790,6 +797,7 @@ func runChannelUpstreamModelUpdateTaskOnce(ctx context.Context, force bool, allo
 	checkedChannels := 0
 	failedChannels := 0
 	failedChannelIDs := make([]int, 0)
+	var failureDetails []string
 	changedChannels := 0
 	detectedAddModels := 0
 	detectedRemoveModels := 0
@@ -855,6 +863,9 @@ scanLoop:
 			if err != nil {
 				failedChannels++
 				failedChannelIDs = append(failedChannelIDs, channel.Id)
+				if len(failureDetails) < channelMailFailureLimit {
+					failureDetails = append(failureDetails, channelMailFailure(channel, err.Error()))
+				}
 				common.SysLog(common.LogText("upstream model update check failed: channel_id=%d channel_name=%s err=%v", channel.Id, channel.Name, err))
 				continue
 			}
@@ -935,20 +946,21 @@ scanLoop:
 			))
 			return summary
 		}
-		service.NotifyUpstreamModelUpdateWatchers(func(lang string) (string, string) {
-			return i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateNotifySubject),
-				buildUpstreamModelUpdateTaskNotificationContent(
-					lang,
-					checkedChannels,
-					changedChannels,
-					detectedAddModels,
-					detectedRemoveModels,
-					autoAddedModels,
-					failedChannelIDs,
-					channelSummaries,
-					addModelSamples,
-					removeModelSamples,
-				)
+		service.NotifyUpstreamModelUpdateWatchers(func(lang string, email bool) (string, string) {
+			subject := i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateNotifySubject)
+			if email {
+				subject = i18n.Translate(lang, "channel.mail_model_subject", map[string]any{"Changed": changedChannels, "Failed": failedChannels})
+			}
+			return subject, buildUpstreamModelUpdateTaskNotificationContent(
+				lang,
+				email,
+				summary,
+				failedChannelIDs,
+				channelSummaries,
+				addModelSamples,
+				removeModelSamples,
+				failureDetails,
+			)
 		})
 	}
 	return summary

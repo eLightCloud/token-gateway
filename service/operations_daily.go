@@ -5,14 +5,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"html"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
@@ -273,55 +271,23 @@ func operationsAccountRisk(user model.User, facts *operationsUserFacts, now time
 		return false, ""
 	}
 	if risk {
-		return true, "可用余额或额度不足，请检查账户 / Available balance or quota is low; review your account"
+		return true, "balance_low"
 	}
 	if expiryRisk {
-		return true, "订阅将在 72 小时内到期 / Subscription expires within 72 hours"
+		return true, "subscription_expires"
 	}
 	if subscriptionLow && pref != "wallet_only" {
-		return true, "订阅额度较低；钱包接续取决于账户规则 / Subscription quota is low; wallet fallback depends on account rules"
+		return true, "subscription_low"
 	}
 	return false, ""
 }
-func operationsAccountMail(user model.User, facts *operationsUserFacts, day string, now time.Time) (bool, string, string) {
-	risk, reason := operationsAccountRisk(user, facts, now)
-	if facts.Account.Quota <= 0 && facts.Failures == 0 && !risk {
-		return false, "", ""
-	}
-	title := "Daily account summary / 每日账户摘要 — " + day
-	var body strings.Builder
-	consumption := logger.FormatQuota(facts.Account.Quota)
-	if !common.LogConsumeEnabled {
-		consumption = "不可用（消费日志未启用） / Unavailable (consumption logs disabled)"
-	}
-	fmt.Fprintf(&body, "<h2>%s</h2><p>%s</p><p>余额 / Balance (%s): %s</p><p>已记录消费（不含退款）/ Recorded consumption before refunds (%s): %s</p><p>已采集调用 / Observed requests: %d; 已采集最终失败 / Observed final failures: %d; 服务侧 / Service: %d; 使用问题 / Usage: %d</p>", html.EscapeString(title), html.EscapeString(user.Username), now.In(operationsLocation).Format("2006-01-02 15:04 MST"), html.EscapeString(logger.FormatQuota(user.Quota)), day, html.EscapeString(consumption), facts.Requests, facts.Failures, facts.ServiceFailures, max(0, facts.Failures-facts.ServiceFailures))
-	for _, category := range []string{"parameters", "quota", "permissions", "service", "usage_other"} {
-		if count := facts.Reasons[category]; count > 0 {
-			fmt.Fprintf(&body, "<p>%s: %d</p>", operationsFailureLabel(category), count)
-		}
-	}
-	for _, sub := range facts.Subscriptions[:min(10, len(facts.Subscriptions))] {
-		remaining := "不限额 / Unlimited"
-		if sub.AmountTotal > 0 {
-			remaining = logger.FormatQuota(max(0, sub.AmountTotal-sub.AmountUsed))
-		}
-		fmt.Fprintf(&body, "<p>订阅 #%d / Subscription: %s; 到期 / Expires: %s</p>", sub.Id, html.EscapeString(remaining), time.Unix(sub.EndTime, 0).In(operationsLocation).Format("2006-01-02 15:04"))
-	}
-	if len(facts.Subscriptions) > 10 {
-		fmt.Fprintf(&body, "<p>另有订阅 / Additional subscriptions: %d</p>", len(facts.Subscriptions)-10)
-	}
-	if reason != "" {
-		fmt.Fprintf(&body, "<p>%s</p>", html.EscapeString(reason))
-	}
-	body.WriteString("<p>调用统计可能不完整，以日志为准。使用问题请检查请求参数、权限与额度；服务侧错误请查看调用详情。 / Request statistics may be incomplete. Review parameters, permissions and quota for usage errors, and logs for service errors.</p>")
-	if link := operationsLogURL(day); link != "" {
-		fmt.Fprintf(&body, "<p><a href=\"%s\">查看日志 / View logs</a></p>", html.EscapeString(link))
-	}
-	return true, title, body.String()
-}
 func operationsLogURL(day string) string {
 	parsed, _ := time.ParseInLocation("2006-01-02", day, operationsLocation)
-	values := url.Values{"startTime": {fmt.Sprint(parsed.UnixMilli())}, "endTime": {fmt.Sprint(parsed.AddDate(0, 0, 1).UnixMilli() - 1)}}
+	return operationsLogWindowURL(parsed, parsed.AddDate(0, 0, 1).Add(-time.Millisecond))
+}
+
+func operationsLogWindowURL(start, end time.Time) string {
+	values := url.Values{"startTime": {fmt.Sprint(start.UnixMilli())}, "endTime": {fmt.Sprint(end.UnixMilli())}}
 	base := strings.TrimRight(system_setting.ServerAddress, "/")
 	parsedBase, err := url.Parse(base)
 	if err != nil || parsedBase.Host == "" || parsedBase.Scheme != "http" && parsedBase.Scheme != "https" {
@@ -398,74 +364,31 @@ func prepareOperationsAdmin(ctx context.Context, state *model.OperationsDay) err
 	if config == nil {
 		return nil
 	}
-	var totals struct {
-		AttemptFailures int64
-		Recovered       int64
-		Requests        int64
-		Failures        int64
-		ServiceFailures int64
-	}
-	if err := model.DB.WithContext(ctx).Model(&model.OperationsCounter{}).Select("COALESCE(SUM(requests),0) AS requests, COALESCE(SUM(failures),0) AS failures, COALESCE(SUM(service_failures),0) AS service_failures, COALESCE(SUM(attempt_failures),0) AS attempt_failures, COALESCE(SUM(recovered),0) AS recovered").Where("day = ?", state.Day).Scan(&totals).Error; err != nil {
+	var facts operationsReportFacts
+	if err := model.DB.WithContext(ctx).Model(&model.OperationsCounter{}).Select("COALESCE(SUM(requests),0) AS requests, COALESCE(SUM(failures),0) AS failures, COALESCE(SUM(service_failures),0) AS service_failures, COALESCE(SUM(attempt_failures),0) AS attempt_failures, COALESCE(SUM(recovered),0) AS recovered").Where("day = ?", state.Day).Scan(&facts.Totals).Error; err != nil {
 		return err
 	}
-	var recentTasks []model.SystemTask
-	if err := model.DB.WithContext(ctx).Select("type", "status", "error").Where("status = ? AND updated_at >= ?", model.SystemTaskStatusFailed, time.Now().Add(-24*time.Hour).Unix()).Order("updated_at DESC").Limit(10).Find(&recentTasks).Error; err != nil {
+	if err := model.DB.WithContext(ctx).Select("type", "status", "error").Where("status = ? AND updated_at >= ?", model.SystemTaskStatusFailed, time.Now().Add(-24*time.Hour).Unix()).Order("updated_at DESC").Limit(10).Find(&facts.RecentTasks).Error; err != nil {
 		return err
 	}
-	body := fmt.Sprintf("<h2>运维日报 / Operations — %s</h2><p>Requests=%d; final failures=%d; service failures=%d</p><p>%s</p><p>Node=%s; collection since=%s; dropped observations=%d</p>", state.Day, totals.Requests, totals.Failures, totals.ServiceFailures, html.EscapeString(state.Warning), html.EscapeString(common.NodeName), operations.started.Format(time.RFC3339), operations.dropped.Load())
-	body += fmt.Sprintf("<p>失败路由尝试 / Failed routing attempts: %d; 重试后成功 / Recovered requests: %d</p>", totals.AttemptFailures, totals.Recovered)
-	type modelFailure struct {
-		Model            string
-		ExampleRequestID string
-		Failures         int64
-	}
-	var models []modelFailure
-	if err := model.DB.WithContext(ctx).Model(&model.OperationsCounter{}).Select("model, MAX(example_request_id) AS example_request_id, SUM(failures) AS failures").Where("day = ? AND failures > ?", state.Day, 0).Group("model").Order("failures DESC").Limit(10).Scan(&models).Error; err != nil {
+	if err := model.DB.WithContext(ctx).Model(&model.OperationsCounter{}).Select("model, MAX(example_request_id) AS example_request_id, SUM(failures) AS failures").Where("day = ? AND failures > ?", state.Day, 0).Group("model").Order("failures DESC").Limit(10).Scan(&facts.Models).Error; err != nil {
 		return err
 	}
-	var affected int64
-	if err := model.DB.WithContext(ctx).Model(&model.OperationsCounter{}).Where("day = ? AND user_id > ? AND failures > ?", state.Day, 0, 0).Distinct("user_id").Count(&affected).Error; err != nil {
+	if err := model.DB.WithContext(ctx).Model(&model.OperationsCounter{}).Where("day = ? AND user_id > ? AND failures > ?", state.Day, 0, 0).Distinct("user_id").Count(&facts.Affected).Error; err != nil {
 		return err
 	}
-	body += fmt.Sprintf("<p>受影响账户 / Affected accounts: %d</p>", affected)
-	for _, row := range models {
-		body += fmt.Sprintf("<p>Model=%s; failures=%d; request_id=%s</p>", html.EscapeString(row.Model), row.Failures, html.EscapeString(row.ExampleRequestID))
-	}
-	var channels []struct {
-		Status int
-		Count  int64
-	}
-	if err := model.DB.WithContext(ctx).Model(&model.Channel{}).Select("status, COUNT(*) AS count").Group("status").Scan(&channels).Error; err != nil {
+	if err := model.DB.WithContext(ctx).Model(&model.Channel{}).Select("status, COUNT(*) AS count").Group("status").Scan(&facts.Channels).Error; err != nil {
 		return err
 	}
-	for _, row := range channels {
-		body += fmt.Sprintf("<p>Current channels: status=%d count=%d</p>", row.Status, row.Count)
-	}
-	var pending int64
-	if err := model.DB.WithContext(ctx).Model(&model.OperationsDelivery{}).Where("day = ? AND kind IN ? AND status IN ?", state.Day, []string{"account", "admin"}, []string{"pending", "preview", "failed"}).Count(&pending).Error; err != nil {
+	if err := model.DB.WithContext(ctx).Model(&model.OperationsDelivery{}).Where("day = ? AND kind IN ? AND status IN ?", state.Day, []string{"account", "admin"}, []string{"pending", "preview", "failed"}).Count(&facts.Pending).Error; err != nil {
 		return err
 	}
-	body += fmt.Sprintf("<p>本期待处理摘要 / Current pending summaries: %d</p>", pending)
-	type deliveryCount struct {
-		Status string
-		Count  int64
-	}
-	var deliveries []deliveryCount
 	_, start, end := operationsDayWindow(time.Now())
-	if err := model.DB.WithContext(ctx).Model(&model.OperationsDelivery{}).Select("status, COUNT(*) AS count").Where("created_at >= ? AND created_at < ?", start.Unix(), end.Unix()).Group("status").Scan(&deliveries).Error; err != nil {
+	if err := model.DB.WithContext(ctx).Model(&model.OperationsDelivery{}).Select("status, COUNT(*) AS count").Where("created_at >= ? AND created_at < ?", start.Unix(), end.Unix()).Group("status").Scan(&facts.Deliveries).Error; err != nil {
 		return err
 	}
-	for _, row := range deliveries {
-		body += fmt.Sprintf("<p>Previous-day deliveries: %s=%d</p>", html.EscapeString(row.Status), row.Count)
-	}
-	if sample := operations.sample.Load(); sample != nil {
-		for _, row := range sample.Resources {
-			body += fmt.Sprintf("<p>Local node %s: %.1f%%; valid=%t; sampled=%s</p>", html.EscapeString(row.Name), row.Value, row.Valid, sample.At.Format(time.RFC3339))
-		}
-	}
-	for _, task := range recentTasks {
-		body += "<p>Failed task: " + html.EscapeString(task.Type) + "</p>"
-	}
+	facts.Node, facts.Started, facts.Dropped, facts.Sample = common.NodeName, operations.started, operations.dropped.Load(), operations.sample.Load()
+	subject, body := operationsAdminMail(state.Day, state.Warning, facts)
 	for _, recipient := range strings.Split(config.Settings.Recipients, ";") {
 		if recipient == "" {
 			continue
@@ -474,7 +397,7 @@ func prepareOperationsAdmin(ctx context.Context, state *model.OperationsDay) err
 		if config.Settings.PreviewOnly {
 			status = "preview"
 		}
-		row := model.OperationsDelivery{TemplateVersion: model.OperationsTemplateVersion, Key: fmt.Sprintf("%s:admin:%x", state.Day, sha256Sum(recipient)), Day: state.Day, Kind: "admin", Status: status, Recipient: recipient, Subject: "运维日报 / Operations — " + state.Day, Body: body}
+		row := model.OperationsDelivery{TemplateVersion: model.OperationsTemplateVersion, Key: fmt.Sprintf("%s:admin:%x", state.Day, sha256Sum(recipient)), Day: state.Day, Kind: "admin", Status: status, Recipient: recipient, Subject: subject, Body: body}
 		if err := model.SaveOperationsDelivery(ctx, &row); err != nil {
 			return err
 		}
@@ -559,7 +482,7 @@ func sendOperationsDaily(ctx context.Context, day string) (int, error) {
 			}
 			row.Recipient, row.Subject, row.Body = recipient, subject, body
 		}
-		claimed := model.DB.WithContext(ctx).Model(&model.OperationsDelivery{}).Where(&model.OperationsDelivery{Key: row.Key, Status: row.Status}).Where("attempts = ?", row.Attempts).Updates(map[string]any{"status": "sending", "attempts": row.Attempts + 1, "updated_at": time.Now().Unix(), "recipient": row.Recipient, "body": row.Body, "template_version": model.OperationsTemplateVersion})
+		claimed := model.DB.WithContext(ctx).Model(&model.OperationsDelivery{}).Where(&model.OperationsDelivery{Key: row.Key, Status: row.Status}).Where("attempts = ?", row.Attempts).Updates(map[string]any{"status": "sending", "attempts": row.Attempts + 1, "updated_at": time.Now().Unix(), "recipient": row.Recipient, "subject": row.Subject, "body": row.Body, "template_version": model.OperationsTemplateVersion})
 		if claimed.Error != nil {
 			return sent, claimed.Error
 		}
@@ -589,19 +512,4 @@ func sendOperationsDaily(ctx context.Context, day string) (int, error) {
 		}
 	}
 	return sent, nil
-}
-
-func operationsFailureLabel(category string) string {
-	switch category {
-	case "parameters":
-		return "请求参数 / Request parameters"
-	case "quota":
-		return "账户或令牌额度 / Account or token quota"
-	case "permissions":
-		return "访问权限 / Permissions"
-	case "service":
-		return "服务侧失败 / Service failure"
-	default:
-		return "其他使用问题 / Other usage errors"
-	}
 }

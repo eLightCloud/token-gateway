@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"html"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -282,11 +281,12 @@ func (r *operationsRuntime) run(ctx context.Context) {
 					state = &operationsAlertState{}
 					r.alerts[key] = state
 				}
-				alert := state.evaluate(now, key, resource.Value, resource.Valid, trigger, recovery, hold, resource.Detail)
+				alert := state.evaluate(now, key, resource.Value, resource.Valid, trigger, recovery, hold)
 				if state.Active {
 					paused = true
 				}
 				if alert != nil && config.Settings.EmergencyEnabled {
+					alert.ResourceDetail = resource.Detail
 					r.enqueue(*alert)
 				}
 			}
@@ -295,7 +295,7 @@ func (r *operationsRuntime) run(ctx context.Context) {
 			err := r.flush(flushCtx)
 			cancel()
 			if err != nil {
-				r.enqueue(operationsAlert{Key: "counter_write", Subject: "Operations storage failure / 运维记录写入失败", Content: "Request counters could not be persisted; statistics are incomplete."})
+				r.enqueue(operationsAlert{Key: "counter_write", ObservedAt: now})
 			}
 			if config.Settings.EmergencyEnabled && now.Sub(lastHealth) >= time.Minute {
 				r.checkHealth(ctx, now)
@@ -355,20 +355,7 @@ func (r *operationsRuntime) sendEmergency(ctx context.Context) {
 					collecting = false
 				}
 			}
-			var content strings.Builder
-			fmt.Fprintf(&content, "<p>%s</p>", html.EscapeString(common.NodeName))
-			for _, alert := range batch {
-				fmt.Fprintf(&content, "<p>%s: %s</p>", html.EscapeString(alert.Subject), html.EscapeString(alert.Content))
-			}
-			kind := common.EmailRecovery
-			subject := first.Subject
-			for _, alert := range batch {
-				if !alert.Recovery {
-					kind = common.EmailEmergencyAlert
-					subject = alert.Subject
-					break
-				}
-			}
+			kind, subject, content := operationsEmergencyMail(common.NodeName, batch)
 			accepted, unknown := false, false
 			var lastReport common.EmailDeliveryReport
 			attempts := 0
@@ -380,7 +367,7 @@ func (r *operationsRuntime) sendEmergency(ctx context.Context) {
 				}
 				attempts++
 				recipients = config.Settings.Recipients
-				report, err := r.send(ctx, common.SystemName+" — "+subject, recipients, content.String(), kind)
+				report, err := r.send(ctx, common.SystemName+" — "+subject, recipients, content, kind)
 				lastReport = report
 				accepted = err == nil
 				unknown = report.Code == "EMAIL_DELIVERY_UNKNOWN"
@@ -412,7 +399,7 @@ func (r *operationsRuntime) sendEmergency(ctx context.Context) {
 					if recipient == "" {
 						continue
 					}
-					rows = append(rows, model.OperationsDelivery{TemplateVersion: model.OperationsTemplateVersion, Key: fmt.Sprintf("emergency:%s:%d:%s", r.process, at.UnixNano(), sha256Sum(recipient)), Day: at.In(operationsLocation).Format("2006-01-02"), Kind: "emergency", Status: status, Recipient: recipient, Subject: subject, Body: content.String(), Reason: operationsDeliveryReason(lastReport), Attempts: attempts, CreatedAt: at.Unix(), UpdatedAt: at.Unix()})
+					rows = append(rows, model.OperationsDelivery{TemplateVersion: model.OperationsTemplateVersion, Key: fmt.Sprintf("emergency:%s:%d:%s", r.process, at.UnixNano(), sha256Sum(recipient)), Day: at.In(operationsLocation).Format("2006-01-02"), Kind: "emergency", Status: status, Recipient: recipient, Subject: subject, Body: content, Reason: operationsDeliveryReason(lastReport), Attempts: attempts, CreatedAt: at.Unix(), UpdatedAt: at.Unix()})
 				}
 				if len(rows) > 0 {
 					saveCtx, cancel := context.WithTimeout(ctx, time.Second)

@@ -12,7 +12,7 @@ import (
 
 const OperationsOptionKey = "OperationsNotifications"
 const OperationsTaskType = "operations_daily"
-const OperationsTemplateVersion = 1
+const OperationsTemplateVersion = common.EmailTemplateVersion
 
 type OperationsSettings struct {
 	DailyEnabled     bool   `json:"daily_enabled"`

@@ -22,6 +22,35 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestTransactionMailShowsBalanceAndKeepsSecuritySubjectsPrivate(t *testing.T) {
+	address := system_setting.ServerAddress
+	system_setting.ServerAddress = "https://wallet.example.com"
+	t.Cleanup(func() { system_setting.ServerAddress = address })
+	for _, delivery := range []string{"", dto.NotifyTypeEmail} {
+		body, _ := quotaNotifyContent("zh-CN", delivery, "余额提醒", "$8.40")
+		assert.Contains(t, body, `<p class="brief-summary">当前剩余额度为 $8.40。</p>`)
+		assert.Contains(t, body, `href="https://wallet.example.com/wallet"`)
+	}
+	const prompt = "Low balance"
+	const remaining = "$8.40"
+	link := PaymentReturnURL("/wallet")
+	webhook, values := quotaNotifyContent("en", dto.NotifyTypeWebhook, prompt, remaining)
+	assert.Equal(t, i18n.Translate("en", i18n.MsgNotifyQuotaLowEmail, map[string]any{"Prompt": prompt, "Quota": remaining, "Link": link}), webhook)
+	assert.Equal(t, []any{prompt, remaining, link, link}, values)
+
+	subject, body := accountSecurityChangeMail("en", i18n.MsgSecurityEventLoginLinked, map[string]any{"Provider": "<example>"})
+	assert.Equal(t, common.SystemName+" — Login account linked", subject)
+	assert.Contains(t, body, "&lt;example&gt;")
+	subject, _ = accountSecurityChangeMail("zh-CN", "unknown event with private details")
+	assert.NotContains(t, subject, "private details")
+	subject, body = accountSecurityChangeMail("zh-CN", "Your authenticator is being replaced. Complete setup before using the dashboard.")
+	assert.Contains(t, subject, "已申请更换身份验证器")
+	assert.Contains(t, body, "请在使用控制台前完成设置")
+	subject, body = EmailDeliveryTestMail("zh-TW")
+	assert.Equal(t, "郵件投遞測試", subject)
+	assert.Contains(t, body, "送達此信箱")
+}
+
 // A subscription reminder goes out when a charge takes the remaining quota
 // below the configured threshold. Site and user switches both apply.
 func TestQuotaReminderFiresOncePerDrop(t *testing.T) {
@@ -167,7 +196,7 @@ func TestChannelNoticesFollowEachAdministratorsSwitch(t *testing.T) {
 
 	DisableChannel(types.ChannelError{ChannelId: channel.Id, ChannelName: channel.Name, AutoBan: true}, "upstream failed")
 	EnableChannel(channel.Id, "", channel.Name)
-	NotifyChannelWatchers(dto.NotifyTypeChannelTest, func(lang string) (string, string) {
+	NotifyChannelWatchers(dto.NotifyTypeChannelTest, func(lang string, _ bool) (string, string) {
 		return i18n.Translate(lang, i18n.MsgChannelTestCompletedSubject), i18n.Translate(lang, i18n.MsgChannelTestCompletedContent)
 	})
 

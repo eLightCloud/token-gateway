@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -89,7 +90,8 @@ func TestEmailDeliverySettings(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
-	report, sendErr := common.DeliverNotificationEmail(ctx, config, common.EmailDeliveryTest, "Email delivery test", ""+intent.Recipient, "<p>This is a test of the system email delivery settings.</p>")
+	subject, content := service.EmailDeliveryTestMail(i18n.StatedLang(c))
+	report, sendErr := common.DeliverNotificationEmail(ctx, config, common.EmailDeliveryTest, subject, intent.Recipient, content)
 	recordManageAudit(c, "email.delivery.test", map[string]any{"revision": config.Revision, "code": report.Code, "request_id": report.RequestID, "success": sendErr == nil})
 	// A completed diagnostic returns its safe report even when the provider rejected it.
 	common.ApiSuccess(c, report)

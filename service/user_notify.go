@@ -19,7 +19,7 @@ import (
 // who receives channel notices. Until they choose, the root user receives them
 // and other administrators do not. render builds the subject and content in
 // the recipient's saved language; an empty language means DEFAULT_LANGUAGE.
-func NotifyChannelWatchers(notifyType string, render func(lang string) (subject string, content string)) {
+func NotifyChannelWatchers(notifyType string, render func(lang string, email bool) (subject string, content string)) {
 	notifyAdmins(notifyType, func(role int, setting dto.UserSetting) bool {
 		if setting.ChannelNotifyEnabled != nil {
 			return *setting.ChannelNotifyEnabled
@@ -31,7 +31,7 @@ func NotifyChannelWatchers(notifyType string, render func(lang string) (subject 
 // NotifyUpstreamModelUpdateWatchers sends the upstream model update notice to
 // every administrator who enabled it. render builds the subject and content in
 // the recipient's saved language; an empty language means DEFAULT_LANGUAGE.
-func NotifyUpstreamModelUpdateWatchers(render func(lang string) (subject string, content string)) {
+func NotifyUpstreamModelUpdateWatchers(render func(lang string, email bool) (subject string, content string)) {
 	sentCount := notifyAdmins(dto.NotifyTypeChannelUpdate, func(_ int, setting dto.UserSetting) bool {
 		return setting.UpstreamModelUpdateNotifyEnabled
 	}, render)
@@ -40,7 +40,7 @@ func NotifyUpstreamModelUpdateWatchers(render func(lang string) (subject string,
 
 // notifyAdmins sends a notice to each enabled administrator for whom receives
 // returns true, and returns how many notices it sent.
-func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSetting) bool, render func(lang string) (subject string, content string)) int {
+func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSetting) bool, render func(lang string, email bool) (subject string, content string)) int {
 	var users []model.User
 	if err := model.DB.
 		Select("id", "email", "role", "status", "setting").
@@ -56,7 +56,7 @@ func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSet
 		if !receives(user.Role, userSetting) {
 			continue
 		}
-		subject, content := render(userSetting.Language)
+		subject, content := render(userSetting.Language, cmp.Or(userSetting.NotifyType, dto.NotifyTypeEmail) == dto.NotifyTypeEmail)
 		if err := NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(notifyType, subject, content, nil)); err != nil {
 			common.SysLog(common.LogText("failed to send notice %s to user %d: %s", notifyType, user.Id, err.Error()))
 			continue

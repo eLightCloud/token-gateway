@@ -261,19 +261,21 @@ func TestChatToResponsesStreamDrainsWithoutWritingAfterClientGone(t *testing.T) 
 
 func TestResponsesSettlementGateRejectsNonAuthoritativeTerminalsAfterClientGone(t *testing.T) {
 	tests := []struct {
-		name       string
-		body       string
-		wantResult relaycommon.StreamUpstreamResult
+		name        string
+		body        string
+		wantResult  relaycommon.StreamUpstreamResult
+		wantMessage string
 	}{
 		{
-			name:       "usage and done without completed",
-			body:       "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\ndata: [DONE]\n\n",
-			wantResult: relaycommon.StreamUpstreamResultNone,
+			name:        "usage and done without completed",
+			body:        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\ndata: [DONE]\n\n",
+			wantResult:  relaycommon.StreamUpstreamResultUnobserved,
+			wantMessage: "client disconnected without a recorded upstream stream outcome",
 		},
 		{
 			name:       "completed without raw usage",
 			body:       "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
-			wantResult: relaycommon.StreamUpstreamResultTerminalSuccess,
+			wantResult: relaycommon.StreamUpstreamResultUsageMissing,
 		},
 		{
 			name:       "failed terminal",
@@ -281,9 +283,10 @@ func TestResponsesSettlementGateRejectsNonAuthoritativeTerminalsAfterClientGone(
 			wantResult: relaycommon.StreamUpstreamResultProtocolFailure,
 		},
 		{
-			name:       "incomplete eof",
-			body:       "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\"}\n\n",
-			wantResult: relaycommon.StreamUpstreamResultIncompleteEOF,
+			name:        "incomplete eof",
+			body:        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\"}\n\n",
+			wantResult:  relaycommon.StreamUpstreamResultIncompleteEOF,
+			wantMessage: "upstream text stream reached EOF after the client disconnected, before the gateway could confirm completion",
 		},
 	}
 	for _, test := range tests {
@@ -299,9 +302,15 @@ func TestResponsesSettlementGateRejectsNonAuthoritativeTerminalsAfterClientGone(
 			_, _ = OaiResponsesStreamHandler(c, info, resp)
 
 			require.NotNil(t, info.StreamStatus)
+			gateErr := helper.ValidateTextStreamCompletion(info)
+			require.Error(t, gateErr)
+			assert.True(t, types.IsSkipRetryError(gateErr))
+			assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
 			result, _ := info.StreamStatus.GetUpstreamResult()
 			assert.Equal(t, test.wantResult, result)
-			require.Error(t, helper.ValidateTextStreamCompletion(info))
+			if test.wantMessage != "" {
+				assert.EqualError(t, gateErr, test.wantMessage)
+			}
 		})
 	}
 }

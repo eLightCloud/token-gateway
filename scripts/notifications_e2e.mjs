@@ -198,9 +198,9 @@ try {
   const accountMail = messages.slice(mailCount).find(message => message.includes('data-email-template="account-summary"'));
   const adminMail = messages.slice(mailCount).find(message => message.includes('data-email-template="operations-report"'));
   assert(accountMail && adminMail);
-  assert.match(accountMail, /Observed requests: 2/);
-  assert.match(accountMail, /Observed final failures: 1/);
-  assert.match(adminMail, /Affected accounts: 1/);
+  assert.match(accountMail, /Observed requests<\/span>\s*<b\b[^>]*>2<\/b>/);
+  assert.match(accountMail, /Final failures<\/span>\s*<b\b[^>]*>1<\/b>/);
+  assert.match(adminMail, /Accounts with failures<\/span>\s*<b\b[^>]*>1<\/b>/);
   const logLink = accountMail.match(/href="([^"]*usage-logs\/common\?[^"]*)"/);
   assert(logLink);
   const url = new URL(logLink[1].replaceAll('&amp;', '&'));

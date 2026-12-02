@@ -3,6 +3,7 @@ package service
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"net"
@@ -41,24 +42,24 @@ func TestOperationsResourcesIndependentThresholdsAndRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := operationsAlertState{}
 			start := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
-			require.Nil(t, state.evaluate(start, tc.name, tc.high, true, tc.high, tc.low, tc.hold, ""))
+			require.Nil(t, state.evaluate(start, tc.name, tc.high, true, tc.high, tc.low, tc.hold))
 			var alert *operationsAlert
 			for at := start.Add(15 * time.Second); !at.After(start.Add(tc.hold)); at = at.Add(15 * time.Second) {
-				alert = state.evaluate(at, tc.name, tc.high, true, tc.high, tc.low, tc.hold, "")
+				alert = state.evaluate(at, tc.name, tc.high, true, tc.high, tc.low, tc.hold)
 			}
 			require.NotNil(t, alert)
 			assert.False(t, alert.Recovery)
 			state.LastSent = start.Add(tc.hold)
 			state.Announced = true
-			assert.Nil(t, state.evaluate(state.LastSent.Add(15*time.Second), tc.name, tc.high, true, tc.high, tc.low, tc.hold, ""))
+			assert.Nil(t, state.evaluate(state.LastSent.Add(15*time.Second), tc.name, tc.high, true, tc.high, tc.low, tc.hold))
 			// A failed sensor reading must not recover an active incident.
-			assert.Nil(t, state.evaluate(state.LastSent.Add(30*time.Second), tc.name, 0, false, tc.high, tc.low, tc.hold, ""))
+			assert.Nil(t, state.evaluate(state.LastSent.Add(30*time.Second), tc.name, 0, false, tc.high, tc.low, tc.hold))
 			assert.True(t, state.Active)
 			recoveryStart := state.LastSent.Add(45 * time.Second)
 			for at := recoveryStart; at.Before(recoveryStart.Add(5 * time.Minute)); at = at.Add(15 * time.Second) {
-				assert.Nil(t, state.evaluate(at, tc.name, tc.low-1, true, tc.high, tc.low, tc.hold, ""))
+				assert.Nil(t, state.evaluate(at, tc.name, tc.low-1, true, tc.high, tc.low, tc.hold))
 			}
-			alert = state.evaluate(recoveryStart.Add(5*time.Minute), tc.name, tc.low-1, true, tc.high, tc.low, tc.hold, "")
+			alert = state.evaluate(recoveryStart.Add(5*time.Minute), tc.name, tc.low-1, true, tc.high, tc.low, tc.hold)
 			require.NotNil(t, alert)
 			assert.True(t, alert.Recovery)
 		})
@@ -67,10 +68,10 @@ func TestOperationsResourcesIndependentThresholdsAndRecovery(t *testing.T) {
 func TestOperationsResourceTransientAndGapDoNotTrigger(t *testing.T) {
 	state := operationsAlertState{}
 	now := time.Now()
-	assert.Nil(t, state.evaluate(now, "CPU", 80, true, 80, 70, 2*time.Minute, ""))
-	assert.Nil(t, state.evaluate(now.Add(time.Minute), "CPU", 80, true, 80, 70, 2*time.Minute, ""))
+	assert.Nil(t, state.evaluate(now, "CPU", 80, true, 80, 70, 2*time.Minute))
+	assert.Nil(t, state.evaluate(now.Add(time.Minute), "CPU", 80, true, 80, 70, 2*time.Minute))
 	assert.False(t, state.Active)
-	assert.Nil(t, state.evaluate(now.Add(75*time.Second), "CPU", 79.9, true, 80, 70, 2*time.Minute, ""))
+	assert.Nil(t, state.evaluate(now.Add(75*time.Second), "CPU", 79.9, true, 80, 70, 2*time.Minute))
 	assert.True(t, state.Since.IsZero())
 }
 func TestOperationsAccountSelectionAndEscaping(t *testing.T) {
@@ -98,6 +99,32 @@ func TestOperationsAccountSelectionAndEscaping(t *testing.T) {
 	facts.Subscriptions[0].EndTime = now.Add(time.Hour).Unix()
 	risk, _ = operationsAccountRisk(user, facts, now)
 	assert.True(t, risk)
+	user.Setting = `{"language":"zhCN","billing_preference":"subscription_first"}`
+	selected, subject, body := operationsAccountMail(user, facts, "2026-11-05", now)
+	require.True(t, selected)
+	assert.Contains(t, subject, "72 小时内到期")
+	assert.Contains(t, body, "订阅余额与到期时间")
+	assert.NotContains(t, body, "Subscription")
+}
+func TestOperationsAdminMailSummaryAndDetail(t *testing.T) {
+	previous := common.DefaultLanguage
+	common.DefaultLanguage = "zh-CN"
+	t.Cleanup(func() { common.DefaultLanguage = previous })
+	facts := operationsReportFacts{
+		Totals:   operationsReportTotals{Requests: 223790, Failures: 8356, ServiceFailures: 1091, AttemptFailures: 5233, Recovered: 418},
+		Affected: 39, Dropped: 3,
+		Models: []operationsModelFailure{{ExampleRequestID: "example<request>", Failures: 2898}},
+	}
+	subject, body := operationsAdminMail("2026-12-01", "", facts)
+	assert.Contains(t, subject, "223,790 次调用，8,356 次最终失败")
+	overview, details, ok := strings.Cut(body, "<details>")
+	require.True(t, ok)
+	assert.Contains(t, overview, "1,091")
+	assert.Contains(t, overview, "418")
+	assert.Contains(t, overview, "部分数据缺失")
+	assert.NotContains(t, overview, "example")
+	assert.Contains(t, details, "未记录模型")
+	assert.Contains(t, details, "example&lt;request&gt;")
 }
 func TestOperationsCounterSnapshotsAreBoundedAndFinalOnly(t *testing.T) {
 	runtime := newOperationsRuntime()
@@ -222,6 +249,25 @@ func TestOperationsDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, db.Where(&model.OperationsDelivery{Key: delivery.Key}).First(&delivery).Error)
 			assert.Equal(t, "unknown", delivery.Status)
+
+			// A queued account email may predate the template or a language change.
+			// Its delivery record must match the subject the SMTP server accepted.
+			legacyDay := "2020-01-02"
+			require.NoError(t, db.Create(&model.OperationsAccount{Day: legacyDay, UserID: user.Id, Quota: 10}).Error)
+			legacy := model.OperationsDelivery{Key: "legacy-account", Day: legacyDay, UserID: user.Id, Kind: "account", Status: "pending", Subject: "Old subject"}
+			require.NoError(t, model.SaveOperationsDelivery(ctx, &legacy))
+			messages := make(chan string, 1)
+			mail, _ := operationsSMTPFixture(t, "accepted", messages)
+			operations.config.Store(&operationsConfig{Settings: settings, MailReady: true, Mail: mail})
+			wasPaused := operations.paused.Swap(false)
+			t.Cleanup(func() { operations.paused.Store(wasPaused) })
+			sent, err := sendOperationsDaily(ctx, legacyDay)
+			require.NoError(t, err)
+			require.Equal(t, 1, sent)
+			require.NoError(t, db.Where(&model.OperationsDelivery{Key: legacy.Key}).First(&legacy).Error)
+			assert.Equal(t, "accepted", legacy.Status)
+			assert.NotEqual(t, "Old subject", legacy.Subject)
+			assert.Contains(t, <-messages, "Subject: =?UTF-8?B?"+base64.StdEncoding.EncodeToString([]byte(legacy.Subject))+"?=")
 
 			ancient := model.OperationsDelivery{Key: "expired", Day: "2000-01-01", Status: "accepted"}
 			require.NoError(t, model.SaveOperationsDelivery(ctx, &ancient))
@@ -562,8 +608,16 @@ func TestOperationsEmergencyMergesAndSendsWithoutDatabase(t *testing.T) {
 			model.DB = nil
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
-			runtime.queue <- operationsAlert{Key: "CPU", Subject: "CPU status", Content: "CPU 80%", Recovery: tc.firstRecovery}
-			runtime.queue <- operationsAlert{Key: "Memory", Subject: "Memory status", Content: "Memory 70%", Recovery: tc.secondRecovery}
+			cpu := operationsAlert{Key: "CPU", Value: 81, Threshold: 80, Recovery: tc.firstRecovery}
+			memory := operationsAlert{Key: "Memory", Value: 72, Threshold: 70, Recovery: tc.secondRecovery}
+			if tc.firstRecovery {
+				cpu.Value, cpu.Threshold = 68, 70
+			}
+			if tc.secondRecovery {
+				memory.Value, memory.Threshold = 62, 65
+			}
+			runtime.queue <- cpu
+			runtime.queue <- memory
 			go func() { defer close(done); runtime.sendEmergency(ctx) }()
 			t.Cleanup(func() { cancel(); <-done; model.DB = saved })
 			for range 2 {
@@ -576,9 +630,71 @@ func TestOperationsEmergencyMergesAndSendsWithoutDatabase(t *testing.T) {
 			}
 			message := <-messages
 			assert.Contains(t, message, `data-email-template="`+tc.kind+`"`)
-			assert.Contains(t, message, "CPU 80%")
-			assert.Contains(t, message, "Memory 70%")
+			assert.Contains(t, message, fmt.Sprintf("%.1f%%", cpu.Value))
+			assert.Contains(t, message, fmt.Sprintf("%.1f%%", memory.Value))
 			assert.EqualValues(t, 1, calls.Load(), "resource events share one bounded SMTP submission without DB access")
+		})
+	}
+}
+
+func TestOperationsEmergencyMailExplainsRelayImpact(t *testing.T) {
+	previous := common.DefaultLanguage
+	common.DefaultLanguage = "zh-CN"
+	t.Cleanup(func() { common.DefaultLanguage = previous })
+	reported := time.Date(2026, 12, 2, 6, 28, 22, 0, operationsLocation)
+	for _, tc := range []struct {
+		name, subject, fact string
+		requests, failures  int64
+		recovery            bool
+	}{
+		{"alert", "告警 · API 调用服务失败率 66.8%", "服务侧失败 239 次", 358, 239, false},
+		{"recovery", "告警解除 · API 调用服务失败率 0.0%", "服务侧失败 0 次", 199, 0, true},
+		{"low volume", "告警解除 · API 调用量低于告警门槛", "100.0%", 2, 2, true},
+		{"empty window", "告警解除 · API 调用量低于告警门槛", "无请求", 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alert := operationsAlert{Key: "relay_failures", Requests: tc.requests, Failures: tc.failures, Recovery: tc.recovery, ObservedAt: reported}
+			_, subject, body := operationsEmergencyMail("<node>", []operationsAlert{alert})
+			assert.Equal(t, tc.subject, subject)
+			assert.Contains(t, body, tc.fact)
+			assert.Contains(t, body, "&lt;node&gt;")
+			assert.Contains(t, body, "50%")
+			assert.NotContains(t, body, "0.5%")
+		})
+	}
+	kind, subject, body := operationsEmergencyMail("node", []operationsAlert{
+		{Key: "database_health", Recovery: true},
+		{Key: "usage_log_write", Failures: 4},
+	})
+	assert.Equal(t, common.EmailEmergencyAlert, kind)
+	assert.Equal(t, "1 项告警 · 1 项解除", subject)
+	assert.True(t, strings.HasPrefix(body, `<p class="brief-summary">node 本次报告 2 项事件，1 项告警，1 项解除。</p>`))
+	assert.Contains(t, body, "告警解除 · 数据库健康检查")
+	assert.Contains(t, body, "告警 · 使用日志写入")
+	assert.Contains(t, body, "4 次")
+	assert.NotContains(t, body, "%")
+}
+
+func TestOperationsAlertLinksToItsObservationWindow(t *testing.T) {
+	address := system_setting.ServerAddress
+	system_setting.ServerAddress = "https://dashboard.example.com"
+	t.Cleanup(func() { system_setting.ServerAddress = address })
+	end := time.Date(2026, 12, 2, 0, 1, 22, 0, operationsLocation)
+	for _, tc := range []struct {
+		key                    string
+		windowStart, wantStart time.Time
+	}{
+		{"relay_failures", end.Add(-6 * time.Minute), end.Add(-6 * time.Minute)},
+		{"model_unavailable:model [group]", time.Time{}, end.Add(-5 * time.Minute)},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			alert := operationsAlert{Key: tc.key, ObservedAt: end, WindowStart: tc.windowStart, Since: end.Add(-time.Hour)}
+			_, brief := alert.mail("node")
+			link, err := url.Parse(brief.ActionURL)
+			require.NoError(t, err)
+			assert.Equal(t, "/usage-logs/common", link.Path)
+			assert.Equal(t, fmt.Sprint(tc.wantStart.UnixMilli()), link.Query().Get("startTime"))
+			assert.Equal(t, fmt.Sprint(end.UnixMilli()), link.Query().Get("endTime"))
 		})
 	}
 }
@@ -720,7 +836,7 @@ func TestOperationsRecoveryDeliveryFinishesOnAnyResult(t *testing.T) {
 			now := time.Date(2026, 11, 6, 7, 0, 0, 0, operationsLocation)
 			runtime := newOperationsRuntime()
 			runtime.alerts["CPU"] = &operationsAlertState{Active: true, Announced: true, LastSample: now, RecoverySince: now.Add(-5 * time.Minute)}
-			alert := runtime.alerts["CPU"].evaluate(now, "CPU", 30, true, 80, 70, 2*time.Minute, "")
+			alert := runtime.alerts["CPU"].evaluate(now, "CPU", 30, true, 80, 70, 2*time.Minute)
 			require.NotNil(t, alert)
 			result := operationsAlertResult{Alert: *alert}
 			if outcome != "failed" {
@@ -746,10 +862,10 @@ func TestOperationsRecoveryDeliveryFinishesOnAnyResult(t *testing.T) {
 			assert.False(t, runtime.pending["CPU"])
 			state := runtime.alerts["CPU"]
 			assert.False(t, state.Active)
-			assert.Nil(t, state.evaluate(now.Add(15*time.Second), "CPU", 30, true, 80, 70, 2*time.Minute, ""))
-			assert.Nil(t, state.evaluate(now.Add(30*time.Second), "CPU", 30, true, 80, 70, 2*time.Minute, ""))
+			assert.Nil(t, state.evaluate(now.Add(15*time.Second), "CPU", 30, true, 80, 70, 2*time.Minute))
+			assert.Nil(t, state.evaluate(now.Add(30*time.Second), "CPU", 30, true, 80, 70, 2*time.Minute))
 			// Closing recovery does not suppress a later, independent incident.
-			state.evaluate(now.Add(45*time.Second), "CPU", 80, true, 80, 70, 0, "")
+			state.evaluate(now.Add(45*time.Second), "CPU", 80, true, 80, 70, 0)
 			assert.True(t, state.Active)
 		})
 	}

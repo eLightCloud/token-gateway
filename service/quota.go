@@ -518,6 +518,8 @@ func quotaReminderDue(userSetting dto.UserSetting, before int64, after int64) bo
 // link. values stay in the notify payload for webhook receivers.
 func quotaNotifyContent(lang string, notifyType string, prompt string, remaining string) (string, []any) {
 	switch notifyType {
+	case "", dto.NotifyTypeEmail:
+		return lowQuotaMail(lang, remaining), nil
 	case dto.NotifyTypeBark:
 		// Bark推送使用简短文本，不支持HTML
 		return i18n.Translate(lang, i18n.MsgNotifyQuotaLowBark, map[string]any{"Prompt": prompt, "Quota": remaining}), []any{prompt, remaining}

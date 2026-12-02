@@ -28,6 +28,7 @@ const (
 
 const (
 	StreamUpstreamResultNone            StreamUpstreamResult = ""
+	StreamUpstreamResultUnobserved      StreamUpstreamResult = "unobserved"
 	StreamUpstreamResultTerminalSuccess StreamUpstreamResult = "terminal_success"
 	StreamUpstreamResultProtocolFailure StreamUpstreamResult = "protocol_failure"
 	StreamUpstreamResultUsageMissing    StreamUpstreamResult = "usage_missing"
@@ -146,13 +147,19 @@ func (s *StreamStatus) IsUsageComplete() bool {
 	return s.usageComplete
 }
 
+// FinalizeUpstreamUsage is called after the upstream reader has stopped.
+// Until then an empty result may still be replaced by a protocol terminal.
 func (s *StreamStatus) FinalizeUpstreamUsage() StreamUpstreamResult {
 	if s == nil {
 		return StreamUpstreamResultNone
 	}
 	s.upstreamMu.Lock()
 	defer s.upstreamMu.Unlock()
-	if s.upstreamResult == StreamUpstreamResultTerminalSuccess && !s.usageComplete {
+	switch {
+	case s.upstreamResult == StreamUpstreamResultNone && s.EndReason == StreamEndReasonClientGone:
+		s.upstreamResult = StreamUpstreamResultUnobserved
+		s.upstreamError = errors.New("client disconnected without a recorded upstream stream outcome")
+	case s.upstreamResult == StreamUpstreamResultTerminalSuccess && !s.usageComplete:
 		s.upstreamResult = StreamUpstreamResultUsageMissing
 		s.upstreamError = fmt.Errorf("terminal stream response did not contain complete upstream usage")
 	}

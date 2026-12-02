@@ -992,6 +992,34 @@ func TestNotificationEmailTemplatesPreserveSecurityContentAndBlockActiveMarkup(t
 	_, err = RenderEmailTemplate(EmailNotice, "title\r\nBcc: attacker@example.com", "body")
 	require.Error(t, err)
 }
+func TestEmailBriefRendersSummaryAndKeepsDiagnosticsBehindDisclosure(t *testing.T) {
+	brief := EmailBrief{
+		Summary:     "Failures in the last five minutes",
+		Metrics:     []EmailMetric{{Label: "Requests", Value: "358"}},
+		ActionLabel: "View request logs", ActionURL: "https://gateway.example/logs?from=12&to=18",
+		Details: []EmailDetail{{Label: "Sample request", Text: "<script>alert(1)</script>\nsecond line"}},
+	}
+	body, err := RenderEmailTemplate(EmailEmergencyAlert, "239 failed calls", brief.HTML())
+	require.NoError(t, err)
+	before, details, found := strings.Cut(body, "<details")
+	require.True(t, found)
+	assert.Contains(t, before, "Failures in the last five minutes")
+	assert.Contains(t, before, "358")
+	assert.Contains(t, before, `href="https://gateway.example/logs?from=12&amp;to=18"`)
+	assert.NotContains(t, before, "second line")
+	assert.Contains(t, details, "Sample request</summary>")
+	assert.Contains(t, details, "&lt;script&gt;alert(1)&lt;/script&gt;")
+	assert.NotContains(t, details, "<script>")
+	assert.NotContains(t, body, "ZgotmplZ")
+
+	brief.ActionURL = "javascript:alert(1)"
+	brief.Details = nil
+	body, err = RenderEmailTemplate(EmailAccountSummary, "Daily usage", brief.HTML())
+	require.NoError(t, err)
+	assert.NotContains(t, body, "View request logs")
+	assert.NotContains(t, body, "<details")
+}
+
 func TestNotificationEmailTemplateReachesSMTPThroughBothSendAPIs(t *testing.T) {
 	for _, configured := range []bool{false, true} {
 		t.Run(fmt.Sprint("configured=", configured), func(t *testing.T) {

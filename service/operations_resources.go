@@ -96,15 +96,21 @@ type operationsAlertState struct {
 	Announced     bool
 }
 type operationsAlert struct {
-	Key      string
-	Subject  string
-	Content  string
-	Recovery bool
+	Key            string
+	Recovery       bool
+	ObservedAt     time.Time
+	WindowStart    time.Time
+	Since          time.Time
+	Requests       int64
+	Failures       int64
+	Value          float64
+	Threshold      float64
+	ResourceDetail string
 }
 
 // Evaluate consumes valid, fresh, consecutive samples. Delivery acknowledgement
 // is separate, so queue pressure or SMTP failure does not mark an alert sent.
-func (s *operationsAlertState) evaluate(now time.Time, key string, value float64, valid bool, trigger, recovery float64, hold time.Duration, detail string) *operationsAlert {
+func (s *operationsAlertState) evaluate(now time.Time, key string, value float64, valid bool, trigger, recovery float64, hold time.Duration) *operationsAlert {
 	if !valid || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 100 {
 		s.Since, s.RecoverySince, s.LastSample = time.Time{}, time.Time{}, time.Time{}
 		return nil
@@ -122,7 +128,7 @@ func (s *operationsAlertState) evaluate(now time.Time, key string, value float64
 			s.Active = true
 		}
 		if s.Active && (s.LastSent.IsZero() || now.Sub(s.LastSent) >= time.Hour) {
-			return &operationsAlert{Key: key, Subject: "Resource alert / 资源告警", Content: fmt.Sprintf("%s %.1f%% >= %.1f%%; since %s; %s", key, value, trigger, s.Since.Format(time.RFC3339), detail)}
+			return &operationsAlert{Key: key, ObservedAt: now, Since: s.Since, Value: value, Threshold: trigger}
 		}
 		return nil
 	}
@@ -141,7 +147,7 @@ func (s *operationsAlertState) evaluate(now time.Time, key string, value float64
 		return nil
 	}
 	if s.Announced {
-		return &operationsAlert{Key: key, Subject: "Resource recovered / 资源恢复", Content: fmt.Sprintf("%s %.1f%% < %.1f%% for 5m; %s", key, value, recovery, detail), Recovery: true}
+		return &operationsAlert{Key: key, Recovery: true, ObservedAt: now, Value: value, Threshold: recovery}
 	}
 	*s = operationsAlertState{LastSample: now}
 	return nil

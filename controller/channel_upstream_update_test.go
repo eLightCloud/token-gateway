@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -546,11 +548,8 @@ func TestBuildUpstreamModelUpdateTaskNotificationContent_OmitOverflowDetails(t *
 	require.NoError(t, i18n.Init())
 	content := buildUpstreamModelUpdateTaskNotificationContent(
 		i18n.LangEn,
-		24,
-		12,
-		56,
-		21,
-		9,
+		false,
+		upstreamModelUpdateSummary{CheckedChannels: 24, ChangedChannels: 12, DetectedAddModels: 56, DetectedRemoveModels: 21, AutoAddedModels: 9, FailedChannels: 12},
 		[]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
 		channelSummaries,
 		[]string{
@@ -561,7 +560,7 @@ func TestBuildUpstreamModelUpdateTaskNotificationContent_OmitOverflowDetails(t *
 		[]string{
 			"gpt-3.5-turbo", "claude-2.1", "gemini-1.5-pro", "mixtral-8x7b", "qwen-plus", "glm-4",
 			"yi-large", "moonshot-v1", "doubao-lite",
-		},
+		}, nil,
 	)
 
 	require.Contains(t, content, i18n.Translate(i18n.LangEn, i18n.MsgChannelUpstreamUpdateMoreChannels, map[string]any{"Count": 4}))
@@ -572,6 +571,37 @@ func TestBuildUpstreamModelUpdateTaskNotificationContent_OmitOverflowDetails(t *
 		"Ids":   "1, 2, 3, 4, 5, 6, 7, 8, 9, 10",
 	}))
 	require.Contains(t, content, i18n.Translate(i18n.LangEn, i18n.MsgChannelUpstreamUpdateMoreOmitted, map[string]any{"Count": 2}))
+}
+
+func TestChannelNotificationEmailsShowCountsAndFoldDetails(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	channel := &model.Channel{Id: 14, Name: "edge <west>"}
+	var run channelTestSummary
+	run.recordResult(channel, nil, nil)
+	run.recordResult(channel, nil, errors.New("channel test is not supported"))
+	run.recordResult(channel, types.NewOpenAIError(errors.New("provider response"), types.ErrorCodeBadResponse, http.StatusBadGateway), nil)
+	subject, body := run.notification("zh-CN", true)
+	assert.Equal(t, "渠道检测：已测 3 个，2 个失败", subject)
+	overview, details, found := strings.Cut(body, "<details>")
+	require.True(t, found)
+	assert.Contains(t, overview, "1 个通过，2 个失败")
+	assert.NotContains(t, overview, "edge")
+	assert.Contains(t, details, "#14 edge &lt;west&gt;")
+	assert.Contains(t, details, "channel test is not supported")
+	assert.Contains(t, details, "HTTP 502")
+	_, plain := run.notification("zh-CN", false)
+	assert.Equal(t, "所有通道测试已完成", plain)
+
+	body = buildUpstreamModelUpdateTaskNotificationContent(i18n.LangEn, true, upstreamModelUpdateSummary{CheckedChannels: 3, ChangedChannels: 1, DetectedAddModels: 1, FailedChannels: 1},
+		[]int{14}, []upstreamModelUpdateChannelSummary{{ChannelName: "edge <east>", AddCount: 1}},
+		[]string{"test-model"}, nil, []string{"#14 edge <west> — timeout"})
+	overview, details, found = strings.Cut(body, "<details>")
+	require.True(t, found)
+	assert.Contains(t, overview, "3 channels checked, 1 changed")
+	assert.NotContains(t, overview, "edge")
+	assert.Contains(t, details, "edge &lt;east&gt;")
+	assert.Contains(t, details, "test-model")
+	assert.Contains(t, details, "#14 edge &lt;west&gt; — timeout")
 }
 
 func TestShouldSendUpstreamModelUpdateNotification(t *testing.T) {
