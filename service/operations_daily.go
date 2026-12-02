@@ -482,33 +482,16 @@ func sendOperationsDaily(ctx context.Context, day string) (int, error) {
 			}
 			row.Recipient, row.Subject, row.Body = recipient, subject, body
 		}
-		claimed := model.DB.WithContext(ctx).Model(&model.OperationsDelivery{}).Where(&model.OperationsDelivery{Key: row.Key, Status: row.Status}).Where("attempts = ?", row.Attempts).Updates(map[string]any{"status": "sending", "attempts": row.Attempts + 1, "updated_at": time.Now().Unix(), "recipient": row.Recipient, "subject": row.Subject, "body": row.Body, "template_version": model.OperationsTemplateVersion})
-		if claimed.Error != nil {
-			return sent, claimed.Error
-		}
-		if claimed.RowsAffected != 1 {
-			continue
-		}
 		kind := common.EmailAccountSummary
 		if row.Kind == "admin" {
 			kind = common.EmailOperationsReport
 		}
-		report, err := operations.send(ctx, row.Subject, row.Recipient, row.Body, kind)
-		status := "accepted"
-		if err != nil {
-			status = "failed"
-		}
-		if report.Code == "EMAIL_DELIVERY_UNKNOWN" {
-			status = "unknown"
-		}
-		if err == nil {
+		accepted, err := submitOperationsDelivery(ctx, row, kind)
+		if accepted {
 			sent++
 		}
-		saveCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		saveErr := model.DB.WithContext(saveCtx).Model(&model.OperationsDelivery{}).Where(&model.OperationsDelivery{Key: row.Key, Status: "sending"}).Updates(map[string]any{"status": status, "reason": operationsDeliveryReason(report), "updated_at": time.Now().Unix(), "next_attempt": time.Now().Add(5 * time.Minute).Unix()}).Error
-		cancel()
-		if saveErr != nil {
-			return sent, saveErr
+		if err != nil {
+			return sent, err
 		}
 	}
 	return sent, nil

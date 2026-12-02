@@ -18,6 +18,7 @@ var operationsLocation = common.BeijingBillingLocation
 
 type operationsConfig struct {
 	Settings  model.OperationsSettings
+	Digest    model.OrganizationDigestSettings
 	Mail      common.EmailDeliveryConfig
 	MailReady bool
 }
@@ -191,6 +192,17 @@ func RefreshOperationsNotifications(ctx context.Context) error {
 		mail, err = model.LoadOperationsMailConfig(ctx)
 	}
 	config.Mail, config.MailReady = mail, err == nil && mail.Options.Validate() == nil && (mail.Options.AuthMode != common.EmailAuthMicrosoft || mail.Options.Microsoft.ClientSecret != "")
+	if config.MailReady {
+		err = model.ProvisionOrganizationDigest(ctx, mail.Options)
+		if err != nil {
+			common.SysError(common.LogText("organization usage digest schedule could not be initialized"))
+		}
+	}
+	if digest, err := model.LoadOrganizationDigestSettings(ctx); err == nil {
+		config.Digest = digest
+	} else {
+		common.SysError(common.LogText("organization usage digest settings unavailable"))
+	}
 	operations.config.Store(config)
 	operations.nextDailyCheck.Store(0)
 	if settings.DailyEnabled || settings.EmergencyEnabled {
@@ -214,6 +226,7 @@ func (r *operationsRuntime) send(ctx context.Context, subject, recipient, body s
 func StartOperationsNotifications() {
 	operationsOnce.Do(func() {
 		RegisterSystemTaskHandler(operationsDailyHandler{})
+		RegisterSystemTaskHandler(organizationDigestHandler{})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = RefreshOperationsNotifications(ctx)
 		cancel()

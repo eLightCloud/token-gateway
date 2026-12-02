@@ -26,7 +26,12 @@ func GetOperationsNotifications(c *gin.Context) {
 		return
 	}
 	if scope == "settings" {
-		common.ApiSuccess(c, gin.H{"settings": settings, "runtime": service.OperationsNotificationStatus()})
+		digest, err := model.LoadOrganizationDigestSettings(ctx)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"settings": settings, "runtime": service.OperationsNotificationStatus(), "organization_digest": digest})
 		return
 	}
 	var deliveries []model.OperationsDelivery
@@ -86,8 +91,10 @@ func RetryOperationsDelivery(c *gin.Context) {
 	}
 	// Explicit human retry may include an unknown DATA outcome. Accepted mail is
 	// never eligible; retries are restricted to today's report period.
-	day := time.Now().In(common.BeijingBillingLocation).AddDate(0, 0, -1).Format("2006-01-02")
-	result := model.DB.WithContext(ctx).Model(&model.OperationsDelivery{}).Where(&model.OperationsDelivery{Key: key, Day: day}).Where("kind IN ?", []string{"account", "admin"}).Where("status IN ?", []string{"failed", "unknown", "preview"}).Updates(map[string]any{"status": "pending", "attempts": 0, "next_attempt": 0, "reason": "manual_retry", "updated_at": time.Now().Unix()})
+	now := time.Now().In(common.BeijingBillingLocation)
+	result := model.DB.WithContext(ctx).Model(&model.OperationsDelivery{}).Where(&model.OperationsDelivery{Key: key}).
+		Where("((day = ? AND kind IN ?) OR (day = ? AND kind = ?))", now.AddDate(0, 0, -1).Format(time.DateOnly), []string{"account", "admin"}, now.Format(time.DateOnly), model.OrganizationDigestKind).
+		Where("status IN ?", []string{"failed", "unknown", "preview"}).Updates(map[string]any{"status": "pending", "attempts": 0, "next_attempt": 0, "reason": "manual_retry", "updated_at": now.Unix()})
 	if result.Error != nil {
 		common.ApiError(c, result.Error)
 		return

@@ -40,6 +40,7 @@ import {
   SettingsForm,
   SettingsSwitchField,
 } from '../components/settings-form-layout'
+import { SettingsPageProvider } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import {
   type OperationsResponse,
@@ -48,6 +49,7 @@ import {
   saveOperations,
 } from './api'
 import { OperationsDeliveries } from './operations-deliveries'
+import { OrganizationDigestForm } from './organization-digest-form'
 
 const schema = z.object({
   daily_enabled: z.boolean(),
@@ -76,7 +78,17 @@ export function OperationsSettingsSection() {
       />
     )
   }
-  return <OperationsForm data={query.data} />
+  return (
+    <SettingsPageProvider actionsContainer={null} suppressSectionHeader={false}>
+      {query.data.organization_digest && (
+        <OrganizationDigestForm
+          settings={query.data.organization_digest}
+          mailReady={query.data.runtime.mail_ready}
+        />
+      )}
+      <OperationsForm data={query.data} />
+    </SettingsPageProvider>
+  )
 }
 
 function OperationsForm(props: { data: OperationsResponse }) {

@@ -19,6 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+export type OrganizationDigestSettings = {
+  enabled: boolean
+  recipient: string
+  send_at: string
+}
+
 export type OperationsSettings = {
   daily_enabled: boolean
   emergency_enabled: boolean
@@ -37,6 +43,7 @@ export type OperationsDelivery = {
 }
 export type OperationsResponse = {
   settings: OperationsSettings
+  organization_digest?: OrganizationDigestSettings
   runtime: { mail_ready: boolean; paused: boolean }
 }
 type Response<T> = { success: boolean; data: T; message?: string }
@@ -68,6 +75,15 @@ export async function getOperationsDeliveries(
 export async function saveOperations(settings: OperationsSettings) {
   const response = await api.put<Response<OperationsSettings>>(
     '/api/option/operations',
+    settings
+  )
+  return requireServerSuccess(response.data).data
+}
+export async function saveOrganizationDigest(
+  settings: OrganizationDigestSettings
+) {
+  const response = await api.put<Response<OrganizationDigestSettings>>(
+    '/api/option/operations/organization-digest',
     settings
   )
   return requireServerSuccess(response.data).data

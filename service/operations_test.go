@@ -126,6 +126,26 @@ func TestOperationsAdminMailSummaryAndDetail(t *testing.T) {
 	assert.Contains(t, details, "未记录模型")
 	assert.Contains(t, details, "example&lt;request&gt;")
 }
+
+func TestOrganizationDigestKeepsAllMembersAcrossEmailParts(t *testing.T) {
+	group := model.OrganizationDigestGroup{Name: "R&D"}
+	for i := range 400 {
+		group.Members = append(group.Members, model.OrganizationDigestMember{Name: fmt.Sprintf("member-%03d", i)})
+	}
+	pages := organizationDigestMail(&model.OrganizationDigest{At: time.Now(), Groups: []model.OrganizationDigestGroup{group}})
+	require.Greater(t, len(pages), 1)
+	var members int
+	for index, page := range pages {
+		body, err := common.RenderEmailTemplate(common.EmailOperationsReport, page.Subject, page.Body)
+		require.NoError(t, err)
+		assert.Less(t, len(page.Body), 64<<10)
+		assert.Contains(t, body, "R&amp;D")
+		assert.Contains(t, page.Subject, fmt.Sprintf("(%d/%d)", index+1, len(pages)))
+		members += strings.Count(body, "member-")
+	}
+	assert.Equal(t, len(group.Members), members)
+	assert.Contains(t, pages[len(pages)-1].Body, "member-399")
+}
 func TestOperationsCounterSnapshotsAreBoundedAndFinalOnly(t *testing.T) {
 	runtime := newOperationsRuntime()
 	runtime.config.Store(&operationsConfig{Settings: model.OperationsSettings{DailyEnabled: true}})
@@ -195,7 +215,7 @@ func TestOperationsDatabaseMatrix(t *testing.T) {
 			common.SetDatabaseTypes(kind, kind)
 			t.Cleanup(func() { model.DB, model.LOG_DB = savedDB, savedLog; common.SetDatabaseTypes(mainKind, logKind) })
 			// Representative existing schema/data before the additive migration.
-			for _, table := range []any{&model.OperationsCounter{}, &model.OperationsDay{}, &model.OperationsAccount{}, &model.OperationsDelivery{}, &model.UserSubscription{}, &model.Log{}, &model.User{}, &model.Option{}} {
+			for _, table := range []any{&model.OperationsCounter{}, &model.OperationsDay{}, &model.OperationsAccount{}, &model.OperationsDelivery{}, &model.UserSubscription{}, &model.Log{}, &model.User{}, &model.Option{}, &model.OrganizationMember{}, &model.Organization{}} {
 				require.NoError(t, db.Migrator().DropTable(table))
 			}
 			require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSubscription{}, &model.Option{}, &model.Log{}, &model.SystemTask{}, &model.Channel{}))
@@ -278,6 +298,7 @@ func TestOperationsDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Model(&model.OperationsDelivery{}).Where(&model.OperationsDelivery{Key: "expired"}).Count(&count).Error)
 			assert.Zero(t, count)
 			verifyOperationsCapacitySkipping(t, db)
+			verifyOrganizationDigest(t)
 			var version string
 			require.NoError(t, db.Raw(map[string]string{"sqlite": "SELECT sqlite_version()", "mysql": "SELECT VERSION()", "postgres": "SHOW server_version"}[dialect]).Scan(&version).Error)
 			t.Logf("%s %s: migration twice, existing data, settings, aggregate boundary, preview, snapshot/delivery dedup, interrupted claim and capacity skipping passed", dialect, version)
@@ -441,7 +462,7 @@ func TestOperationsIndependentClickHouseLogAggregate(t *testing.T) {
 	})
 	require.NoError(t, model.MigrateOperations(mainDB))
 	require.NoError(t, logDB.Exec("DROP TABLE IF EXISTS logs").Error)
-	require.NoError(t, logDB.Exec("CREATE TABLE logs (user_id Int64, type Int32, created_at Int64, quota Int64, billing_source String) ENGINE=MergeTree ORDER BY (created_at,user_id)").Error)
+	require.NoError(t, logDB.Exec("CREATE TABLE logs (user_id Int64, type Int32, created_at Int64, quota Int64, billing_source String, prompt_tokens Int64, completion_tokens Int64, token_id Int64, token_name String, content String) ENGINE=MergeTree ORDER BY (created_at,user_id)").Error)
 	day, start, end := operationsDayWindow(time.Now())
 	require.NoError(t, logDB.Exec("INSERT INTO logs (user_id,type,created_at,quota,billing_source) VALUES (?,?,?,?,?)", 1, model.LogTypeConsume, start.Unix()+1, 123, "wallet").Error)
 	state := model.OperationsDay{Day: day}
@@ -450,6 +471,111 @@ func TestOperationsIndependentClickHouseLogAggregate(t *testing.T) {
 	var account model.OperationsAccount
 	require.NoError(t, mainDB.First(&account).Error)
 	assert.EqualValues(t, 123, account.Quota)
+	verifyOrganizationDigest(t)
+}
+
+func verifyOrganizationDigest(t *testing.T) {
+	t.Helper()
+	previousScale := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = previousScale })
+	ctx, db := t.Context(), model.DB
+	require.NoError(t, db.AutoMigrate(&model.Organization{}, &model.OrganizationMember{}, &model.User{}, &model.Option{}, &model.HeavyStatsPermit{}))
+	sender := common.EmailDeliveryOptions{AuthMode: common.EmailAuthMicrosoft, Microsoft: common.MicrosoftEmailSettings{TenantID: "11efbf8b-597a-472f-a9bb-64364c05af26", ClientID: "fa8cfd57-4330-4334-9612-74f1d9c0538a", Mailbox: "other@example.test"}}
+	require.NoError(t, model.ProvisionOrganizationDigest(ctx, sender))
+	initial, err := model.LoadOrganizationDigestSettings(ctx)
+	require.NoError(t, err)
+	assert.False(t, initial.Enabled)
+	sender.Microsoft.Mailbox = "contact@elightcloud.com"
+	require.NoError(t, model.ProvisionOrganizationDigest(ctx, sender))
+	initial, err = model.LoadOrganizationDigestSettings(ctx)
+	require.NoError(t, err)
+	assert.True(t, initial.Enabled)
+	assert.Equal(t, "xiexingyu@elightcloud.com.cn", initial.Recipient)
+	initial.Enabled = false
+	require.NoError(t, model.SaveOrganizationDigestSettings(ctx, initial))
+	require.NoError(t, model.ProvisionOrganizationDigest(ctx, sender))
+	saved, err := model.LoadOrganizationDigestSettings(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, initial, saved)
+	org := model.Organization{Name: "Engineering <West>"}
+	second := model.Organization{Name: "Design"}
+	require.NoError(t, db.Create(&org).Error)
+	require.NoError(t, db.Create(&second).Error)
+	// Tuesday is also the first of a month. Monday belongs to the week only.
+	at := time.Date(2026, 12, 1, 21, 0, 0, 0, operationsLocation)
+	monday := at.AddDate(0, 0, -1).Add(-21 * time.Hour).Unix()
+	user := model.User{Username: "digest-member", AffCode: "digest1", Quota: 123456}
+	quiet := model.User{Username: "digest-idle", AffCode: "digest2", Quota: 500000}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, db.Create(&quiet).Error)
+	moved := monday + 12*3600
+	require.NoError(t, db.Create(&[]model.OrganizationMember{
+		{OrganizationId: org.Id, UserId: user.Id, JoinedAt: monday + 100, BillingStartAt: monday, LeftAt: moved},
+		{OrganizationId: second.Id, UserId: user.Id, JoinedAt: moved},
+		{OrganizationId: org.Id, UserId: quiet.Id, JoinedAt: monday},
+	}).Error)
+	for _, item := range []struct {
+		when                     int64
+		kind, prompt, completion int
+		label                    string
+	}{
+		{monday - 1, model.LogTypeConsume, 100, 0, ""},
+		{monday, model.LogTypeConsume, 3, 2, ""},
+		{moved, model.LogTypeConsume, 6, 1, ""},
+		{at.Unix(), model.LogTypeConsume, 8, 3, ""},
+		{at.Unix() + 1, model.LogTypeConsume, 100, 0, ""},
+		{at.Unix(), model.LogTypeError, 100, 0, ""},
+		{at.Unix(), model.LogTypeConsume, 100, 0, "Model test"},
+	} {
+		require.NoError(t, model.LOG_DB.Exec("INSERT INTO logs (user_id,created_at,type,prompt_tokens,completion_tokens,token_name,content,quota) VALUES (?,?,?,?,?,?,?,?)",
+			user.Id, item.when, item.kind, item.prompt, item.completion, item.label, item.label, 999).Error)
+	}
+	report, err := model.ReadOrganizationDigest(ctx, at)
+	require.NoError(t, err)
+	assert.EqualValues(t, 11, report.Today)
+	assert.EqualValues(t, 23, report.Week)
+	assert.EqualValues(t, 11, report.Month)
+	assert.Equal(t, "623456", report.Balance.String())
+	require.Len(t, report.Groups, 2)
+	require.Len(t, report.Groups[0].Members, 2)
+	assert.False(t, report.Groups[0].Members[0].Current)
+	assert.EqualValues(t, 5, report.Groups[0].Members[0].Week)
+	assert.Equal(t, "500000", report.Groups[0].Balance.String())
+	assert.EqualValues(t, 0, report.Groups[0].Members[1].Month)
+	assert.EqualValues(t, 18, report.Groups[1].Week)
+	nextWeek, err := model.ReadOrganizationDigest(ctx, at.AddDate(0, 0, 6))
+	require.NoError(t, err)
+	assert.Zero(t, nextWeek.Today)
+	assert.Zero(t, nextWeek.Week)
+	assert.EqualValues(t, 111, nextWeek.Month)
+	settings := model.OrganizationDigestSettings{Enabled: true, Recipient: "digest@example.test", SendAt: "21:00"}
+	require.NoError(t, model.SaveOrganizationDigestSettings(ctx, settings))
+	settings.Recipient = "bad;address"
+	require.Error(t, model.SaveOrganizationDigestSettings(ctx, settings))
+	messages := make(chan string, 2)
+	mail, calls := operationsSMTPFixture(t, "accepted", messages)
+	previous := operations.config.Swap(&operationsConfig{MailReady: true, Mail: mail})
+	t.Cleanup(func() { operations.config.Store(previous) })
+	sent, err := runOrganizationDigest(ctx, "digest", "digest-test", at.Add(-time.Second))
+	require.NoError(t, err)
+	assert.Zero(t, sent)
+	sent, err = runOrganizationDigest(ctx, "digest", "digest-test", at)
+	require.NoError(t, err)
+	require.Equal(t, 1, sent)
+	var row model.OperationsDelivery
+	require.NoError(t, db.Where("kind = ?", model.OrganizationDigestKind).First(&row).Error)
+	assert.Equal(t, "accepted", row.Status)
+	assert.Equal(t, "digest@example.test", row.Recipient)
+	assert.Contains(t, row.Body, "Engineering &lt;West&gt;")
+	assert.Contains(t, row.Body, "digest-idle")
+	assert.Contains(t, row.Body, ">1.25</b>", "total balance rounds to cents")
+	assert.Contains(t, row.Body, ">1.00</th>", "organization subtotal includes trailing zeros")
+	assert.Contains(t, row.Body, ">0.25</td>", "member balance rounds to cents")
+	sent, err = runOrganizationDigest(ctx, "digest", "digest-test", at.Add(time.Minute))
+	require.NoError(t, err)
+	assert.Zero(t, sent)
+	assert.EqualValues(t, 1, calls.Load())
 }
 
 func TestOperationsUpgradeFromReleasedSchema(t *testing.T) {

@@ -55,6 +55,9 @@ func (brief EmailBrief) HTML() string {
 // Mail clients frequently discard <style>. Only these template-owned styles
 // are applied to body fragments; caller-supplied styles never pass through.
 var emailBodyStyles = map[string]string{
+	"digest-grid":   "width:100%;border-collapse:collapse;margin:0 0 20px;font-size:13px;line-height:1.45",
+	"digest-name":   "padding:7px 4px;text-align:left;border-bottom:1px solid #d8e1e4;overflow-wrap:anywhere",
+	"digest-number": "padding:7px 4px;text-align:right;border-bottom:1px solid #d8e1e4;font-variant-numeric:tabular-nums",
 	"brief-summary": "margin:0 0 20px;color:#344452;font-size:16px;line-height:1.65",
 	"brief-metrics": "width:100%;table-layout:fixed;border-collapse:collapse;margin:0 0 20px",
 	"brief-cell":    "vertical-align:top;padding:14px 12px;border:1px solid #d8e1e4;background:#f5f8f8;text-align:left",

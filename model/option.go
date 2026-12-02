@@ -268,6 +268,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if strings.EqualFold(strings.TrimSpace(key), organizationDigestOption) {
+		return common.NewMessage("Use the organization usage digest settings to update this option")
+	}
 	if _, managed, err := model_visibility.NormalizeOption(key, value); managed {
 		return err
 	}

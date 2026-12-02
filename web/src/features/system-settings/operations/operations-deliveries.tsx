@@ -112,7 +112,9 @@ export function OperationsDeliveries() {
   }
   const preview = selected
     ? new DOMParser().parseFromString(
-        selected.body.replaceAll(/<\/(p|h2)>/g, '\n'),
+        selected.body
+          .replaceAll(/<\/(td|th)>/g, '$&\t')
+          .replaceAll(/<\/(tr|p|h2)>/g, '$&\n'),
         'text/html'
       ).body.textContent
     : ''
@@ -161,7 +163,14 @@ export function OperationsDeliveries() {
               )}
               {deliveries.map((delivery) => (
                 <TableRow key={delivery.key}>
-                  <TableCell>{delivery.day}</TableCell>
+                  <TableCell>
+                    {delivery.day}
+                    {delivery.kind === 'organization_digest' && (
+                      <p className='text-muted-foreground text-xs'>
+                        {t('Daily organization usage report')}
+                      </p>
+                    )}
+                  </TableCell>
                   <TableCell className='max-w-56 truncate'>
                     {delivery.recipient || t('Unavailable')}
                   </TableCell>
@@ -219,9 +228,15 @@ export function OperationsDeliveries() {
           if (!open) setRetry(null)
         }}
         title={t('Retry notification')}
-        desc={t(
-          'An unknown delivery may already have reached the recipient. Retry only after checking. Preview mode never sends daily email.'
-        )}
+        desc={
+          retry?.kind === 'organization_digest'
+            ? t(
+                'Check the recipient’s inbox before retrying a delivery with unknown status.'
+              )
+            : t(
+                'An unknown delivery may already have reached the recipient. Retry only after checking. Preview mode never sends daily email.'
+              )
+        }
         isLoading={resend.isPending}
         handleConfirm={() => {
           if (retry) resend.mutate(retry.key)

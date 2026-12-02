@@ -30,6 +30,7 @@ import {
   getOperationsDeliveries,
   retryOperationsDelivery,
   saveOperations,
+  saveOrganizationDigest,
 } from '../api'
 import { OperationsSettingsSection } from '../settings-section'
 
@@ -39,6 +40,7 @@ vi.mock('../api', () => ({
   getOperations: vi.fn(),
   getOperationsDeliveries: vi.fn(),
   saveOperations: vi.fn(),
+  saveOrganizationDigest: vi.fn(),
   retryOperationsDelivery: vi.fn(),
 }))
 let data: OperationsResponse
@@ -53,10 +55,18 @@ beforeEach(async () => {
       recipients: '',
     },
     runtime: { mail_ready: true, paused: false },
+    organization_digest: {
+      enabled: false,
+      recipient: 'admin@example.com',
+      send_at: '21:00',
+    },
   }
   vi.mocked(getOperations).mockImplementation(async () => data)
   vi.mocked(getOperationsDeliveries).mockResolvedValue({ items: [], total: 0 })
   vi.mocked(saveOperations).mockImplementation(async (settings) => settings)
+  vi.mocked(saveOrganizationDigest).mockImplementation(
+    async (settings) => settings
+  )
   vi.mocked(retryOperationsDelivery).mockResolvedValue(null)
 })
 function renderSettings() {
@@ -70,6 +80,41 @@ function renderSettings() {
   )
 }
 describe('Operations notification settings', () => {
+  it('validates the report recipient and saves its schedule independently', async () => {
+    const user = userEvent.setup()
+    renderSettings()
+    await user.click(
+      await screen.findByRole('switch', {
+        name: 'Email the administrator daily',
+      })
+    )
+    const email = screen.getByLabelText('Report recipient')
+    await user.clear(email)
+    await user.type(email, 'invalid')
+    await user.click(
+      screen.getByRole('button', { name: 'Save report settings' })
+    )
+    expect(
+      await screen.findByText('Invalid administrator email address')
+    ).toBeVisible()
+    expect(saveOrganizationDigest).not.toHaveBeenCalled()
+    await user.clear(email)
+    await user.type(email, 'finance@example.com')
+    await user.click(
+      screen.getByRole('button', { name: 'Save report settings' })
+    )
+    await waitFor(() =>
+      expect(saveOrganizationDigest).toHaveBeenCalledWith(
+        {
+          enabled: true,
+          recipient: 'finance@example.com',
+          send_at: '21:00',
+        },
+        expect.anything()
+      )
+    )
+    expect(saveOperations).not.toHaveBeenCalled()
+  })
   it('keeps daily and emergency email independently disabled until saved', async () => {
     const user = userEvent.setup()
     renderSettings()
