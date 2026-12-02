@@ -80,6 +80,10 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 	if task.Status != model.TaskStatusSuccess {
+		if _, failure := service.PublicVideoTask(c, task); failure != nil {
+			videoProxyError(c, http.StatusBadRequest, failure.Code, failure.Message)
+			return
+		}
 		videoProxyError(c, http.StatusBadRequest, "invalid_request_error",
 			fmt.Sprintf("Task is not completed yet, current status: %s", task.Status))
 		return
@@ -309,6 +313,12 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 500 && (c.FullPath() == "/v1/videos/:task_id/content" || c.Param("artifact_key") == "video") {
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, common.LocalLogContentLimit))
+		logger.LogError(c, common.LogText("video content upstream returned HTTP %d: %s", resp.StatusCode, common.MaskSensitiveInfo(string(detail), descriptor.URL)))
+		return &taskMediaProxyError{status: resp.StatusCode, code: service.VideoUpstreamError,
+			message: service.VideoUpstreamFailureMessage(c, service.VideoUpstreamError, c.GetString(common.RequestIdKey))}
+	}
 	if seedanceHead {
 		if err := normalizeSeedanceVideoHeadProbe(resp); err != nil {
 			return err

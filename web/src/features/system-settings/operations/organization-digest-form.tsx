@@ -100,7 +100,7 @@ export function OrganizationDigestForm(props: {
                   disabled={save.isPending}
                   label={t('Email the administrator daily')}
                   description={t(
-                    'Show token usage for today, this week and this month, plus wallet balances, by organization and member.'
+                    'Show daily token usage, spending for today, this week and this month, and wallet balances by organization and member.'
                   )}
                 />
               )}

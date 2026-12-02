@@ -128,6 +128,9 @@ func TestOperationsAdminMailSummaryAndDetail(t *testing.T) {
 }
 
 func TestOrganizationDigestKeepsAllMembersAcrossEmailParts(t *testing.T) {
+	previousLanguage := common.DefaultLanguage
+	common.DefaultLanguage = "zh-CN"
+	t.Cleanup(func() { common.DefaultLanguage = previousLanguage })
 	group := model.OrganizationDigestGroup{Name: "R&D"}
 	for i := range 400 {
 		group.Members = append(group.Members, model.OrganizationDigestMember{Name: fmt.Sprintf("member-%03d", i)})
@@ -140,6 +143,11 @@ func TestOrganizationDigestKeepsAllMembersAcrossEmailParts(t *testing.T) {
 		require.NoError(t, err)
 		assert.Less(t, len(page.Body), 64<<10)
 		assert.Contains(t, body, "R&amp;D")
+		for _, label := range []string{"今日 Token", "今日消费（USD）", "本周消费（USD）", "本月消费（USD）", "余额（USD）"} {
+			assert.Equal(t, 2, strings.Count(body, ">"+label+"<"), "summary and table header on each page: %s", label)
+		}
+		assert.NotContains(t, body, "本周 Token")
+		assert.NotContains(t, body, "本月 Token")
 		assert.Contains(t, page.Subject, fmt.Sprintf("(%d/%d)", index+1, len(pages)))
 		members += strings.Count(body, "member-")
 	}
@@ -464,7 +472,7 @@ func TestOperationsIndependentClickHouseLogAggregate(t *testing.T) {
 	require.NoError(t, logDB.Exec("DROP TABLE IF EXISTS logs").Error)
 	require.NoError(t, logDB.Exec("CREATE TABLE logs (user_id Int64, type Int32, created_at Int64, quota Int64, billing_source String, prompt_tokens Int64, completion_tokens Int64, token_id Int64, token_name String, content String) ENGINE=MergeTree ORDER BY (created_at,user_id)").Error)
 	day, start, end := operationsDayWindow(time.Now())
-	require.NoError(t, logDB.Exec("INSERT INTO logs (user_id,type,created_at,quota,billing_source) VALUES (?,?,?,?,?)", 1, model.LogTypeConsume, start.Unix()+1, 123, "wallet").Error)
+	require.NoError(t, logDB.Exec("INSERT INTO logs (user_id,type,created_at,quota,billing_source) VALUES (?,?,?,?,?)", 1099, model.LogTypeConsume, start.Unix()+1, 123, "wallet").Error)
 	state := model.OperationsDay{Day: day}
 	require.NoError(t, mainDB.Create(&state).Error)
 	require.NoError(t, prepareOperationsDay(context.Background(), &state, start, end))
@@ -516,39 +524,43 @@ func verifyOrganizationDigest(t *testing.T) {
 		{OrganizationId: org.Id, UserId: quiet.Id, JoinedAt: monday},
 	}).Error)
 	for _, item := range []struct {
-		when                     int64
-		kind, prompt, completion int
-		label                    string
+		when                            int64
+		kind, prompt, completion, quota int
+		label                           string
 	}{
-		{monday - 1, model.LogTypeConsume, 100, 0, ""},
-		{monday, model.LogTypeConsume, 3, 2, ""},
-		{moved, model.LogTypeConsume, 6, 1, ""},
-		{at.Unix(), model.LogTypeConsume, 8, 3, ""},
-		{at.Unix() + 1, model.LogTypeConsume, 100, 0, ""},
-		{at.Unix(), model.LogTypeError, 100, 0, ""},
-		{at.Unix(), model.LogTypeConsume, 100, 0, "Model test"},
+		{monday - 1, model.LogTypeConsume, 100, 0, 700000, ""},
+		{monday, model.LogTypeConsume, 3, 2, 225500, ""},
+		{moved, model.LogTypeConsume, 0, 0, 510000, ""},
+		{at.Unix(), model.LogTypeConsume, 8, 3, 267500, ""},
+		{at.Unix(), model.LogTypeConsume, 4, 0, 0, ""},
+		{at.Unix() + 1, model.LogTypeConsume, 100, 0, 54000, ""},
+		{at.Unix(), model.LogTypeError, 100, 0, 700000, ""},
+		{at.Unix(), model.LogTypeRefund, 0, 0, 10000, ""},
+		{at.Unix(), model.LogTypeConsume, 100, 0, 700000, "Model test"},
 	} {
 		require.NoError(t, model.LOG_DB.Exec("INSERT INTO logs (user_id,created_at,type,prompt_tokens,completion_tokens,token_name,content,quota) VALUES (?,?,?,?,?,?,?,?)",
-			user.Id, item.when, item.kind, item.prompt, item.completion, item.label, item.label, 999).Error)
+			user.Id, item.when, item.kind, item.prompt, item.completion, item.label, item.label, item.quota).Error)
 	}
 	report, err := model.ReadOrganizationDigest(ctx, at)
 	require.NoError(t, err)
-	assert.EqualValues(t, 11, report.Today)
-	assert.EqualValues(t, 23, report.Week)
-	assert.EqualValues(t, 11, report.Month)
+	assert.EqualValues(t, 15, report.TodayTokens)
+	assert.Equal(t, "267500", report.TodayQuota.String())
+	assert.Equal(t, "1003000", report.WeekQuota.String())
+	assert.Equal(t, "267500", report.MonthQuota.String())
 	assert.Equal(t, "623456", report.Balance.String())
 	require.Len(t, report.Groups, 2)
 	require.Len(t, report.Groups[0].Members, 2)
 	assert.False(t, report.Groups[0].Members[0].Current)
-	assert.EqualValues(t, 5, report.Groups[0].Members[0].Week)
+	assert.Equal(t, "225500", report.Groups[0].Members[0].WeekQuota.String())
 	assert.Equal(t, "500000", report.Groups[0].Balance.String())
-	assert.EqualValues(t, 0, report.Groups[0].Members[1].Month)
-	assert.EqualValues(t, 18, report.Groups[1].Week)
+	assert.True(t, report.Groups[0].Members[1].MonthQuota.IsZero())
+	assert.Equal(t, "777500", report.Groups[1].WeekQuota.String())
 	nextWeek, err := model.ReadOrganizationDigest(ctx, at.AddDate(0, 0, 6))
 	require.NoError(t, err)
-	assert.Zero(t, nextWeek.Today)
-	assert.Zero(t, nextWeek.Week)
-	assert.EqualValues(t, 111, nextWeek.Month)
+	assert.Zero(t, nextWeek.TodayTokens)
+	assert.True(t, nextWeek.TodayQuota.IsZero())
+	assert.True(t, nextWeek.WeekQuota.IsZero())
+	assert.Equal(t, "321500", nextWeek.MonthQuota.String())
 	settings := model.OrganizationDigestSettings{Enabled: true, Recipient: "digest@example.test", SendAt: "21:00"}
 	require.NoError(t, model.SaveOrganizationDigestSettings(ctx, settings))
 	settings.Recipient = "bad;address"
@@ -569,6 +581,9 @@ func verifyOrganizationDigest(t *testing.T) {
 	assert.Equal(t, "digest@example.test", row.Recipient)
 	assert.Contains(t, row.Body, "Engineering &lt;West&gt;")
 	assert.Contains(t, row.Body, "digest-idle")
+	assert.Contains(t, row.Body, ">2.01</b>", "total weekly spend rounds after aggregation")
+	assert.Contains(t, row.Body, ">1.56</th>", "organization weekly spend")
+	assert.Contains(t, row.Body, ">0.54</td>", "member spend rounds half a cent up")
 	assert.Contains(t, row.Body, ">1.25</b>", "total balance rounds to cents")
 	assert.Contains(t, row.Body, ">1.00</th>", "organization subtotal includes trailing zeros")
 	assert.Contains(t, row.Body, ">0.25</td>", "member balance rounds to cents")

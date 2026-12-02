@@ -50,6 +50,7 @@ func GetTask(c *gin.Context) {
 	if createdAt == 0 {
 		createdAt = task.SubmitTime
 	}
+	task, _ = service.PublicVideoTask(c, task)
 	failReason := task.FailReason
 	if task.Status == model.TaskStatusSuccess && taskFailReasonIsLegacyResultURL(task.FailReason) {
 		failReason = ""
@@ -332,6 +333,10 @@ func TaskArtifactContent(c *gin.Context) {
 		return
 	}
 	if task.Status != model.TaskStatusSuccess {
+		if _, failure := service.PublicVideoTask(c, task); failure != nil {
+			writeTaskArtifactError(c, http.StatusConflict, failure.Code, failure.Message)
+			return
+		}
 		writeTaskArtifactError(c, http.StatusConflict, "artifact_not_ready", "Task artifacts are not ready")
 		return
 	}
@@ -440,7 +445,17 @@ func GetUserTask(c *gin.Context) {
 	queryParams := model.SyncTaskQueryParams{Platform: constant.TaskPlatform(c.Query("platform")), TaskID: c.Query("task_id"), Status: c.Query("status"), Action: c.Query("action"), StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	items := model.TaskGetAllUserTask(userID, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
 	pageInfo.SetTotal(int(model.TaskCountAllUserTask(userID, queryParams)))
-	visible, err := resellerVisibleTasks(userID, tasksToDto(items, false, common.RoleCommonUser))
+	publicItems := tasksToDto(items, false, common.RoleCommonUser)
+	publicFailures := make(map[string]string)
+	for index, task := range items {
+		if public, failure := service.PublicVideoTask(c, task); failure != nil {
+			publicFailures[task.TaskID] = failure.Message
+			item := publicItems[index]
+			item.FailReason, item.ResultURL = failure.Message, ""
+			item.Properties = public.Properties
+		}
+	}
+	visible, err := resellerVisibleTasks(userID, publicItems, publicFailures)
 	if err != nil {
 		resellerResponse(c, nil, err)
 		return

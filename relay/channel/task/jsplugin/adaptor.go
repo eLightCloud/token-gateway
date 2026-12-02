@@ -509,6 +509,7 @@ func submitReplyLimit(c *gin.Context) int64 {
 func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (submitted *channel.TaskSubmitResponse, taskErr *dto.TaskError) {
 	started := time.Now()
 	var responseBody any
+	var body []byte
 	var err error
 	streaming := a.submit != nil && a.submit.ResponseType == "sse"
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
@@ -550,7 +551,6 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		// A stream request may get a JSON reply too: a gateway released
 		// before relayed streams reads the vendor's stream on its native
 		// route and answers with one JSON body.
-		var body []byte
 		body, err = io.ReadAll(io.LimitReader(resp.Body, replyLimit+1))
 		if err == nil && int64(len(body)) > replyLimit {
 			err = fmt.Errorf("task submit response exceeds size limit")
@@ -581,6 +581,9 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 			resp.StatusCode,
 			time.Since(started).Milliseconds(),
 		)
+		if service.IsVideoSubmission(c, info) && !eventStream {
+			return nil, service.VideoSubmitParseError(c, resp.StatusCode, body, err)
+		}
 		return nil, service.TaskErrorWrapper(err, "plugin_submit_response_failed", http.StatusBadGateway, common.UpstreamAddresses(c)...)
 	}
 	if err != nil {

@@ -1509,7 +1509,8 @@ func renderTaskPluginQuery(
 			abortTaskPluginRouteError(c, http.StatusNotFound)
 			return
 		}
-		view, viewErr := service.BuildTaskPluginView(task)
+		public, _ := service.PublicVideoTask(c, task)
+		view, viewErr := service.BuildTaskPluginView(public)
 		if viewErr != nil {
 			abortTaskPluginRouteError(c, http.StatusInternalServerError)
 			return
@@ -1659,6 +1660,9 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 		return false
 	}
 	sanitized := sanitizedTaskPluginError(taskErr.StatusCode, taskErr.Message)
+	if taskErr.IsVideoUpstreamError() {
+		sanitized.Code, sanitized.Message = taskErr.Code, taskErr.Message
+	}
 	if requestplugin.Stopped(taskErr) {
 		// A request plugin's stop keeps its code and message, as on chat
 		// routes.
@@ -1677,6 +1681,13 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 			"requestId":  requestID,
 		})
 		if callErr == nil {
+			videoErr, _ := taskErr.Error.(*dto.VideoUpstreamError)
+			if wrapper, ok := body.(map[string]any); ok && videoErr != nil && videoErr.HTTPStatus >= http.StatusBadRequest {
+				if _, wrapped := wrapper["__status"]; wrapped {
+					// Keep the vendor envelope while reporting the real upstream HTTP failure.
+					wrapper["__status"] = sanitized.HTTPStatus
+				}
+			}
 			callErr = WriteNativeReply(c, sanitized.HTTPStatus, body)
 		}
 		if callErr == nil {
@@ -1705,7 +1716,7 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 			sanitized.Code),
 	)
 	message := sanitized.Message
-	if requestID != "" {
+	if requestID != "" && !taskErr.IsVideoUpstreamError() {
 		message = common.MessageWithRequestId(sanitized.Message, requestID)
 	}
 	c.JSON(sanitized.HTTPStatus, &dto.TaskError{

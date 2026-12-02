@@ -77,7 +77,7 @@ func TestRealtimeFetchAppliesChannelHeaderOverrides(t *testing.T) {
 		},
 	}
 
-	tryRealtimeFetch(task, true, false)
+	tryRealtimeFetch(nil, task, true, false)
 
 	require.Len(t, requests, 1)
 	request := <-requests
@@ -123,7 +123,7 @@ func TestRealtimeFetchRefundsTaskItFindsFailed(t *testing.T) {
 	}
 	require.NoError(t, database.Create(task).Error)
 
-	tryRealtimeFetch(task, true, false)
+	tryRealtimeFetch(nil, task, true, false)
 
 	var stored model.Task
 	require.NoError(t, database.First(&stored, task.ID).Error)
@@ -730,7 +730,7 @@ func TestRelayTaskSubmitPricesModelsAPluginAlsoRelays(t *testing.T) {
 
 // Issue #7478: task APIs answer 201 Created or 202 Accepted on submission.
 // Every 2xx must reach parseSubmitResponse; only other statuses are upstream
-// failures that keep the upstream status and body.
+// failures that keep the upstream status and a diagnostic for administrators.
 func TestRelayTaskSubmitAcceptsAnySuccessfulUpstreamStatus(t *testing.T) {
 	service.InitHttpClient()
 	const source = `
@@ -747,8 +747,8 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 		{status: http.StatusOK},
 		{status: http.StatusCreated},
 		{status: http.StatusAccepted},
-		{status: http.StatusBadRequest, wantCode: "fail_to_fetch_task"},
-		{status: http.StatusBadGateway, wantCode: "fail_to_fetch_task"},
+		{status: http.StatusBadRequest, wantCode: service.VideoUpstreamRejected},
+		{status: http.StatusBadGateway, wantCode: service.VideoUpstreamError},
 	} {
 		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
 			saveBillingConfig(t)
@@ -777,7 +777,8 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 				require.NotNil(t, taskErr)
 				assert.Equal(t, tc.wantCode, taskErr.Code)
 				assert.Equal(t, tc.status, taskErr.StatusCode)
-				assert.Contains(t, taskErr.Message, "upstream body")
+				assert.NotContains(t, taskErr.Message, "upstream body")
+				require.ErrorContains(t, taskErr.Error, "upstream body")
 				assert.Nil(t, result)
 				return
 			}

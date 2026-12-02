@@ -53,15 +53,22 @@ func exportedRequestIds(lines []map[string]any) []any {
 	return ids
 }
 
+const (
+	exportVideoErrorPublic     = "Upstream video service error (request id: a-2)"
+	exportVideoErrorDiagnostic = "status_code=500, vendor SQL diagnostic"
+)
+
 // seedExportLogs stores logs of two users: three in the last hour and one
 // from 400 days ago.
 func seedExportLogs(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, now int64) {
 	t.Helper()
 	require.NoError(t, mainDB.Create(&model.Channel{Id: 9, Name: "primary"}).Error)
+	videoError := model.NewLogOther()
+	videoError.SetAdmin(model.LogAdminVideoUpstreamError, exportVideoErrorDiagnostic)
 	logs := []model.Log{
 		{UserId: 1, Username: "alice", CreatedAt: now - 3600, Type: model.LogTypeConsume, ModelName: "gpt-a", ChannelId: 9, Quota: 10, RequestId: "a-1", Other: `{"admin_info":{"use_channel":["9"]}}`},
 		{UserId: 2, Username: "bob", CreatedAt: now - 1800, Type: model.LogTypeConsume, ModelName: "gpt-b", ChannelId: 9, Quota: 20, RequestId: "b-1"},
-		{UserId: 1, Username: "alice", CreatedAt: now - 60, Type: model.LogTypeError, ModelName: "gpt-a", RequestId: "a-2"},
+		{UserId: 1, Username: "alice", CreatedAt: now - 60, Type: model.LogTypeError, ModelName: "gpt-a", RequestId: "a-2", Content: exportVideoErrorPublic, Other: videoError.JSONString()},
 		{UserId: 1, Username: "alice", CreatedAt: now - 400*24*3600, Type: model.LogTypeConsume, ModelName: "gpt-a", RequestId: "a-old"},
 	}
 	for i := range logs {
@@ -149,13 +156,20 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			listed := callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, query)[0]
 			require.Equal(t, true, listed["success"])
 			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
+			userRow := listed["data"].(map[string]any)["items"].([]any)[0].(map[string]any)
+			assert.Equal(t, exportVideoErrorPublic, userRow["content"])
+			assert.NotContains(t, userRow["other"], exportVideoErrorDiagnostic)
 			listed = callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+"&username=alice")[0]
 			require.Equal(t, true, listed["success"])
 			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
+			adminRow := listed["data"].(map[string]any)["items"].([]any)[0].(map[string]any)
+			assert.Equal(t, exportVideoErrorDiagnostic, adminRow["content"])
 
 			own := callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, query)
 			require.Len(t, own, 3)
 			assert.Equal(t, []any{"a-2", "a-1"}, exportedRequestIds(own))
+			assert.Equal(t, exportVideoErrorPublic, own[0]["content"])
+			assert.NotContains(t, own[0]["other"], exportVideoErrorDiagnostic)
 			assert.Equal(t, map[string]any{"success": true, "message": "", "data": map[string]any{"count": float64(2)}}, own[2])
 			assert.Equal(t, float64(1), own[0]["id"], "user exports carry list positions, not row ids")
 			assert.Empty(t, own[1]["channel_name"])
@@ -164,6 +178,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			all := callLogHandler(t, ExportAllLogs, 3, common.RoleAdminUser, query+"&model_name=gpt-%25")
 			require.Len(t, all, 4)
 			assert.Equal(t, []any{"a-2", "b-1", "a-1"}, exportedRequestIds(all))
+			assert.Equal(t, exportVideoErrorDiagnostic, all[0]["content"])
 			assert.Equal(t, "primary", all[2]["channel_name"])
 			assert.Contains(t, all[2]["other"], "admin_info")
 			assert.Equal(t, true, all[3]["success"])

@@ -13,14 +13,16 @@ import (
 )
 
 type OrganizationDigestAmounts struct {
-	Today, Week, Month int64
-	Balance            decimal.Decimal // wallet quota units, including negative balances
+	TodayTokens                       int64
+	TodayQuota, WeekQuota, MonthQuota decimal.Decimal // consume-log quota units
+	Balance                           decimal.Decimal // wallet quota units, including negative balances
 }
 
 func (a *OrganizationDigestAmounts) add(b OrganizationDigestAmounts) {
-	a.Today += b.Today
-	a.Week += b.Week
-	a.Month += b.Month
+	a.TodayTokens += b.TodayTokens
+	a.TodayQuota = a.TodayQuota.Add(b.TodayQuota)
+	a.WeekQuota = a.WeekQuota.Add(b.WeekQuota)
+	a.MonthQuota = a.MonthQuota.Add(b.MonthQuota)
 	a.Balance = a.Balance.Add(b.Balance)
 }
 
@@ -116,33 +118,30 @@ func readOrganizationDigestGroup(main, logs *gorm.DB, org Organization, tile org
 			windows = append(windows, r.OrganizationMember)
 		}
 	}
-	// Partition the source once. The earliest boundary can be either Monday or
-	// the first of the month, and both can coincide with the start of today.
-	starts := [3]int64{tile.start, max(week, month), day}
 	for batch := range slices.Chunk(windows, organizationUsageMemberBatchSize) {
 		var rows []struct {
-			UserID, PeriodBucket int
-			Inputs, Outputs      int64
+			UserID                            int
+			Inputs, Outputs                   int64
+			TodayQuota, WeekQuota, MonthQuota decimal.Decimal
 		}
 		query := excludeLegacyBillingDiagnostics(logs.Model(&Log{})).Where("type = ?", LogTypeConsume)
 		err := applyOrganizationUsageMemberWindows(query, batch, tile).
-			Select("user_id, CASE WHEN created_at >= ? THEN 2 WHEN created_at >= ? THEN 1 ELSE 0 END AS period_bucket, COALESCE(SUM(prompt_tokens),0) AS inputs, COALESCE(SUM(completion_tokens),0) AS outputs", day, starts[1]).
-			Group("user_id, period_bucket").Scan(&rows).Error
+			Select(`user_id,
+				COALESCE(SUM(CASE WHEN created_at >= ? THEN prompt_tokens END), 0) AS inputs,
+				COALESCE(SUM(CASE WHEN created_at >= ? THEN completion_tokens END), 0) AS outputs,
+				COALESCE(SUM(CASE WHEN created_at >= ? THEN quota END), 0) AS today_quota,
+				COALESCE(SUM(CASE WHEN created_at >= ? THEN quota END), 0) AS week_quota,
+				COALESCE(SUM(CASE WHEN created_at >= ? THEN quota END), 0) AS month_quota`, day, day, day, week, month).
+			Group("user_id").Scan(&rows).Error
 		if err != nil {
 			return group, err
 		}
 		for _, row := range rows {
-			from, tokens := starts[row.PeriodBucket], row.Inputs+row.Outputs
 			member := &group.Members[byUser[row.UserID]]
-			if from >= day {
-				member.Today += tokens
-			}
-			if from >= week {
-				member.Week += tokens
-			}
-			if from >= month {
-				member.Month += tokens
-			}
+			member.add(OrganizationDigestAmounts{
+				TodayTokens: row.Inputs + row.Outputs,
+				TodayQuota:  row.TodayQuota, WeekQuota: row.WeekQuota, MonthQuota: row.MonthQuota,
+			})
 		}
 	}
 	for _, member := range group.Members {

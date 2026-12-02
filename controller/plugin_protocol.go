@@ -511,6 +511,14 @@ func streamTaskPluginProtocol(
 				loadElapsed.Milliseconds(),
 			)
 		}
+		if _, failure := service.PublicVideoTask(c, task); failure != nil {
+			event, err := machine.FailureEvent(lastStatus)
+			if err == nil {
+				event.Response.Error = failure
+				_ = writeTaskPluginProtocolEvent(c, event)
+			}
+			return
+		}
 		view, viewErr := service.BuildTaskPluginView(task)
 		if viewErr != nil {
 			logger.LogError(c, common.LogText("build task protocol view failed: %s", viewErr.Error()))
@@ -720,7 +728,7 @@ func waitTaskPluginProtocol(
 			}
 			if c.Request.Context().Err() == nil {
 				logger.LogDebug(c, "task_plugin subsystem=protocol event=observation_failed generation=%d plugin=%q mode=nonstream stage=load reason=task_unavailable", generation, pluginKey)
-				writeTaskPluginProtocolFailureResponse(c, machine, lastStatus)
+				writeTaskPluginProtocolFailureResponse(c, machine, lastStatus, nil)
 			} else {
 				logger.LogDebug(c, "task_plugin subsystem=protocol event=client_disconnected generation=%d plugin=%q mode=nonstream stage=load", generation, pluginKey)
 			}
@@ -754,7 +762,7 @@ func waitTaskPluginProtocol(
 		}
 		if !loadOverloaded && (task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure) {
 			if task.Status == model.TaskStatusFailure {
-				writeTaskPluginProtocolFailureResponse(c, machine, string(task.Status))
+				writeTaskPluginProtocolFailureResponse(c, machine, string(task.Status), task)
 				return
 			}
 			response, hookElapsed, callErr := renderTaskPluginProtocolFinalResponse(
@@ -791,7 +799,7 @@ func waitTaskPluginProtocol(
 						pluginKey,
 						hookElapsed.Milliseconds(),
 					)
-					writeTaskPluginProtocolFailureResponse(c, machine, lastStatus)
+					writeTaskPluginProtocolFailureResponse(c, machine, lastStatus, nil)
 					return
 				}
 			} else {
@@ -1030,7 +1038,7 @@ func retrieveTaskPluginResponse(c *gin.Context, deps pluginProtocolBridgeDeps) {
 
 	if task.Status == model.TaskStatusFailure {
 		logger.LogDebug(c, "task_plugin subsystem=protocol event=retrieve_final generation=%d plugin=%q public_task_id=%q status=%q", generationNumber, plugin.Meta.Key, task.TaskID, taskPluginDebugStatus(string(task.Status)))
-		writeTaskPluginProtocolFailureResponse(c, machine, string(task.Status))
+		writeTaskPluginProtocolFailureResponse(c, machine, string(task.Status), task)
 		return
 	}
 	if task.Status != model.TaskStatusSuccess {
@@ -1073,7 +1081,7 @@ func retrieveTaskPluginResponse(c *gin.Context, deps pluginProtocolBridgeDeps) {
 			task.TaskID,
 			hookElapsed.Milliseconds(),
 		)
-		writeTaskPluginProtocolFailureResponse(c, machine, string(task.Status))
+		writeTaskPluginProtocolFailureResponse(c, machine, string(task.Status), nil)
 		return
 	}
 	logger.LogDebug(
@@ -1130,6 +1138,7 @@ func writeTaskPluginProtocolFailureResponse(
 	c *gin.Context,
 	machine *relay.PluginResponsesMachine,
 	taskStatus string,
+	task *model.Task,
 ) {
 	if taskStatus == string(model.TaskStatusFailure) {
 		response, err := machine.FinalResponse(nil, taskStatus)
@@ -1137,6 +1146,9 @@ func writeTaskPluginProtocolFailureResponse(
 			logger.LogError(c, common.LogText("task protocol terminal failure response failed: %s", err.Error()))
 			respondPluginProtocolError(c, http.StatusInternalServerError, "task_protocol_error", "Task protocol request failed")
 			return
+		}
+		if _, failure := service.PublicVideoTask(c, task); failure != nil {
+			response["error"] = failure
 		}
 		c.JSON(http.StatusOK, response)
 		return
@@ -1245,6 +1257,10 @@ func respondPluginProtocolSubmissionError(c *gin.Context, taskErr *dto.TaskError
 	status := http.StatusInternalServerError
 	if taskErr != nil && taskErr.StatusCode >= 400 && taskErr.StatusCode <= 599 {
 		status = taskErr.StatusCode
+	}
+	if taskErr.IsVideoUpstreamError() {
+		respondPluginProtocolError(c, status, taskErr.Code, taskErr.Message)
+		return
 	}
 	if requestplugin.Stopped(taskErr) {
 		// A request plugin's stop keeps its code and message, as on chat

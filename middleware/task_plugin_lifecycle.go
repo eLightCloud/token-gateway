@@ -113,13 +113,14 @@ func parseTaskListQuery(c *gin.Context) (pageNum, pageSize int, query model.Task
 
 // taskPluginViewMaps renders the tasks into the narrow public view maps the
 // native presenters receive, mirroring renderTaskPluginQuery.
-func taskPluginViewMaps(tasks []*model.Task) ([]map[string]any, error) {
+func taskPluginViewMaps(c *gin.Context, tasks []*model.Task) ([]map[string]any, error) {
 	views := make([]map[string]any, 0, len(tasks))
 	for _, task := range tasks {
 		if task == nil || !task.ResultRetrievable() {
 			continue
 		}
-		view, viewErr := service.BuildTaskPluginView(task)
+		public, _ := service.PublicVideoTask(c, task)
+		view, viewErr := service.BuildTaskPluginView(public)
 		if viewErr != nil {
 			return nil, viewErr
 		}
@@ -155,7 +156,7 @@ func renderTaskPluginList(c *gin.Context, pinned pluginruntime.PinnedRoute, requ
 		return
 	}
 	applyTaskDeliveryHeaders(c, tasks)
-	views, err := taskPluginViewMaps(tasks)
+	views, err := taskPluginViewMaps(c, tasks)
 	if err != nil {
 		abortTaskPluginRouteErrorDetail(c, http.StatusInternalServerError, "")
 		return

@@ -1,10 +1,12 @@
 package service
 
 import (
+	"errors"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -103,5 +105,14 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		startTime = time.Now()
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
-	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+	content := err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...)
+	var videoErr *dto.VideoUpstreamError
+	if errors.As(err, &videoErr) {
+		other.SetAdmin(model.LogAdminVideoUpstreamError, content)
+		if videoErr.HTTPStatus != 0 && videoErr.HTTPStatus != err.StatusCode {
+			other.SetAdmin("upstream_http_status", videoErr.HTTPStatus)
+		}
+		content = videoErr.PublicMessage
+	}
+	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, content, tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 }

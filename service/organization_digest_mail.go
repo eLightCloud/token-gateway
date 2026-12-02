@@ -18,16 +18,20 @@ func organizationDigestMail(report *model.OrganizationDigest) []model.Operations
 	day := report.At.Format("2006-01-02")
 	subject := lang.text("digest_subject", map[string]any{"Day": day})
 	scale := decimal.NewFromFloat(common.QuotaPerUnit)
-	balance := func(amount decimal.Decimal) string { return amount.DivRound(scale, 2).StringFixed(2) }
-	labels := []string{lang.text("digest_today"), lang.text("digest_week"), lang.text("digest_month"), lang.text("digest_balance")}
+	usd := func(quota decimal.Decimal) string { return quota.DivRound(scale, 2).StringFixed(2) }
+	values := func(a model.OrganizationDigestAmounts, includeWallet bool) [5]string {
+		balance := "—"
+		if includeWallet {
+			balance = usd(a.Balance)
+		}
+		return [5]string{operationsReportCount(a.TodayTokens), usd(a.TodayQuota), usd(a.WeekQuota), usd(a.MonthQuota), balance}
+	}
+	labels := [...]string{lang.text("digest_today"), lang.text("digest_today_spend"), lang.text("digest_week_spend"), lang.text("digest_month_spend"), lang.text("digest_balance")}
 	brief := common.EmailBrief{
 		Summary: lang.text("digest_as_of", map[string]any{"At": report.At.Format("2006-01-02 15:04:05"), "Count": len(report.Groups)}),
-		Metrics: []common.EmailMetric{
-			{Label: labels[0], Value: operationsReportCount(report.Today)},
-			{Label: labels[1], Value: operationsReportCount(report.Week)},
-			{Label: labels[2], Value: operationsReportCount(report.Month)},
-			{Label: labels[3], Value: balance(report.Balance)},
-		},
+	}
+	for i, value := range values(report.OrganizationDigestAmounts, true) {
+		brief.Metrics = append(brief.Metrics, common.EmailMetric{Label: labels[i], Value: value})
 	}
 	intro := brief.HTML() + "<p>" + html.EscapeString(lang.text("digest_scope")) + "</p>"
 	if report.Partial {
@@ -46,7 +50,7 @@ func organizationDigestMail(report *model.OrganizationDigest) []model.Operations
 			header.WriteString(`<th class="digest-number">` + html.EscapeString(label) + "</th>")
 		}
 		header.WriteString("</tr></thead><tbody>")
-		header.WriteString(organizationDigestTableRow(lang.text("digest_subtotal"), group.OrganizationDigestAmounts, balance(group.Balance), true))
+		header.WriteString(organizationDigestTableRow(lang.text("digest_subtotal"), values(group.OrganizationDigestAmounts, true), true))
 		if page.Len()+header.Len() > 52<<10 {
 			pages = append(pages, page.String())
 			page.Reset()
@@ -54,11 +58,7 @@ func organizationDigestMail(report *model.OrganizationDigest) []model.Operations
 		}
 		page.WriteString(header.String())
 		for _, member := range group.Members {
-			amount := "—"
-			if member.Current {
-				amount = balance(member.Balance)
-			}
-			row := organizationDigestTableRow(member.Name, member.OrganizationDigestAmounts, amount, false)
+			row := organizationDigestTableRow(member.Name, values(member.OrganizationDigestAmounts, member.Current), false)
 			if page.Len()+len(row) > 56<<10 {
 				page.WriteString("</tbody></table>")
 				pages = append(pages, page.String())
@@ -85,14 +85,14 @@ func organizationDigestMail(report *model.OrganizationDigest) []model.Operations
 	return deliveries
 }
 
-func organizationDigestTableRow(name string, amounts model.OrganizationDigestAmounts, balance string, subtotal bool) string {
+func organizationDigestTableRow(name string, values [5]string, subtotal bool) string {
 	cell := "td"
 	if subtotal {
 		cell = "th"
 	}
 	var row strings.Builder
 	row.WriteString("<tr><" + cell + ` class="digest-name">` + html.EscapeString(name) + "</" + cell + ">")
-	for _, value := range []string{operationsReportCount(amounts.Today), operationsReportCount(amounts.Week), operationsReportCount(amounts.Month), balance} {
+	for _, value := range values {
 		row.WriteString("<" + cell + ` class="digest-number">` + html.EscapeString(value) + "</" + cell + ">")
 	}
 	row.WriteString("</tr>\n")

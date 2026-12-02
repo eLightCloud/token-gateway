@@ -24,6 +24,29 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestVideoUpstreamFailureCode(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		status int
+		want   string
+	}{
+		{`{"error":{"message":"The prompt must not exceed 2000 characters."}}`, 400, VideoPromptTooLong},
+		{`{"detail":[{"type":"string_too_long","loc":["body","prompt"]}]}`, 422, VideoPromptTooLong},
+		{`{"error":{"param":"prompt","message":"Input is too long"}}`, 400, VideoPromptTooLong},
+		{`{"message":"提示词长度不能超过 800 个字符","stack_trace":"private"}`, 422, VideoPromptTooLong},
+		{`{"message":"The prompt must be longer than 4 characters."}`, 400, VideoUpstreamRejected},
+		{`{"message":"The prompt exceeds the safety threshold."}`, 400, VideoUpstreamRejected},
+		{`{"error":"unknown model","input":{"prompt":"the prompt is too long"}}`, 400, VideoUpstreamRejected},
+		{`{"error":{"code":"prompt_too_long"}}`, 500, VideoUpstreamError},
+		{`{"error":{"http_code":"500","message":"prompt is too long"}}`, 0, VideoUpstreamError},
+		{`Data too long for column 'prompt' at row 1`, 0, VideoUpstreamError},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			assert.Equal(t, tc.want, VideoUpstreamFailureCode(tc.status, []byte(tc.body)))
+		})
+	}
+}
+
 func TestShouldRetryRelayErrorHonorsChannelPinOnChannelError(t *testing.T) {
 	err := types.NewError(errors.New("channel failed"), types.ErrorCodeChannelNoAvailableKey)
 	for _, test := range []struct {

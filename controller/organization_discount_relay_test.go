@@ -107,11 +107,16 @@ func TestPersonalBillingHTTPRelay(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(projected), "channel_id")
 	assert.NotContains(t, string(projected), "channel_name")
-	taskViews, err := resellerVisibleTasks(fixture.user.Id, []*hostdto.TaskDto{{ChannelId: fixture.channel.Id, FailReason: "channel-private failure"}})
+	const publicFailure = "Upstream video service error (request id: video-1)"
+	taskViews, err := resellerVisibleTasks(fixture.user.Id, []*hostdto.TaskDto{
+		{ChannelId: fixture.channel.Id, FailReason: "channel-private failure"},
+		{TaskID: "video", FailReason: "channel-private failure"},
+	}, map[string]string{"video": publicFailure})
 	require.NoError(t, err)
 	projected, err = common.Marshal(taskViews)
 	require.NoError(t, err)
 	assert.NotContains(t, string(projected), "channel")
+	assert.Contains(t, string(projected), publicFailure)
 	legacyViews, err := resellerVisibleMidjourney(fixture.user.Id, []*model.Midjourney{{ChannelId: fixture.channel.Id, Properties: `{"channel_id":99,"key":"synthetic-private-key"}`, FailReason: "channel-private failure"}})
 	require.NoError(t, err)
 	projected, err = common.Marshal(legacyViews)

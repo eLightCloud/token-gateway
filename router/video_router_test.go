@@ -1,20 +1,281 @@
 package router
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestVideoSubmissionUpstreamErrors(t *testing.T) {
+	const videoModel = "doubao-seedance-2-0-260128"
+	const hailuoModel = "T2V-01"
+	const nativePath = "/doubao/api/v3/contents/generations/tasks"
+	h := newRelayHarness(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SeedanceEnhanceConfig{}))
+	previousErrorLog := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = previousErrorLog })
+	previousPrices := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+videoModel+`":0.01,"`+hailuoModel+`":0.01}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices)) })
+	ch := h.newChannel(constant.ChannelTypeDoubaoVideo, "test-video-key")
+	ch.Models = videoModel
+	h.install(t, ch)
+
+	engine := gin.New()
+	engine.Use(middleware.RequestId())
+	SetVideoRouter(engine)
+	SetTaskRouter(engine)
+	SetTaskPluginProtocolRouter(engine)
+	doubao, ok := jsplugin.DefaultRegistry.Get("doubao")
+	require.True(t, ok)
+	hailuo, ok := jsplugin.DefaultRegistry.Get("hailuo")
+	require.True(t, ok)
+	registry := jsplugin.NewRegistry()
+	require.NoError(t, registry.ReplaceOverrides([]*jsplugin.LoadedPlugin{doubao, hailuo}))
+	require.NoError(t, registry.SetGenerationPreparer(newPluginGenerationBuilder(engine.Routes(), nil, productionPluginRouteHandlers).prepare))
+	engine.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)
+
+	prompt := strings.Repeat("A lighthouse at dawn. ", 300) + "Last frame."
+	for _, tc := range []struct {
+		name, path, reply string
+		status            int
+	}{
+		{"native server error", nativePath, `{"error":{"message":"SQLSTATE 22001: Data too long for column 'prompt' at row 1; stack: vendor-private.go:125"}}`, http.StatusInternalServerError},
+		{"OpenAI video server error", "/v1/videos", "SQLSTATE 22001: Data too long for column 'prompt' at row 1\nstack: vendor-private.go:125", http.StatusInternalServerError},
+		{"legacy video server error", "/v1/video/generations", `{"message":"SQLSTATE 22001: Data too long for column 'prompt' at row 1; stack: vendor-private.go:125"}`, http.StatusInternalServerError},
+		{"Responses server error", "/v1/responses", `{"error":{"message":"SQLSTATE 22001: Data too long for column 'prompt' at row 1; stack: vendor-private.go:125"}}`, http.StatusInternalServerError},
+		{"native prompt limit", nativePath, `{"error":{"code":"prompt_too_long","message":"The prompt is too long."}}`, http.StatusBadRequest},
+		{"OpenAI video prompt limit", "/v1/videos", "The prompt is too long.", http.StatusUnprocessableEntity},
+		{"business rejection in HTTP 200", "/v1/videos", `{"error":{"code":"prompt_too_long","message":"The prompt is too long."}}`, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.upstream.reset()
+			h.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+				if strings.HasPrefix(tc.reply, "{") {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.reply)
+			}
+			input := gin.H{"model": videoModel}
+			switch tc.path {
+			case nativePath:
+				input["content"] = []gin.H{{"type": "text", "text": prompt}}
+			case "/v1/responses":
+				input["input"] = prompt
+				input["background"] = true
+			default:
+				input["prompt"] = prompt
+			}
+			body, err := common.Marshal(input)
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+relayTestToken)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept-Language", "en")
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
+			h.waitIdle(t)
+
+			sent := h.upstream.captured()
+			require.NotEmpty(t, sent, recorder.Body.String())
+			for _, attempt := range sent {
+				var upstreamBody struct{ Content []struct{ Text string } }
+				require.NoError(t, common.UnmarshalJsonStr(attempt.Body, &upstreamBody))
+				require.Len(t, upstreamBody.Content, 1)
+				require.Equal(t, prompt, upstreamBody.Content[0].Text)
+			}
+			wantStatus := tc.status
+			if tc.status == http.StatusOK {
+				wantStatus = http.StatusBadRequest
+			}
+			require.Equal(t, wantStatus, recorder.Code, recorder.Body.String())
+			var response struct {
+				Code    string
+				Message string
+				Error   struct {
+					Code    string
+					Message string
+				}
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			code, message := response.Code, response.Message
+			if tc.path == nativePath || tc.path == "/v1/responses" {
+				code, message = response.Error.Code, response.Error.Message
+			}
+			if tc.status == http.StatusInternalServerError {
+				wantCode := "upstream_error"
+				if tc.path == nativePath {
+					wantCode = "InternalServiceError"
+				}
+				assert.Equal(t, wantCode, code)
+				assert.Contains(t, strings.ToLower(message), "upstream video service")
+				requestID := recorder.Header().Get(common.RequestIdKey)
+				require.NotEmpty(t, requestID)
+				assert.Contains(t, message, requestID)
+				filter := model.LogFilter{Type: model.LogTypeError, RequestId: requestID}
+				userLogs, _, err := model.GetUserLogs(h.userID, filter, 0, 10)
+				require.NoError(t, err)
+				require.NotEmpty(t, userLogs)
+				for _, entry := range userLogs {
+					assert.Equal(t, message, entry.Content)
+					assert.NotContains(t, entry.Other, "SQLSTATE")
+				}
+				adminLogs, _, err := model.GetAllLogs(filter, 0, 10)
+				require.NoError(t, err)
+				require.NotEmpty(t, adminLogs)
+				model.FormatAdminLogs(adminLogs)
+				assert.Contains(t, adminLogs[0].Content, "SQLSTATE")
+			} else {
+				wantCode := "prompt_too_long"
+				if tc.path == nativePath {
+					wantCode = "InvalidParameter"
+				}
+				assert.Equal(t, wantCode, code)
+				assert.Contains(t, strings.ToLower(message), "prompt")
+				assert.Contains(t, strings.ToLower(message), "too long")
+			}
+			for _, private := range []string{"SQLSTATE", "column 'prompt'", "vendor-private.go", "A lighthouse"} {
+				assert.NotContains(t, recorder.Body.String(), private)
+			}
+		})
+	}
+	t.Run("historical terminal task", func(t *testing.T) {
+		task := &model.Task{
+			TaskID: "task_stored_failure", UserId: h.userID, ChannelId: ch.Id, Group: "default",
+			Platform: "doubao", Action: constant.TaskActionTextToVideo, Status: model.TaskStatusFailure,
+			Properties:  model.Properties{OriginModelName: videoModel},
+			PrivateData: model.TaskPrivateData{PluginState: []byte(`{"stack":"private-state"}`), Execution: &model.TaskExecutionSnapshot{RequestID: "original-video-submit-id"}},
+		}
+		task.SetData(gin.H{"status": "failed", "error": gin.H{"message": "The prompt is too long."},
+			"debug": gin.H{"trace": "private-trace"}, "result_url": "https://private-result.invalid"})
+		require.NoError(t, model.DB.Create(task).Error)
+		for _, tc := range []struct{ reason, message string }{
+			{"", "too long"},
+			{"HTTP 500 internal vendor-private failure", "Upstream video service error (request id: original-video-submit-id)"},
+			{"internal vendor-private detail", "The video task failed."},
+		} {
+			task.FailReason = tc.reason
+			if strings.HasPrefix(tc.reason, "internal") {
+				task.SetData(gin.H{"status": "failed", "message": "failed", "debug": gin.H{"trace": "private-trace: SELECT password FROM secrets"}})
+			}
+			require.NoError(t, model.DB.Save(task).Error)
+			for _, path := range []string{"/v1/tasks/" + task.TaskID, "/v1/videos/" + task.TaskID,
+				"/v1/video/generations/" + task.TaskID, nativePath + "/" + task.TaskID, "/v1/responses/resp_stored_failure"} {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("Authorization", "Bearer "+relayTestToken)
+				req.Header.Set("Accept-Language", "en")
+				recorder := httptest.NewRecorder()
+				engine.ServeHTTP(recorder, req)
+				require.Equal(t, http.StatusOK, recorder.Code, "%s: %s", path, recorder.Body.String())
+				assert.Contains(t, recorder.Body.String(), tc.message, path)
+				for _, private := range []string{"private-trace", "private-state", "private-result", "vendor-private", "SELECT password"} {
+					assert.NotContains(t, recorder.Body.String(), private, path)
+				}
+			}
+		}
+		var stored model.Task
+		require.NoError(t, model.DB.First(&stored, task.ID).Error)
+		assert.Equal(t, task.FailReason, stored.FailReason)
+		assert.Contains(t, string(stored.Data), "private-trace")
+		assert.Contains(t, string(stored.PrivateData.PluginState), "private-state")
+
+		// The producer supports both media types. A video-looking model alias
+		// on an explicitly identified image job must not change its response.
+		task.Action = "text_to_image"
+		task.FailReason = "Image dimensions must be positive"
+		require.NoError(t, model.DB.Save(task).Error)
+		req := httptest.NewRequest(http.MethodGet, "/v1/tasks/"+task.TaskID, nil)
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, req)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		assert.Contains(t, recorder.Body.String(), task.FailReason)
+	})
+	t.Run("native image action with a video model name", func(t *testing.T) {
+		h.upstream.reset()
+		h.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "image generation failed")
+		}
+		req := httptest.NewRequest(http.MethodPost, "/doubao/api/v3/images/generations", strings.NewReader(`{"model":"`+videoModel+`","prompt":"A lighthouse."}`))
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept-Language", "en")
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, req)
+		h.waitIdle(t)
+		sent := h.upstream.captured()
+		require.NotEmpty(t, sent, recorder.Body.String())
+		assert.Equal(t, "/api/v3/images/generations", sent[0].URL)
+		require.Equal(t, http.StatusInternalServerError, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), "Task request failed")
+	})
+	t.Run("Hailuo v1 native error status", func(t *testing.T) {
+		channel := h.newChannel(constant.ChannelTypeMiniMax, "test-hailuo-key")
+		channel.Models = hailuoModel
+		h.install(t, channel)
+		for _, tc := range []struct {
+			name, upstreamMessage, publicMessage string
+			httpStatus, nativeCode               int
+		}{
+			{"server failure", "SQLSTATE 22001: Data too long for column 'prompt'", "Upstream video service error", http.StatusInternalServerError, 1013},
+			{"business rejection", "prompt is too long: vendor-private diagnostic", "too long", http.StatusOK, 2013},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h.upstream.reset()
+				reply, err := common.Marshal(gin.H{"base_resp": gin.H{"status_code": tc.nativeCode, "status_msg": tc.upstreamMessage}})
+				require.NoError(t, err)
+				h.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.httpStatus)
+					_, _ = w.Write(reply)
+				}
+				req := httptest.NewRequest(http.MethodPost, "/hailuo/v1/video_generation", strings.NewReader(`{"model":"`+hailuoModel+`","prompt":"A lighthouse."}`))
+				req.Header.Set("Authorization", "Bearer "+relayTestToken)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept-Language", "en")
+				recorder := httptest.NewRecorder()
+				engine.ServeHTTP(recorder, req)
+				h.waitIdle(t)
+				require.NotEmpty(t, h.upstream.captured(), recorder.Body.String())
+				require.Equal(t, tc.httpStatus, recorder.Code, recorder.Body.String())
+				var response struct {
+					Base struct {
+						Code    int    `json:"status_code"`
+						Message string `json:"status_msg"`
+					} `json:"base_resp"`
+				}
+				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+				assert.Equal(t, tc.nativeCode, response.Base.Code)
+				assert.Contains(t, response.Base.Message, tc.publicMessage)
+				assert.NotContains(t, recorder.Body.String(), "SQLSTATE")
+				assert.NotContains(t, recorder.Body.String(), "vendor-private")
+				if tc.httpStatus == http.StatusInternalServerError {
+					requestID := recorder.Header().Get(common.RequestIdKey)
+					require.NotEmpty(t, requestID)
+					assert.Contains(t, response.Base.Message, requestID)
+				}
+			})
+		}
+	})
+}
 
 func TestGetOpenAIVideoRouteRendersJimengTask(t *testing.T) {
 	gin.SetMode(gin.TestMode)

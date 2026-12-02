@@ -597,7 +597,7 @@ func taskReportError(taskErr *taskdto.TaskError) *types.NewAPIError {
 		return nil
 	}
 	err := taskErr.Error
-	if err == nil {
+	if err == nil || taskErr.IsVideoUpstreamError() {
 		err = errors.New(taskErr.Message)
 	}
 	return types.NewErrorWithStatusCode(err, types.ErrorCode(taskErr.Code), taskErr.StatusCode)
@@ -941,7 +941,8 @@ func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {
 	}
 	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedRoute); exists {
 		if pinned, ok := pinnedValue.(pluginruntime.PinnedRoute); ok && pinned.Plugin != nil && pinned.Route.Render != "" {
-			view, err := service.BuildTaskPluginView(outcome.Task)
+			public, _ := service.PublicVideoTask(c, outcome.Task)
+			view, err := service.BuildTaskPluginView(public)
 			requestValue, _ := c.Get(pluginruntime.ContextKeyRouteRequest)
 			requestContext, _ := requestValue.(pluginruntime.RouteRequestContext)
 			if err == nil {
@@ -968,7 +969,11 @@ func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {
 	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedEndpoint); exists {
 		if pinned, ok := pinnedValue.(pluginruntime.PinnedEndpoint); ok && pinned.Protocol == "openai_video" && pinned.Operation.Name == "create" {
 			diagnostics.present(outcome.Task, "openai_video_create")
-			c.JSON(http.StatusOK, outcome.Task.ToOpenAIVideo())
+			video := outcome.Task.ToOpenAIVideo()
+			if _, failure := service.PublicVideoTask(c, outcome.Task); failure != nil {
+				video.Error = &dto.OpenAIVideoError{Code: failure.Code, Message: failure.Message}
+			}
+			c.JSON(http.StatusOK, video)
 			return
 		}
 	}
@@ -1002,7 +1007,7 @@ func respondTaskSubmissionError(c *gin.Context, taskErr *taskdto.TaskError) {
 
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
 func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
-	if taskErr.StatusCode == http.StatusTooManyRequests {
+	if taskErr.StatusCode == http.StatusTooManyRequests && !taskErr.IsVideoUpstreamError() {
 		taskErr.Message = i18n.T(c, i18n.MsgRelayGroupUpstreamSaturated)
 	}
 	c.JSON(taskErr.StatusCode, taskErr)
@@ -1014,6 +1019,12 @@ func taskSubmissionAPIError(taskErr *taskdto.TaskError) *types.NewAPIError {
 	err := taskErr.Error
 	if err == nil {
 		err = errors.New(taskErr.Message)
+	}
+	if taskErr.IsVideoUpstreamError() {
+		apiErr := types.NewOpenAIError(errors.New(taskErr.Message), types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode)
+		// Preserve the original cause for channel diagnostics and error policies.
+		apiErr.Err = err
+		return apiErr
 	}
 	return types.NewOpenAIError(err, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode)
 }

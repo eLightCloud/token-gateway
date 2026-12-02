@@ -25,6 +25,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
+	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -397,6 +398,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
 	if resp.StatusCode/100 != 2 {
 		responseBody, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode >= http.StatusBadRequest && service.IsVideoSubmission(c, info) {
+			return nil, service.NewVideoUpstreamTaskError(c, resp.StatusCode, responseBody)
+		}
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
 	}
 
@@ -534,11 +538,16 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	}
 
 	// Gemini/Vertex 支持实时查询：用户 fetch 时直接从上游拉取最新状态
-	if realtimeResp := tryRealtimeFetch(originTask, isOpenAIVideoAPI, redactLegacy); len(realtimeResp) > 0 {
-		respBody = realtimeResp
+	if realtimeResp := tryRealtimeFetch(c, originTask, isOpenAIVideoAPI, redactLegacy); len(realtimeResp) > 0 {
+		return realtimeResp, nil
+	}
+	public, failure := service.PublicVideoTask(c, originTask)
+	if failure != nil && isOpenAIVideoAPI {
+		video := originTask.ToOpenAIVideo()
+		video.Error = &kitdto.OpenAIVideoError{Code: failure.Code, Message: failure.Message}
+		respBody, _ = common.Marshal(video)
 		return
 	}
-
 	// OpenAI Video API 格式: 走各 adaptor 的 ConvertToOpenAIVideo
 	if isOpenAIVideoAPI {
 		adaptor := GetTaskAdaptor(originTask.Platform)
@@ -562,9 +571,17 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	// 通用 TaskDto 格式
 	var data any
 	if redactLegacy {
-		data = resellerLegacyVideoTaskView(originTask)
+		view := resellerLegacyVideoTaskView(public)
+		if failure != nil {
+			view["fail_reason"] = failure.Message
+		}
+		data = view
 	} else {
-		data = TaskModel2Dto(originTask)
+		view := TaskModel2Dto(public)
+		if failure != nil {
+			view.ResultURL = ""
+		}
+		data = view
 	}
 	respBody, err = common.Marshal(dto.TaskResponse[any]{Code: "success", Data: data})
 	if err != nil {
@@ -576,7 +593,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 // tryRealtimeFetch 尝试从上游实时拉取 Gemini/Vertex 任务状态。
 // 仅当渠道类型为 Gemini 或 Vertex 时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
-func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI, redactLegacy bool) []byte {
+func tryRealtimeFetch(c *gin.Context, task *model.Task, isOpenAIVideoAPI, redactLegacy bool) []byte {
 	channelModel, err := model.GetChannelById(task.ChannelId, true)
 	if err != nil {
 		return nil
@@ -660,8 +677,12 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI, redactLegacy bool) []b
 	if redactLegacy {
 		resultURL = resellerLegacyVideoResultURL(task)
 	}
+	_, failure := service.PublicVideoTask(c, task)
+	if failure != nil {
+		resultURL = ""
+	}
 	out := map[string]any{
-		"error":    nil,
+		"error":    failure,
 		"format":   format,
 		"metadata": nil,
 		"status":   mapTaskStatusToSimple(task.Status),

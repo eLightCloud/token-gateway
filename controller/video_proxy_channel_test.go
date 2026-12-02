@@ -10,6 +10,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -111,6 +113,33 @@ func TestPrivateChannelMediaDownloadEndpoints(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestVideoContentUpstreamError(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	task := setupPrivateChannelMediaTest(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "SQLSTATE 22001", http.StatusInternalServerError)
+	}))
+	defer upstream.Close()
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", task.ChannelId).Update("base_url", upstream.URL).Error)
+
+	engine := gin.New()
+	engine.Use(middleware.RequestId())
+	engine.GET("/v1/videos/:task_id/content", func(c *gin.Context) {
+		err := proxyTaskMedia(c, task, &relaychannel.TaskContentRequest{URL: upstream.URL + "/video"})
+		require.Error(t, err)
+		writeTaskMediaProxyError(c, err)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/v1/videos/task/content", nil)
+	req.Header.Set("Accept-Language", "en")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	id := rec.Header().Get(common.RequestIdKey)
+	require.NotEmpty(t, id)
+	assert.Contains(t, rec.Body.String(), common.MessageWithRequestId("Upstream video service error", id))
+	assert.NotContains(t, rec.Body.String(), "SQLSTATE")
 }
 
 func TestPrivateChannelMediaDoesNotTrustOtherURLs(t *testing.T) {

@@ -4,10 +4,67 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestVideoUpstreamErrorLogVisibility(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	const diagnostic = "status_code=500, com.ytd.aiagent.dao.mapper.TaskMapper.insert: Data too long for column 'prompt' at row 1"
+	const public = "Upstream video service error (request id: test-id)"
+	other := NewLogOther()
+	other.SetAdmin(LogAdminVideoUpstreamError, diagnostic)
+	for _, tc := range []struct {
+		name   string
+		stored Log
+	}{
+		{"current", Log{Type: LogTypeError, RequestId: "test-id", Content: public, Other: other.JSONString()}},
+		{"historical", Log{Type: LogTypeError, RequestId: "test-id", Content: diagnostic}},
+		{"historical Responses", Log{Type: LogTypeError, RequestId: "test-id", Content: diagnostic, Other: `{"request_path":"/v1/responses"}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := tc.stored
+			formatUserLogs([]*Log{&user}, 0)
+			assert.Equal(t, public, user.Content)
+			assert.NotContains(t, user.Other, "TaskMapper")
+			admin := tc.stored
+			FormatAdminLogs([]*Log{&admin})
+			assert.Equal(t, diagnostic, admin.Content)
+			root := tc.stored
+			FormatRootLogs([]*Log{&root})
+			assert.Equal(t, diagnostic, root.Content)
+		})
+	}
+	unrelated := Log{Type: LogTypeError, Content: "status_code=500, unrelated upstream error"}
+	formatUserLogs([]*Log{&unrelated}, 0)
+	assert.Equal(t, "status_code=500, unrelated upstream error", unrelated.Content)
+
+	for _, tc := range []struct {
+		path      string
+		errorCode string
+		want      string
+	}{
+		{"/v1/videos", "bad_response_status_code", public},
+		{"/v1/video/generations", "bad_response_status_code", public},
+		{"/v1/videos/video-123/remix", "bad_response_status_code", public},
+		{"/v1/videos", "select_channel_failed", unrelated.Content},
+		{"/v1/videos/video-123", "bad_response_status_code", unrelated.Content},
+		{"/v1/chat/completions", "bad_response_status_code", unrelated.Content},
+	} {
+		t.Run(tc.path+"/"+tc.errorCode, func(t *testing.T) {
+			record := Log{Type: LogTypeError, RequestId: "test-id", Content: unrelated.Content, Other: common.MapToJsonStr(map[string]any{
+				"request_path": tc.path, "error_code": tc.errorCode, "status_code": 500,
+			})}
+			formatUserLogs([]*Log{&record}, 0)
+			assert.Equal(t, tc.want, record.Content)
+		})
+	}
+	requestError := Log{Type: LogTypeError, Content: "status_code=400, invalid input", Other: `{"request_path":"/v1/videos","error_code":"bad_response_status_code","status_code":400}`}
+	formatUserLogs([]*Log{&requestError}, 0)
+	assert.Equal(t, "status_code=400, invalid input", requestError.Content)
+}
 
 // TestFormatUserLogsStripsQuotaSaturation verifies the admin-only quota
 // saturation marker (nested under other.admin_info) is removed for non-admin

@@ -35,7 +35,7 @@ func resellerCustomerLog(entry *model.Log) map[string]any {
 	return map[string]any{"id": entry.Id, "user_id": entry.UserId, "created_at": entry.CreatedAt, "type": entry.Type, "content": entry.Content, "username": entry.Username, "token_name": entry.TokenName, "model_name": entry.ModelName, "quota": entry.Quota, "prompt_tokens": entry.PromptTokens, "completion_tokens": entry.CompletionTokens, "use_time": entry.UseTime, "is_stream": entry.IsStream, "token_id": entry.TokenId, "group": entry.Group, "ip": entry.Ip, "request_id": entry.RequestId, "other": entry.Other}
 }
 
-func resellerVisibleTasks(userID int, tasks []*dto.TaskDto) (any, error) {
+func resellerVisibleTasks(userID int, tasks []*dto.TaskDto, publicFailures map[string]string) (any, error) {
 	kind, err := model.ResellerUserKind(model.DB, userID)
 	if err != nil {
 		return nil, err
@@ -45,8 +45,8 @@ func resellerVisibleTasks(userID int, tasks []*dto.TaskDto) (any, error) {
 	}
 	rows := make([]map[string]any, 0, len(tasks))
 	for _, task := range tasks {
-		reason := task.FailReason
-		if reason != "" {
+		reason := publicFailures[task.TaskID]
+		if reason == "" && task.FailReason != "" {
 			reason = "Task failed"
 		}
 		rows = append(rows, map[string]any{"id": task.ID, "task_id": task.TaskID, "created_at": task.CreatedAt, "updated_at": task.UpdatedAt, "user_id": task.UserId, "quota": task.Quota, "action": task.Action, "status": task.Status, "fail_reason": reason, "submit_time": task.SubmitTime, "start_time": task.StartTime, "finish_time": task.FinishTime, "progress": task.Progress, "legacy_video_available": task.LegacyVideoAvailable, "result_discarded": task.ResultDiscarded})

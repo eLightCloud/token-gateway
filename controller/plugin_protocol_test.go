@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
@@ -874,6 +875,7 @@ func TestServeTaskPluginProtocolNonStreamTaskFailureSkipsFinalHook(t *testing.T)
 }
 
 func TestServeTaskPluginProtocolStreamTaskFailureSuppressesPluginAndDatabaseDetails(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	pinned := compilePluginProtocolTestEndpoint(t, "failed-stream", `
 		export const protocols = {openai_responses: {
 			renderEvents: function() {
@@ -915,6 +917,19 @@ func TestServeTaskPluginProtocolStreamTaskFailureSuppressesPluginAndDatabaseDeta
 	assert.NotContains(t, recorder.Body.String(), "secret")
 	assert.NotContains(t, recorder.Body.String(), "invalid")
 	assert.NotContains(t, recorder.Body.String(), "hidden")
+
+	c, recorder = newPluginProtocolTestContext(true, false)
+	load := deps.loadTask
+	deps.loadTask = func(ctx context.Context, userID int, platform constant.TaskPlatform, taskID string) (*model.Task, bool, error) {
+		task, found, err := load(ctx, userID, platform, taskID)
+		task.Action = "video_edit"
+		task.FailReason = "Prompt too long for this model; vendor-secret"
+		return task, found, err
+	}
+	serveTaskPluginProtocol(c, pinned, deps)
+	assert.Equal(t, []string{"response.created", "response.failed"}, pluginProtocolTestSSEEventTypes(recorder.Body.String()))
+	assert.Contains(t, recorder.Body.String(), `"code":"prompt_too_long"`)
+	assert.NotContains(t, recorder.Body.String(), "secret")
 }
 
 func TestServeTaskPluginProtocolRejectsUnsupportedProtocolBeforeSubmission(t *testing.T) {
