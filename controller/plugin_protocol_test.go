@@ -1435,6 +1435,26 @@ func TestRespondPluginProtocolSubmissionErrorPassesValidationMessage(t *testing.
 	assert.NotContains(t, recorder.Body.String(), "Invalid task protocol request")
 }
 
+func TestRespondPluginProtocolSubmissionErrorLocalizesSeedanceAssetFailures(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, tc := range []struct {
+		cause   error
+		status  int
+		message string
+	}{
+		{fmt.Errorf("internal provider detail: %w", service.ErrSeedanceAssetLibrary), 503, "素材库暂不可用，请检查素材渠道配置。"},
+		{gorm.ErrRecordNotFound, 404, "Task protocol request failed"},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		c.Request.Header.Set("Accept-Language", "zh-CN")
+		respondPluginProtocolSubmissionError(c, &dto.TaskError{Code: "plugin_request_invalid", StatusCode: tc.status, Error: tc.cause, Message: "internal provider detail"})
+		assert.Equal(t, tc.status, w.Code)
+		assert.JSONEq(t, fmt.Sprintf(`{"error":{"type":"new_api_error","code":"task_protocol_error","message":%q}}`, tc.message), w.Body.String())
+	}
+}
+
 func TestRespondPluginProtocolSubmissionErrorKeepsGenericNonValidation400(t *testing.T) {
 	pinned := compilePluginProtocolTestEndpoint(t, "protocol-generic-400", `
 		export const protocols = {openai_responses: {

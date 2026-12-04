@@ -224,8 +224,10 @@ func InitDB() (err error) {
 			//_, _ = sqlDB.Exec("ALTER TABLE channels MODIFY model_mapping TEXT;") // TODO: delete this line when most users have upgraded
 		}
 		common.SysLog(common.LogText("database migration started"))
-		err = migrateDB()
-		return err
+		if err := migrateDB(); err != nil {
+			return err
+		}
+		return RefreshSeedanceChannelAbilities(DB)
 	} else {
 		common.FatalLog(err)
 	}
@@ -390,6 +392,8 @@ func migrateDB() error {
 		&SeedanceEnhanceConfig{},
 		&SeedanceEnhanceExecution{},
 		&SeedanceEnhanceAttempt{},
+		&SeedanceAssetLibrary{},
+		&SeedanceAsset{},
 		&UserQuotaAdjustment{},
 		&UserQuotaAdjustmentLegacyFact{},
 		&UserSession{},

@@ -1,23 +1,174 @@
 package router
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.SeedanceAssetLibrary{}, &model.SeedanceAsset{}))
+	users := map[string]int{}
+	for _, key := range []string{"assetalice", "assetbob"} {
+		u := model.User{Username: key, AffCode: key, Status: common.UserStatusEnabled, Group: "default", Quota: 100}
+		require.NoError(t, model.DB.Create(&u).Error)
+		require.NoError(t, model.DB.Create(&model.Token{UserId: u.Id, Key: key, Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+		users[key] = u.Id
+	}
+	var groupCalls, createCalls, totalCalls atomic.Int32
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalCalls.Add(1)
+		assert.Equal(t, "Bearer vendor-secret", r.Header.Get("Authorization"))
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/v1/video", r.URL.Path)
+		assert.Equal(t, "2024-01-01", r.URL.Query().Get("Version"))
+		var input map[string]string
+		if !assert.NoError(t, common.DecodeJson(r.Body, &input)) {
+			return
+		}
+		assert.Equal(t, "default", input["ProjectName"])
+		var result map[string]string
+		switch action := r.URL.Query().Get("Action"); action {
+		case "CreateAssetGroup":
+			groupCalls.Add(1)
+			assert.Equal(t, "AIGC", input["GroupType"])
+			result = map[string]string{"Id": "group-private"}
+		case "CreateAsset":
+			id := createCalls.Add(1)
+			assert.Equal(t, "group-private", input["GroupId"])
+			assert.Equal(t, "Image", input["AssetType"])
+			result = map[string]string{"Id": fmt.Sprintf("asset-private-%d", id)}
+		case "GetAsset":
+			result = map[string]string{"Id": input["Id"], "Name": "reference", "GroupId": "group-private", "ProjectName": "default", "AssetType": "Image", "Status": "Active"}
+		case "UpdateAsset", "DeleteAsset":
+			if input["Name"] == "reject" {
+				fmt.Fprint(w, `{"ResponseMetadata":{"Error":{"Code":"InvalidParameter","Message":"vendor-secret"}},"Result":null}`)
+				return
+			}
+			result = map[string]string{"Id": input["Id"]}
+		default:
+			t.Errorf("unexpected upstream action %s", action)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body, e := common.Marshal(map[string]any{"ResponseMetadata": map[string]string{"RequestId": "fixture"}, "Result": result})
+		assert.NoError(t, e)
+		_, _ = w.Write(body)
+	}))
+	defer provider.Close()
+	ch := model.Channel{Type: constant.ChannelTypeDoubaoVideo, Key: "vendor-secret", Status: common.ChannelStatusEnabled, BaseURL: &provider.URL, Models: "studio-Seedance-3.0"}
+	require.NoError(t, model.DB.Create(&ch).Error)
+	client, err := service.GetHttpClientWithProxySettings("", ch.GetSetting())
+	require.NoError(t, err)
+	original := client.Transport
+	client.Transport = provider.Client().Transport
+	t.Cleanup(func() { client.Transport = original })
+	require.NoError(t, service.ConfigureSeedanceAssetChannel(t.Context(), ch.Id))
+	engine := gin.New()
+	SetTaskRouter(engine)
+	const assets = "/v1/seedance/assets"
+	call := func(method, route, key, body string, want int) string {
+		req := httptest.NewRequest(method, route, strings.NewReader(body))
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		engine.ServeHTTP(resp, req)
+		require.Equal(t, want, resp.Code, resp.Body.String())
+		for _, secret := range []string{"vendor-secret", "asset-private-", "group-private", "GroupId", "UpstreamID"} {
+			assert.NotContains(t, resp.Body.String(), secret)
+		}
+		return resp.Body.String()
+	}
+	call("GET", assets, "", "", 401)
+	call("POST", assets+"?Action=CreateAssetGroup", "assetalice", "{}", 400)
+	call("POST", assets, "assetalice", `{"url":"data:image/png;base64,YQ==","GroupId":"foreign"}`, 400)
+	call("GET", "/v1/seedance/asset-groups", "assetalice", "", 404)
+	const upload = `{"url":"data:image/png;base64,YQ==","name":"reference"}`
+	// The upstream create is non-idempotent. A transient ownership write
+	// failure must retry only the local insert.
+	failFirstWrite := true
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("test:asset_insert", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*model.SeedanceAsset); ok && failFirstWrite {
+			failFirstWrite = false
+			tx.AddError(errors.New("temporary asset store failure"))
+		}
+	}))
+	t.Cleanup(func() { _ = model.DB.Callback().Create().Remove("test:asset_insert") })
+	var asset model.SeedanceAsset
+	require.NoError(t, common.UnmarshalJsonStr(call("POST", assets, "assetalice", upload, 201), &asset))
+	require.True(t, strings.HasPrefix(asset.PublicID, "ast_"))
+	require.Equal(t, "Processing", asset.Status)
+	call("POST", assets, "assetbob", upload, 201)
+	assert.EqualValues(t, 1, groupCalls.Load())
+	assert.False(t, failFirstWrite)
+	assert.EqualValues(t, 2, createCalls.Load())
+	own := assets + "/" + asset.PublicID
+	before := totalCalls.Load()
+	call("DELETE", own, "assetalice", `{"GroupId":"foreign"}`, 400)
+	for _, method := range []string{"GET", "PATCH", "DELETE"} {
+		body := ""
+		if method == http.MethodPatch {
+			body = `{"name":"other"}`
+		}
+		call(method, own, "assetbob", body, 404)
+	}
+	assert.Equal(t, before, totalCalls.Load())
+	var list struct {
+		Total int
+		Items []model.SeedanceAsset
+	}
+	require.NoError(t, common.UnmarshalJsonStr(call("GET", assets+"?status=Processing", "assetalice", "", 200), &list))
+	require.Equal(t, 1, list.Total)
+	require.Len(t, list.Items, 1)
+	require.Equal(t, asset.PublicID, list.Items[0].PublicID)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/", nil)
+	ctx.Set("id", users["assetalice"])
+	reference := json.RawMessage(`{"model":"studio-Seedance-3.0","content":[{"type":"text","text":"asset://leave-this-in-the-prompt"},{"type":"image_url","image_url":{"url":"asset://` + asset.PublicID + `"}}],"seed":9007199254740993}`)
+	_, err = service.SeedanceRequestAssetChannel(ctx, reference)
+	require.ErrorIs(t, err, service.ErrSeedanceAssetInactive)
+	assert.Contains(t, call("GET", own, "assetalice", "", 200), `"Active"`)
+	channelID, err := service.SeedanceRequestAssetChannel(ctx, reference)
+	require.NoError(t, err)
+	assert.Equal(t, ch.Id, channelID)
+	_, err = service.ResolveSeedanceAssetReferences(ctx, reference, ch.Id+1)
+	require.ErrorIs(t, err, service.ErrSeedanceAssetChannel)
+	resolved, err := service.ResolveSeedanceAssetReferences(ctx, reference, ch.Id)
+	require.NoError(t, err)
+	assert.Equal(t, strings.Replace(string(reference), asset.PublicID, "asset-private-1", 1), string(resolved.(json.RawMessage)))
+	ctx.Set("id", users["assetbob"])
+	_, err = service.SeedanceRequestAssetChannel(ctx, reference)
+	require.Equal(t, 404, service.SeedanceAssetErrorStatus(err))
+	_, err = service.SeedanceRequestAssetChannel(ctx, resolved)
+	require.Equal(t, 404, service.SeedanceAssetErrorStatus(err))
+	call("PATCH", own, "assetalice", `{"name":"reject"}`, 502)
+	assert.Contains(t, call("PATCH", own, "assetalice", `{"name":"new-name"}`, 200), "new-name")
+	assert.Empty(t, call("DELETE", own, "assetalice", "", 204))
+	call("GET", own, "assetalice", "", 404)
+}
 
 func TestListModelsSupportsOpenAIAndGeminiAuthentication(t *testing.T) {
 	setupRelayRouterTestDB(t)

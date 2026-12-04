@@ -41,6 +41,8 @@ const (
 	FilterTaskPluginIdentity ChannelFilterKind = "task_plugin_identity"
 	FilterResponsesWebSocket ChannelFilterKind = "responses_websocket"
 	FilterVideoEnhance       ChannelFilterKind = "video_enhance"
+	FilterSeedanceVideo      ChannelFilterKind = "seedance_video"
+	FilterSeedanceAsset      ChannelFilterKind = "seedance_asset"
 )
 
 const FilterPersonalAuthorization ChannelFilterKind = "personal_authorization"

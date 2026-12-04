@@ -2,8 +2,8 @@ package model
 
 import "github.com/QuantumNous/new-api/pkg/seedanceenhance"
 
-func validateSeedanceEnhancePricing(name string, values PricingValues) error {
-	if _, enhanced := seedanceenhance.BaseModel(name); !enhanced {
+func (b taskPricingBindings) validateSeedanceEnhancePricing(name string, values PricingValues) error {
+	if !b.enhanced(name) {
 		return nil
 	}
 	if expression, ok := values["billing_setting.billing_expr"].(string); ok {

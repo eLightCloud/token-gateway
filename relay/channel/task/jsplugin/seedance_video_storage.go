@@ -16,7 +16,14 @@ import (
 
 func (a *TaskAdaptor) preflightSeedanceVideoStorage(ctx context.Context, info *relaycommon.RelayInfo) error {
 	a.videoStorageConfigID = 0
-	if a.plugin.Meta.Key != "doubao" || !service.IsSeedanceGeneratedVideoTask(&model.Task{Platform: "doubao", Properties: model.Properties{OriginModelName: info.OriginModelName, UpstreamModelName: info.UpstreamModelName}}) || model.DB == nil {
+	if a.plugin.Meta.Key != "doubao" || model.DB == nil {
+		return nil
+	}
+	task := &model.Task{Platform: "doubao", Properties: model.Properties{OriginModelName: info.OriginModelName, UpstreamModelName: info.UpstreamModelName}}
+	if info.TaskRelayInfo != nil {
+		task.Action = info.Action
+	}
+	if !service.IsSeedanceGeneratedVideoTask(task) {
 		return nil
 	}
 	cfg, err := model.LoadSeedanceEnhanceSettings(0)

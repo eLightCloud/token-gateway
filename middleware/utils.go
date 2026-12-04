@@ -16,23 +16,23 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 	if len(code) > 0 {
 		codeStr = string(code[0])
 	}
+	abortWithOpenAITaskError(c, &dto.TaskError{Code: codeStr, Message: message, StatusCode: statusCode})
+}
+
+func abortWithOpenAITaskError(c *gin.Context, taskErr *dto.TaskError) {
 	userId := c.GetInt("id")
 	_, preparedPluginRoute := c.Get(pluginruntime.ContextKeyRouteRequest)
-	if !preparedPluginRoute || !RespondTaskPluginError(c, &dto.TaskError{
-		Code:       codeStr,
-		Message:    message,
-		StatusCode: statusCode,
-	}) {
-		c.JSON(statusCode, gin.H{
+	if !preparedPluginRoute || !RespondTaskPluginError(c, taskErr) {
+		c.JSON(taskErr.StatusCode, gin.H{
 			"error": gin.H{
-				"message": common.MessageWithRequestId(message, c.GetString(common.RequestIdKey)),
+				"message": common.MessageWithRequestId(taskErr.Message, c.GetString(common.RequestIdKey)),
 				"type":    "new_api_error",
-				"code":    codeStr,
+				"code":    taskErr.Code,
 			},
 		})
 	}
 	c.Abort()
-	logger.LogError(c.Request.Context(), common.LogText("user %d | %s", userId, message))
+	logger.LogError(c.Request.Context(), common.LogText("user %d | %s", userId, taskErr.Message))
 }
 
 // invalidRequestStatus is the status of a request whose body could not be

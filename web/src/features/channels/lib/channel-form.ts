@@ -43,6 +43,7 @@ import {
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
 import { supportsResponsesWebSocket } from './responses-websocket'
 import {
+  VIDEO_GENERATION_SUPPLIERS,
   readVideoEnhanceConfig,
   validateVideoEnhanceChannel,
   videoEnhanceChannelSupported,
@@ -222,7 +223,7 @@ function addRequiredIssue(
   })
 }
 
-export const channelFormSchema = z
+const channelFieldsSchema = z
   .object({
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
     type: z.number().min(0, ERROR_MESSAGES.REQUIRED_TYPE),
@@ -293,7 +294,7 @@ export const channelFormSchema = z
     video_enhance: z
       .object({
         enabled: z.boolean(),
-        supplier: z.enum(['', 'volcengine', 'runyyitd']),
+        supplier: z.enum(['', ...VIDEO_GENERATION_SUPPLIERS]),
       })
       .optional(),
     video_upstream_protocol: z.enum(['ark', 'openai_video']).optional(),
@@ -339,7 +340,6 @@ export const channelFormSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
-    validateVideoEnhanceChannel(data, ctx)
     if (
       [
         3,
@@ -476,7 +476,17 @@ export const channelFormSchema = z
     }
   })
 
-export type ChannelFormValues = z.infer<typeof channelFormSchema>
+export type ChannelFormValues = z.infer<typeof channelFieldsSchema>
+
+export function channelFormSchemaWithModels(
+  incompatible?: ReadonlySet<string>
+) {
+  return channelFieldsSchema.superRefine((data, ctx) =>
+    validateVideoEnhanceChannel(data, ctx, incompatible)
+  )
+}
+
+export const channelFormSchema = channelFormSchemaWithModels()
 
 // ============================================================================
 // Default Form Values

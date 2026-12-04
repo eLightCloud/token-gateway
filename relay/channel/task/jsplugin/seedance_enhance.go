@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -26,17 +25,25 @@ type enhanceSubmission struct {
 }
 
 func (a *TaskAdaptor) buildSeedanceEnhanceSubmit(c *gin.Context, info *relaycommon.RelayInfo) (any, error) {
-	base, enhanced := seedanceenhance.BaseModel(info.OriginModelName)
+	base, enhanced := seedanceenhance.SplitEnhanced(info.OriginModelName)
 	if a.plugin.Meta.Key != "doubao" || !enhanced {
 		return nil, nil
 	}
-	ch := &model.Channel{Type: info.ChannelType}
+	mapping := c.GetString("model_mapping")
+	ch := &model.Channel{Type: info.ChannelType, Models: base, ModelMapping: &mapping}
 	setting, err := common.Marshal(info.ChannelSetting)
 	if err != nil {
 		return nil, err
 	}
 	encoded := string(setting)
 	ch.Setting = &encoded
+	upstream, bound := ch.SeedanceVideoBase(base)
+	if !bound {
+		if !seedanceenhance.IsBaseModel(base) && !model.IsSeedanceEnhanceModel(info.OriginModelName) {
+			return nil, nil
+		}
+		return nil, errors.New("enhancement requires a Seedance base model on a ModelArk V3 channel")
+	}
 	config, err := ch.SeedanceEnhanceConfig()
 	if err != nil {
 		return nil, err
@@ -53,7 +60,7 @@ func (a *TaskAdaptor) buildSeedanceEnhanceSubmit(c *gin.Context, info *relaycomm
 	}
 	// Reject missing or token-priced contracts before any generation work.
 	expr, _, exists := billing_setting.ResolveTaskBillingExpr("doubao", info.OriginModelName, info.OriginModelName)
-	schema, _ := a.plugin.Meta.UsageForModel(info.OriginModelName)
+	schema, _ := a.plugin.Meta.UsageForModels(info.OriginModelName, seedanceenhance.UsageProfileModel)
 	if !exists || seedanceenhance.ValidatePriceExpression(expr) != nil || !billing_setting.TaskExprCompatible(expr, schema) {
 		return nil, errors.New("enhanced video requires its own complete per-second price expression")
 	}
@@ -120,10 +127,6 @@ func (a *TaskAdaptor) buildSeedanceEnhanceSubmit(c *gin.Context, info *relaycomm
 			}
 		}
 	}
-	upstream := strings.TrimSuffix(info.UpstreamModelName, seedanceenhance.Suffix)
-	if upstream == "" {
-		upstream = base
-	}
 	request["model"] = base
 	request["seconds"] = seconds
 	delete(request, "resolution")
@@ -135,6 +138,9 @@ func (a *TaskAdaptor) buildSeedanceEnhanceSubmit(c *gin.Context, info *relaycomm
 	ctx["requestBody"] = request
 	ctx["model"] = base
 	ctx["upstreamModel"] = upstream
+	if profile := model.SeedanceVideoProfileModel(a.plugin, base, upstream); profile != "" {
+		ctx["seedanceProfileModel"] = profile
+	}
 	value, err := a.plugin.Engine.Call(c.Request.Context(), "buildSubmitRequest", ctx)
 	if err != nil {
 		return nil, err
@@ -151,6 +157,7 @@ func (a *TaskAdaptor) buildSeedanceEnhanceSubmit(c *gin.Context, info *relaycomm
 		State: service.SeedanceEnhanceState{ConfigID: settings.Version, Target: target, VideoInput: videoInput, SourceModel: upstream, SourceState: map[string]any{"video_upstream": map[string]any{"protocol": protocol, "profile": profile}}},
 		Facts: map[string]any{"seconds": seconds, "output_resolution": target, "fps_tier": "le120", "video_input": videoInput},
 	}
+	info.TaskRelayInfo.SeedanceEnhancement = true
 	return descriptor, nil
 }
 
@@ -159,7 +166,11 @@ func (a *TaskAdaptor) preflightSeedanceEnhancement(ctx context.Context, info *re
 		return a.preflightSeedanceVideoStorage(ctx, info)
 	}
 	ch, err := model.CacheGetChannel(info.ChannelId)
-	if err != nil || ch == nil || !model.SeedanceEnhanceChannelAvailable(ch, info.OriginModelName) {
+	if err != nil || ch == nil {
+		return errors.New("video enhancement channel is not ready for this model")
+	}
+	base, _ := seedanceenhance.SplitEnhanced(info.OriginModelName)
+	if _, published := ch.SeedanceVideoBase(base); !published || !model.SeedanceEnhanceChannelAvailable(ch, info.OriginModelName) {
 		return errors.New("video enhancement channel is not ready for this model")
 	}
 	cfg, err := model.LoadSeedanceEnhanceSettings(a.enhance.State.ConfigID)
@@ -200,7 +211,7 @@ func (a *TaskAdaptor) fetchSeedanceEnhancement(baseURL, key string, task *model.
 		source := *task
 		source.PrivateData = task.PrivateData
 		source.Properties = task.Properties
-		source.Properties.OriginModelName = strings.TrimSuffix(task.Properties.OriginModelName, seedanceenhance.Suffix)
+		source.Properties.OriginModelName, _ = seedanceenhance.SplitEnhanced(task.Properties.OriginModelName)
 		source.Properties.UpstreamModelName = state.SourceModel
 		source.PrivateData.PluginState, err = common.Marshal(state.SourceState)
 		if err != nil {

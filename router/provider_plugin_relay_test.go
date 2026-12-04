@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -41,6 +42,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
 )
 
 const (
@@ -194,6 +196,110 @@ type relayOutcome struct {
 func (h *relayHarness) post(t *testing.T, path, body string) relayOutcome {
 	t.Helper()
 	return h.send(t, path, "application/json", body)
+}
+
+func TestSeedanceArkOwnedAssetSubmission(t *testing.T) {
+	const alias = "doubao-seedance-2.0-byteplus"
+	const upstreamModel = "ep-seedance-provider"
+	const submitPath = "/doubao/api/v3/contents/generations/tasks"
+	h := newRelayHarness(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.SeedanceEnhanceConfig{}, &model.SeedanceAssetLibrary{}, &model.SeedanceAsset{}, &model.ChannelBillAttempt{}))
+	prices := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+alias+`":0.01}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(prices)) })
+
+	doubao, ok := jsplugin.DefaultRegistry.Get("doubao")
+	require.True(t, ok)
+	engine, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{doubao}, productionPluginRouteHandlers)
+	engine.Use(middleware.RequestId(), middleware.I18n())
+	engine.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)
+	h.gateway = httptest.NewServer(engine)
+	t.Cleanup(h.gateway.Close)
+	vendor := httptest.NewTLSServer(h.upstream.Config.Handler)
+	t.Cleanup(vendor.Close)
+	h.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"vendor-video-job"}`)
+	}
+	channel := h.newChannel(constant.ChannelTypeDoubaoVideo, "library-key")
+	channel.Models, channel.BaseURL = alias, &vendor.URL
+	channel.ModelMapping = common.GetPointer(`{"` + alias + `":"` + upstreamModel + `"}`)
+	channel.SetSetting(dto.ChannelSettings{TLSInsecureSkipVerify: true})
+	h.install(t, channel)
+	_, err := model.ConfigureSeedanceAssetLibrary(t.Context(), channel.Id, "default")
+	require.NoError(t, err)
+	_, err = model.BindSeedanceAssetGroup(t.Context(), channel.Id, "default", "vendor-group")
+	require.NoError(t, err)
+	own, err := model.CreateSeedanceAsset(t.Context(), h.userID, "vendor-image", "reference", "Image", "Active")
+	require.NoError(t, err)
+	foreign, err := model.CreateSeedanceAsset(t.Context(), h.userID+1, "other-image", "private", "Image", "Active")
+	require.NoError(t, err)
+
+	// Count writes as well as the net charge so a reserve followed by a refund
+	// cannot pass the rejection assertions.
+	var quotaWrites atomic.Int32
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:seedance_asset_quota", func(tx *gorm.DB) {
+		updates, _ := tx.Statement.Dest.(map[string]any)
+		if updates["quota"] != nil || updates["remain_quota"] != nil {
+			quotaWrites.Add(1)
+		}
+	}))
+	submitBody := func(id string) string {
+		return fmt.Sprintf(`{"model":%q,"duration":5,"content":[{"type":"text","text":"Animate this"},{"type":"image_url","role":"reference_image","image_url":{"url":%q}}]}`, alias, "asset://"+id)
+	}
+	got := h.post(t, submitPath, submitBody(own.PublicID))
+	require.Equal(t, http.StatusOK, got.status, got.body)
+	taskID := gjson.Get(got.body, "id").String()
+	require.True(t, strings.HasPrefix(taskID, "task_"), got.body)
+	require.NotContains(t, got.body, "vendor-video-job")
+	var job model.Task
+	require.NoError(t, db.Where("task_id = ?", taskID).First(&job).Error)
+	assert.Equal(t, alias, job.Properties.OriginModelName)
+	assert.Equal(t, "vendor-video-job", job.GetUpstreamTaskID())
+	require.Positive(t, got.quota)
+	writesAfterSubmit := quotaWrites.Load()
+	require.Positive(t, writesAfterSubmit)
+	sent := h.upstream.captured()
+	require.Len(t, sent, 1)
+	assert.Equal(t, http.MethodPost, sent[0].Method)
+	assert.Equal(t, "/api/v3/contents/generations/tasks", sent[0].URL)
+	assert.Equal(t, upstreamModel, gjson.Get(sent[0].Body, "model").String())
+	assert.Equal(t, "asset://"+own.UpstreamID, gjson.Get(sent[0].Body, "content.1.image_url.url").String())
+	assert.NotContains(t, sent[0].Body, own.PublicID)
+
+	assertRejection := func(id, lang string, status int, message string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, submitPath, strings.NewReader(submitBody(id)))
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept-Language", lang)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, status, rec.Code, rec.Body.String())
+		assert.Equal(t, message, gjson.Get(rec.Body.String(), "error.message").String())
+	}
+	pending, err := model.CreateSeedanceAsset(t.Context(), h.userID, "vendor-pending", "reference", "Image", "Processing")
+	require.NoError(t, err)
+	assertRejection(foreign.PublicID, "en", http.StatusNotFound, "Asset was not found.")
+	assertRejection(foreign.PublicID, "zh-CN", http.StatusNotFound, "未找到素材。")
+	assertRejection("ast_00000000000000000000000000000000", "zh-CN", http.StatusNotFound, "未找到素材。")
+	assertRejection(pending.PublicID, "zh-TW", http.StatusConflict, "素材尚未就緒，暫時無法用於影片生成。")
+	// Keep the model routable, but only through another provider account.
+	other := h.newChannel(constant.ChannelTypeDoubaoVideo, "other-account-key")
+	other.Models, other.BaseURL, other.ModelMapping, other.Setting = alias, &vendor.URL, channel.ModelMapping, channel.Setting
+	require.NoError(t, other.Insert())
+	channel.Models = "another-model"
+	require.NoError(t, channel.Update())
+	model.InitChannelCache()
+	assertRejection(own.PublicID, "zh-CN", http.StatusConflict, "所选视频渠道无法访问此素材。")
+	require.NoError(t, db.Model(channel).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	assertRejection(own.PublicID, "zh-TW", http.StatusServiceUnavailable, "素材庫暫時無法使用，請檢查素材渠道設定。")
+	assert.Len(t, h.upstream.captured(), 1)
+	assert.Equal(t, writesAfterSubmit, quotaWrites.Load())
+	var jobs int64
+	require.NoError(t, db.Model(&model.Task{}).Count(&jobs).Error)
+	assert.EqualValues(t, 1, jobs)
 }
 
 func (h *relayHarness) send(t *testing.T, path, contentType, body string) relayOutcome {

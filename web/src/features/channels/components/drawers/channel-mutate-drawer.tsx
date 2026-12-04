@@ -171,7 +171,7 @@ import {
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
   CHANNEL_TYPE_ADVANCED_CUSTOM,
-  channelFormSchema,
+  channelFormSchemaWithModels,
   channelsQueryKeys,
   getAdvancedCustomStats,
   transformChannelToFormDefaults,
@@ -209,7 +209,11 @@ import {
   assessBaseUrlTrust,
   nextTaskPluginBaseUrl,
 } from '../../lib/task-plugin-base-url'
-import { videoEnhanceChannelSupported } from '../../lib/video-enhance'
+import {
+  seedanceIncompatibleModels,
+  seedanceSourceChoices,
+  videoEnhanceChannelSupported,
+} from '../../lib/video-enhance'
 import type { Channel } from '../../types'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
@@ -634,8 +638,22 @@ export function ChannelMutateDrawer({
     isEditing && channelData?.data?.channel_info?.is_multi_key === true
 
   // Form setup
+  const taskPluginOptionsQuery = useQuery({
+    queryKey: ['task-plugin-options'],
+    queryFn: async () => requireServerSuccess(await getTaskPluginOptions()),
+    enabled: open && canBindTaskPlugin,
+    meta: { errorToast: false },
+  })
+  const incompatibleModels = useMemo(
+    () => seedanceIncompatibleModels(taskPluginOptionsQuery.data ?? []),
+    [taskPluginOptionsQuery.data]
+  )
+  const channelSchema = useMemo(
+    () => channelFormSchemaWithModels(incompatibleModels),
+    [incompatibleModels]
+  )
   const form = useForm<ChannelFormValues>({
-    resolver: zodResolver(channelFormSchema),
+    resolver: zodResolver(channelSchema),
     defaultValues: CHANNEL_FORM_DEFAULT_VALUES,
   })
 
@@ -826,12 +844,6 @@ export function ChannelMutateDrawer({
         ?.label || `#${currentType}`,
     [currentType]
   )
-  const taskPluginOptionsQuery = useQuery({
-    queryKey: ['task-plugin-options'],
-    queryFn: async () => requireServerSuccess(await getTaskPluginOptions()),
-    enabled: open && canBindTaskPlugin,
-    meta: { errorToast: false },
-  })
   const canHavePluginExtensions = supportsChannelPluginExtensions(currentType)
   const pluginExtensions = useMemo(() => {
     if (!canBindTaskPlugin || !taskPluginOptionsQuery.isSuccess) return []
@@ -886,13 +898,15 @@ export function ChannelMutateDrawer({
     ? addModeOptions.filter((option) => option.value !== 'batch')
     : addModeOptions
 
+  const seedanceChannel = videoEnhanceChannelSupported(
+    currentType,
+    currentTaskPluginKey,
+    formValues.task_extend_plugin_keys
+  )
   const enhancementEnabled =
+    seedanceChannel &&
     formValues.video_enhance?.enabled === true &&
-    videoEnhanceChannelSupported(
-      currentType,
-      currentTaskPluginKey,
-      formValues.task_extend_plugin_keys
-    )
+    formValues.video_upstream_protocol !== 'openai_video'
 
   const selectProvider = useCallback(
     (target: ChannelProviderTarget) => {
@@ -1098,7 +1112,10 @@ export function ChannelMutateDrawer({
       ...currentModelsArray,
       ...pluginExtensions.flatMap((plugin) => plugin.models),
     ])
-    return [...allModels].map((model) => {
+    const candidates = seedanceChannel
+      ? seedanceSourceChoices([...allModels], currentModelMapping)
+      : [...allModels]
+    return candidates.map((model) => {
       const target = targetBySource.get(model)
       return {
         value: model,
@@ -1113,6 +1130,8 @@ export function ChannelMutateDrawer({
     currentModelsArray,
     pluginExtensions,
     modelMappingGuardrail.entries,
+    seedanceChannel,
+    currentModelMapping,
     t,
   ])
 
@@ -3399,6 +3418,8 @@ export function ChannelMutateDrawer({
                   </FormControl>
                   <VideoEnhanceModels
                     models={currentModelsArray}
+                    mapping={currentModelMapping}
+                    incompatibleModels={incompatibleModels}
                     enabled={enhancementEnabled}
                   />
                   <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
@@ -5096,6 +5117,7 @@ export function ChannelMutateDrawer({
                 {httpShardsFields}
                 {tlsInsecureSkipVerifyFields}
                 <VideoUpstreamFields
+                  incompatibleModels={incompatibleModels}
                   form={form}
                   locked={sensitiveLocked}
                   channelType={currentType}
@@ -5103,6 +5125,7 @@ export function ChannelMutateDrawer({
                   extensionKeys={formValues.task_extend_plugin_keys}
                 />
                 <VideoEnhanceFields
+                  incompatibleModels={incompatibleModels}
                   form={form}
                   locked={sensitiveLocked}
                   channelType={currentType}
@@ -5402,6 +5425,8 @@ export function ChannelMutateDrawer({
       {open && modelConfiguration && (
         <ConfigureModelsDialog
           open
+          mapping={currentModelMapping}
+          incompatibleModels={incompatibleModels}
           models={currentModelsArray}
           enhancementEnabled={enhancementEnabled}
           plugins={pluginExtensions}

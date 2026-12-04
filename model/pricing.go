@@ -268,7 +268,8 @@ func updatePricing() {
 		if ability.ChannelType == constant.ChannelTypeTaskPlugin || ordinaryChannelModels[ability.Model] {
 			continue
 		}
-		claimed := slices.ContainsFunc(pluginGeneration.PluginsByModel(ability.Model), func(plugin *jsplugin.LoadedPlugin) bool {
+		providers, _ := TaskPricingProviders(pluginGeneration, ability.Model)
+		claimed := slices.ContainsFunc(providers, func(plugin *jsplugin.LoadedPlugin) bool {
 			return slices.Contains(plugin.Meta.ChannelTypes, ability.ChannelType)
 		})
 		if !claimed {
@@ -407,14 +408,16 @@ func updatePricing() {
 			audioCompletionRatio := ratio_setting.GetAudioCompletionRatio(model)
 			pricing.AudioCompletionRatio = &audioCompletionRatio
 		}
+		target, _ := ResolveTaskModelAlias(pluginGeneration, model)
+		mappedModel := target.pricingFallbackModel()
 		if billingMode := billing_setting.GetBillingMode(model); billingMode == "tiered_expr" {
 			if expr, ok := billing_setting.GetBillingExpr(model); ok && strings.TrimSpace(expr) != "" {
 				pricing.BillingMode = billingMode
 				pricing.BillingExpr = expr
 			}
-		} else if target, resolved := ResolveTaskModelAlias(pluginGeneration, model); resolved && target.Declared != "" {
-			if tailMode := billing_setting.GetBillingMode(target.Declared); tailMode == "tiered_expr" {
-				if expr, ok := billing_setting.GetBillingExpr(target.Declared); ok && strings.TrimSpace(expr) != "" {
+		} else if mappedModel != "" {
+			if tailMode := billing_setting.GetBillingMode(mappedModel); tailMode == "tiered_expr" {
+				if expr, ok := billing_setting.GetBillingExpr(mappedModel); ok && strings.TrimSpace(expr) != "" {
 					pricing.BillingMode = tailMode
 					pricing.BillingExpr = expr
 				}
@@ -423,7 +426,7 @@ func updatePricing() {
 		usageModel := model
 		plugin, ok := pluginGeneration.GetByModel(model)
 		if !ok {
-			if target, resolved := ResolveTaskModelAlias(pluginGeneration, model); resolved {
+			if target.PluginKey != "" {
 				plugin, ok = pluginGeneration.Get(target.PluginKey)
 				usageModel = target.Declared
 			}
@@ -433,13 +436,13 @@ func updatePricing() {
 			pricing.BillingUsageSchema = jsplugin.CloneUsageSchema(usageSchema)
 			pricing.BillingUsageExamples = jsplugin.CloneUsageExamples(usageExamples)
 		}
-		providers := pluginGeneration.PluginsByModel(model)
+		providers, profileModel := TaskPricingProviders(pluginGeneration, model)
 		hasProviderOverride, relayed := false, false
 		for _, provider := range providers {
-			if _, configured := billing_setting.GetPluginBillingExpr(provider.Meta.Key, model); configured {
+			if _, overridden, _ := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, mappedModel); overridden {
 				hasProviderOverride = true
 			}
-			relayed = relayed || provider.Meta.RelaysModel(model)
+			relayed = relayed || provider.Meta.RelaysModel(profileModel)
 		}
 		// The model-level price may be only a chat price: a provider also
 		// relays the model, or the expression reads chat request quantities.
@@ -450,12 +453,12 @@ func updatePricing() {
 			_, defaultPrice := ratio_setting.GetDefaultModelPriceMap()[model]
 			perCall := pricing.QuotaType == 1 || defaultPrice
 			for _, provider := range providers {
-				schema, examples := provider.Meta.UsageForModel(model)
+				schema, examples := provider.Meta.UsageForModel(profileModel)
 				if schema == nil {
 					schema = map[string]jsplugin.UsageFieldSchema{}
 				}
-				expression, overridden, hasExpression := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, "")
-				relaysModel := provider.Meta.RelaysModel(model)
+				expression, overridden, hasExpression := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, mappedModel)
+				relaysModel := provider.Meta.RelaysModel(profileModel)
 				mode := billing_setting.BillingModeRatio
 				// Inherited ratio pricing prices the provider's tasks per call
 				// only; with just a token ratio its tasks have no price.

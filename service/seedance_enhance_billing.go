@@ -3,7 +3,6 @@ package service
 import (
 	"encoding/base64"
 	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/pkg/seedanceenhance"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 	"math"
@@ -118,7 +117,7 @@ func PreventSeedanceGenerationRetry(info *relaycommon.RelayInfo, taskErr *dto.Ta
 	if taskErr == nil || info == nil {
 		return
 	}
-	if _, enhanced := seedanceenhance.BaseModel(info.OriginModelName); enhanced {
+	if (info.TaskRelayInfo != nil && info.TaskRelayInfo.SeedanceEnhancement) || model.IsSeedanceEnhanceModel(info.OriginModelName) {
 		taskErr.NoRetry = true
 	}
 }

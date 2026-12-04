@@ -1,12 +1,14 @@
 package helper
 
-import "github.com/QuantumNous/new-api/pkg/seedanceenhance"
+import (
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/seedanceenhance"
+)
 
-// An explicit enhancement mapping takes precedence. Otherwise generation starts
-// from the base model and follows the ordinary mapping chain once; billing keeps
-// the caller's enhanced identity on RelayInfo.OriginModelName.
-func seedanceEnhanceMappingStart(name string, mapping map[string]string) string {
-	if base, enhanced := seedanceenhance.BaseModel(name); enhanced && mapping[name] == "" {
+// Derived video variants use the base model's mapping. Billing retains the
+// independent identity on RelayInfo.OriginModelName.
+func seedanceEnhanceMappingStart(name string) string {
+	if base, enhanced := seedanceenhance.SplitEnhanced(name); enhanced && (seedanceenhance.IsBaseModel(base) || model.IsSeedanceEnhanceModel(name)) {
 		return base
 	}
 	return name

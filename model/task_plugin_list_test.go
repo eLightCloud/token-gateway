@@ -137,7 +137,7 @@ func TestTaskPageForPlatformsAndPrivateDataRoundTrip(t *testing.T) {
 			}
 			// Filtering precedes offset: discarded/image rows cannot leave page holes.
 			extra := []*Task{
-				{TaskID: "filtered-a", Platform: "doubao", UserId: 1, Status: TaskStatusSuccess, Properties: Properties{UpstreamModelName: "seedance"}, Data: []byte(`{"service_tier":"flex"}`)},
+				{TaskID: "filtered-a", Platform: "doubao", UserId: 1, Status: TaskStatusSuccess, Properties: Properties{OriginModelName: "doubao-seedance-2.0-byteplus", UpstreamModelName: "seedance"}, Data: []byte(`{"service_tier":"flex"}`)},
 				{TaskID: "filtered-b", Platform: "doubao", UserId: 1, Status: TaskStatusSuccess, Properties: Properties{UpstreamModelName: "seedance"}, PrivateData: TaskPrivateData{PluginState: []byte(`{"service_tier":"flex"}`)}},
 				{TaskID: "filtered-hidden", Platform: "doubao", UserId: 1, Status: TaskStatusSuccess, Properties: Properties{UpstreamModelName: "seedance"}, PrivateData: TaskPrivateData{ResultDiscarded: true}},
 				{TaskID: "filtered-image", Platform: "doubao", UserId: 1, Status: TaskStatusSuccess, Action: "text_to_image"},
@@ -148,6 +148,11 @@ func TestTaskPageForPlatformsAndPrivateDataRoundTrip(t *testing.T) {
 			tasks, total, err = TaskPageForPlatforms(1, platforms, TaskListQuery{Model: "seedance", ServiceTier: "flex", Offset: 1, Limit: 1})
 			require.NoError(t, err)
 			assert.EqualValues(t, 2, total)
+			require.Len(t, tasks, 1)
+			assert.Equal(t, "filtered-a", tasks[0].TaskID)
+			tasks, total, err = TaskPageForPlatforms(1, platforms, TaskListQuery{Model: "doubao-seedance-2.0-byteplus", Limit: 10})
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, total)
 			require.Len(t, tasks, 1)
 			assert.Equal(t, "filtered-a", tasks[0].TaskID)
 

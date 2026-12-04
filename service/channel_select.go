@@ -388,6 +388,9 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 				groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
 			}
 			configured, err = model.IsModelConfiguredForGroups(groups, modelName)
+			if err == nil && configured && seedanceAssetChannelMismatch(groups, modelName, constraints.Filters) {
+				return nil, selectGroup, &ChannelSelectError{StatusCode: http.StatusConflict, Code: types.ErrorCode(dto.FilterSeedanceAsset), FilterKind: dto.FilterSeedanceAsset, MessageID: i18n.MsgSeedanceAssetChannelMismatch}
+			}
 		}
 		if err != nil {
 			showGroup := usingGroup

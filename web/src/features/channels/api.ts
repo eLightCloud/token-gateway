@@ -32,6 +32,7 @@ import type {
   PluginLoginInput,
   PluginLoginStep,
 } from './lib/plugin-login'
+import { seedanceSourceChoices } from './lib/video-enhance'
 import type {
   AddChannelRequest,
   BatchDeleteParams,
@@ -103,6 +104,7 @@ export type TaskPluginOption = {
   hasIcon?: boolean
   baseUrl?: string
   models: string[]
+  protocols?: { name: string; models?: string[] | null }[] | null
   channelTypes?: number[] | null
   upstreams?: string[] | null
   /** The plugin can submit tasks. */
@@ -157,9 +159,13 @@ export async function getTaskPluginOptions(): Promise<TaskPluginOption[]> {
     success: boolean
     data: TaskPluginOption[]
   }>('/api/task_plugin_options')
-  return (requireServerSuccess(response.data).data ?? []).filter(
-    (option) => option.task !== false || option.provider === true
-  )
+  return (requireServerSuccess(response.data).data ?? [])
+    .filter((option) => option.task !== false || option.provider === true)
+    .map((plugin) =>
+      plugin.key === 'doubao'
+        ? { ...plugin, models: seedanceSourceChoices(plugin.models) }
+        : plugin
+    )
 }
 
 export type CodexUsageResponse = {

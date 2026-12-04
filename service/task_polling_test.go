@@ -750,6 +750,48 @@ func TestRunTaskPollingOnceDoesNotRefundHistoricalFailedTask(t *testing.T) {
 	assert.EqualValues(t, int64(0), countLogs(t))
 }
 
+type channelResultPollingAdaptor struct {
+	scriptedPollingAdaptor
+}
+
+func (a *channelResultPollingAdaptor) Init(info *relaycommon.RelayInfo) {
+	a.parse = &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Progress: "100%"}
+	if info.ChannelId == 422 {
+		a.parse.Status, a.parse.Reason = model.TaskStatusFailure, "provider rejected the video"
+	}
+}
+
+func TestRunTaskPollingOnceIsolatesEqualProviderIDs(t *testing.T) {
+	database := useProviderPluginDatabase(t)
+	tables := []any{&model.Task{}, &model.Log{}, &model.TaskSettlementJournal{}, &model.WalletMovement{}, &model.WalletReminder{}, &model.OrganizationInvoiceTaskChange{}}
+	require.NoError(t, database.AutoMigrate(tables...))
+	t.Cleanup(func() { require.NoError(t, database.Migrator().DropTable(tables...)) })
+	previousLimit, previousFactory := constant.TaskQueryLimit, GetTaskAdaptorFunc
+	constant.TaskQueryLimit = 10
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return &channelResultPollingAdaptor{} }
+	t.Cleanup(func() { constant.TaskQueryLimit, GetTaskAdaptorFunc = previousLimit, previousFactory })
+	for _, id := range []int{421, 422} {
+		seedTaskPollingChannel(t, id, true)
+		userName := fmt.Sprintf("poll_%d", id)
+		require.NoError(t, model.DB.Create(&model.User{Id: id, Username: userName, AffCode: userName, Quota: 10_000}).Error)
+		task := seedPollingTask(t, id, fmt.Sprintf("public_%d", id), "same-provider-id")
+		task.UserId, task.Quota, task.SubmitTime = id, 250, time.Now().Unix()
+		require.NoError(t, model.DB.Save(task).Error)
+	}
+	require.Equal(t, 2, RunTaskPollingOnce(t.Context(), nil).UnfinishedTasks)
+	for _, tc := range []struct {
+		id     int
+		status string
+		quota  int
+	}{{421, model.TaskStatusSuccess, 10_000}, {422, model.TaskStatusFailure, 10_250}} {
+		task, found, err := model.GetByTaskId(tc.id, fmt.Sprintf("public_%d", tc.id))
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.EqualValues(t, tc.status, task.Status)
+		assert.EqualValues(t, tc.quota, getUserQuota(t, tc.id))
+	}
+}
+
 func TestRunTaskPollingOnceContinuesAtFullProgress(t *testing.T) {
 	previousLimit := constant.TaskQueryLimit
 	constant.TaskQueryLimit = 100

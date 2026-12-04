@@ -1,10 +1,11 @@
 package controller
 
 import (
-	"strings"
+	"slices"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/seedanceenhance"
 )
 
@@ -34,10 +35,17 @@ func modelCatalogEntries(pricing []model.Pricing) []modelCatalogEntry {
 		{Path: "/doubao/api/v3/contents/generations/tasks", Type: constant.EndpointTypeOpenAIVideo},
 	}
 	entries := make([]modelCatalogEntry, 0, len(pricing))
+	generation := jsplugin.DefaultRegistry.Generation()
 	for _, item := range pricing {
 		entry := modelCatalogEntry{Pricing: item}
-		base, enhanced := strings.CutSuffix(item.ModelName, seedanceenhance.Suffix)
-		if base == "doubao-seedance-2-0-260128" || base == "doubao-seedance-2-5-260628" {
+		base, enhanced := seedanceenhance.SplitEnhanced(item.ModelName)
+		alias, _ := model.ResolveTaskModelAlias(generation, item.ModelName)
+		if seedanceenhance.IsBaseModel(base) || alias.SeedanceFamily {
+			providers, _ := model.TaskPricingProviders(generation, item.ModelName)
+			if !slices.ContainsFunc(providers, func(plugin *jsplugin.LoadedPlugin) bool { return plugin.Meta.Key == "doubao" }) {
+				entries = append(entries, entry)
+				continue
+			}
 			display := &modelCatalogEndpointDisplay{Endpoints: videoEndpoints}
 			if enhanced {
 				settings, err := model.LoadSeedanceEnhanceSettings(0)

@@ -250,7 +250,7 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			// alias of a listed model is allowed with it.
 			allowed := len(candidate.Route.Models) == 0
 			if !allowed {
-				_, _, allowed = model.ResolveTaskPluginModel(pinned.Generation, claimedModel, candidate.Route.Models)
+				_, _, allowed = model.ResolveTaskPluginModel(pinned.Generation, claimedModel, candidate.Route.Models, candidate.Plugin.Meta.Key)
 			}
 			if !allowed {
 				reason, detail = "model_not_allowed", fmt.Sprintf("model %q is not allowed on this route", claimedModel)
@@ -416,7 +416,7 @@ func checkTaskPluginRouteIntent(generation *pluginruntime.RoutingGeneration, can
 		}
 		// The task is named as on the host protocols: a case variant by the
 		// declared spelling, a channel alias by the alias.
-		served, declared, owned := model.ResolveTaskPluginModel(generation, modelName, candidate.Plugin.Meta.Models)
+		served, declared, owned := model.ResolveTaskPluginModel(generation, modelName, candidate.Plugin.Meta.Models, candidate.Plugin.Meta.Key)
 		if !owned {
 			return intent, "model_not_owned", fmt.Sprintf("model %q is not served by this plugin", modelName)
 		}
@@ -548,12 +548,27 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 		}
 		endpoint, found := lookupTaskPluginEndpoint(generation, c.Request.Method, c.Request.URL.Path, request.Model)
 		if !found {
+			if (c.Request.URL.Path == "/v1/videos" || c.Request.URL.Path == "/v1/responses") && seedanceVideoModel(generation, request.Model) {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, "Seedance model has no compatible ModelArk V3 channel binding")
+				return
+			}
 			c.Set(contextKeyTaskPluginEndpointModel, *request)
 			c.Next()
 			return
 		}
 
 		filter := dto.ChannelFilter{Kind: dto.FilterTaskPluginEndpoint, RequestPath: c.Request.URL.Path}
+		if seedanceVideoModel(generation, endpoint.Model) {
+			service.GetChannelConstraints(c).AddFilter(dto.ChannelFilter{Kind: dto.FilterSeedanceVideo})
+		}
+		if endpoint.MappedModel != "" {
+			// A channel-defined video alias belongs to the bound plugin even
+			// when an ordinary channel happens to list the same public name.
+			if alias, ok := model.ResolveTaskModelAlias(generation, endpoint.Model); ok && alias.SeedanceFamily {
+				filter.Kind = dto.FilterTaskPluginIdentity
+				filter.TaskPluginKey = alias.PluginKey
+			}
+		}
 		for _, candidate := range endpoint.Candidates {
 			filter.TaskPluginKeys = append(filter.TaskPluginKeys, candidate.Plugin.Meta.Key)
 			filter.TaskPluginChannelTypes = append(filter.TaskPluginChannelTypes, candidate.Plugin.Meta.ChannelTypes...)
@@ -591,15 +606,35 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 
 func lookupTaskPluginEndpoint(generation *pluginruntime.RoutingGeneration, method, path, modelName string) (pluginruntime.PinnedEndpoint, bool) {
 	lookupModel, pinModel, mappedModel := modelName, modelName, ""
+	familyPlugin := ""
 	if declared, ok := generation.CanonicalModel(modelName); ok {
 		lookupModel, pinModel = declared, declared
+		if declared != modelName {
+			if alias, found := model.ResolveTaskModelAlias(generation, modelName); found && alias.SeedanceFamily && alias.Alias == modelName {
+				lookupModel, pinModel, mappedModel, familyPlugin = alias.Declared, alias.Alias, alias.Mapped, alias.PluginKey
+			}
+		}
 	} else if target, ok := model.ResolveTaskModelAlias(generation, modelName); ok {
 		if target.Declared == "" {
 			return pluginruntime.PinnedEndpoint{}, false
 		}
 		lookupModel, pinModel, mappedModel = target.Declared, target.Alias, target.Declared
+		if target.SeedanceFamily {
+			familyPlugin = target.PluginKey
+			mappedModel = target.Mapped
+			if mappedModel == "" {
+				// Different channels can send the same public model to different
+				// endpoints. Only channel selection can resolve the final ID.
+				mappedModel = target.Alias
+			}
+		}
 	}
 	candidates := generation.LookupEndpointCandidates(method, path, lookupModel)
+	if familyPlugin != "" {
+		candidates = slices.DeleteFunc(candidates, func(binding pluginruntime.ProtocolBinding) bool {
+			return binding.Plugin.Meta.Key != familyPlugin
+		})
+	}
 	if len(candidates) == 0 {
 		return pluginruntime.PinnedEndpoint{}, false
 	}
@@ -1660,6 +1695,9 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 		return false
 	}
 	sanitized := sanitizedTaskPluginError(taskErr.StatusCode, taskErr.Message)
+	if _, key := service.SeedanceAssetErrorDetails(taskErr.Error); key != "" {
+		sanitized.Message = i18n.T(c, key)
+	}
 	if taskErr.IsVideoUpstreamError() {
 		sanitized.Code, sanitized.Message = taskErr.Code, taskErr.Message
 	}
@@ -1860,6 +1898,13 @@ func PrepareTaskPluginSubmit() gin.HandlerFunc {
 		if strings.TrimSpace(modelName) == "" {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "model is required", "type": "invalid_request_error"}})
 			return
+		}
+		if seedanceVideoModel(generation, modelName) {
+			_, _, owned := model.ResolveTaskPluginModel(generation, modelName, plugin.Meta.Models, pluginKey)
+			if pluginKey != "doubao" || !owned {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, "Seedance model has no compatible ModelArk V3 channel binding")
+				return
+			}
 		}
 		exactOwned := slices.Contains(plugin.Meta.Models, modelName)
 		exactAlias := false

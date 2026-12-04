@@ -49,6 +49,56 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('offers Doubao pricing for a channel alias as soon as its name is entered', async () => {
+  const name = 'doubao-seedance-2.5-byteplus'
+  const variant: ModelPricingPluginVariant = {
+    plugin_key: 'doubao',
+    plugin_name: 'Doubao',
+    usage_schema: { tokens: { type: 'number', unit: 'token' } },
+    configured: '',
+    effective: '',
+    compatible: false,
+  }
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (
+      url === '/api/option/model_pricing' &&
+      config?.params instanceof URLSearchParams &&
+      config.params.get('model') === name
+    ) {
+      return {
+        data: {
+          success: true,
+          data: {
+            entries: [
+              { model_name: name, configured: {}, plugin_variants: [variant] },
+            ],
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: [], vendors: [] } }
+  })
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <ModelPricingEditorPanel />
+    </QueryClientProvider>
+  )
+  const user = userEvent.setup()
+  const input = screen.getByRole('textbox', { name: 'Model name' })
+  await user.click(input)
+  await user.paste(name)
+  await user.click(await screen.findByRole('tab', { name: 'Doubao' }))
+  const separate = screen.getByRole('switch', {
+    name: 'Set separately for this provider',
+  })
+  await user.click(separate)
+  expect(separate).toBeChecked()
+  await user.clear(input)
+  expect(screen.queryByRole('tab', { name: 'Doubao' })).not.toBeInTheDocument()
+})
+
 it('keeps provider drafts across tabs and saves nested expressions with the model version', async () => {
   useAuthStore
     .getState()

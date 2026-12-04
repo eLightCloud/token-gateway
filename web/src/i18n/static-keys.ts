@@ -21,7 +21,9 @@ For commercial licensing, please contact support@quantumnous.com
 export const STATIC_I18N_KEYS = [
   'Operations daily summaries',
   "Select this channel's video generation supplier before enabling enhancement.",
-  'Volcengine enhancement generation requires the Ark protocol.',
+  'This video generation supplier requires the Ark protocol for enhancement.',
+  'Check the Seedance model mapping for cycles or incompatible target models.',
+  'Seedance video generation requires the ModelArk V3 protocol',
   'Waiting for the invoice builder',
   'Preparing opening balances',
   'Aggregating model usage',

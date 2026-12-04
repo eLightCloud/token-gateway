@@ -653,6 +653,8 @@ func TestSeedanceGeneratedVideoStorageScope(t *testing.T) {
 		{seedanceenhance.Models[3], "ep-mapped", true},
 		{"dreamina-seedance-2-0-260128", "ep-mapped", true},
 		{"custom-alias", seedanceenhance.Models[0], true},
+		{"OverSeas-SEEDANCE-standard", "ep-overseas", true},
+		{"custom-alias", "provider-SeeDance-2.5", true},
 		{seedanceenhance.Models[0] + seedanceenhance.Suffix, "ep-mapped", false},
 		{"doubao-seedream-4-0-250828", "ep-image", false},
 	} {
@@ -661,6 +663,17 @@ func TestSeedanceGeneratedVideoStorageScope(t *testing.T) {
 		})
 	}
 	assert.False(t, IsSeedanceGeneratedVideoTask(&model.Task{Platform: "other", Properties: model.Properties{OriginModelName: seedanceenhance.Models[0]}}))
+	assert.False(t, IsSeedanceGeneratedVideoTask(&model.Task{Platform: "doubao", Action: "text_to_image", Properties: model.Properties{OriginModelName: "brand-Seedance-image"}}))
+	task := &model.Task{Platform: "doubao", Properties: model.Properties{OriginModelName: "doubao-seedance-2.0-byteplus-enhance"}}
+	assert.True(t, IsSeedanceGeneratedVideoTask(task), "an ordinary pre-upgrade alias keeps its original polling and storage flow")
+	task.PrivateData.PluginState = []byte(`{"seedance_enhance":{"config_id":1,"target":"1080p"}}`)
+	assert.True(t, IsSeedanceEnhanceTask(task))
+	assert.False(t, IsSeedanceGeneratedVideoTask(task))
+	task.Properties.OriginModelName = "overseas-video-enhance"
+	assert.True(t, IsSeedanceEnhanceTask(task), "a submitted short-name enhancement keeps its frozen state after a channel edit")
+	task.PrivateData.PluginState = []byte(`{"seedance_storage":{"config_id":1}}`)
+	assert.False(t, IsSeedanceEnhanceTask(task))
+	assert.True(t, IsSeedanceGeneratedVideoTask(task), "a pinned ordinary video keeps its storage binding")
 }
 
 func TestSeedanceEnhancementMillisecondQuantities(t *testing.T) {

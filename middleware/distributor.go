@@ -80,6 +80,17 @@ func Distribute() func(c *gin.Context) {
 				}
 			}
 		}
+		if shouldSelectChannel {
+			if err := constrainSeedanceVideo(c, modelRequest.Model); err != nil {
+				status, key := service.SeedanceAssetErrorDetails(err)
+				if key != "" {
+					abortWithOpenAITaskError(c, &taskdto.TaskError{StatusCode: status, Message: i18n.T(c, key), Error: err})
+				} else {
+					abortWithOpenAiMessage(c, status, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
+				}
+				return
+			}
+		}
 		if pinned || shouldSelectChannel {
 			usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 			var selectErr *service.ChannelSelectError
@@ -100,6 +111,10 @@ func Distribute() func(c *gin.Context) {
 				})
 			}
 			if selectErr != nil {
+				if selectErr.FilterKind == taskdto.FilterSeedanceAsset {
+					abortWithOpenAiMessage(c, http.StatusConflict, i18n.T(c, i18n.MsgSeedanceAssetChannelMismatch))
+					return
+				}
 				if selectErr.FilterKind == taskdto.FilterTaskPluginIdentity {
 					logTaskPluginChannelDecision(c, selectErr.Channel, modelRequest.Model, "channel_rejected", "identity_mismatch")
 				} else if selectErr.FilterKind == taskdto.FilterVideoEnhance {

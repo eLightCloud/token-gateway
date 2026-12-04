@@ -30,7 +30,8 @@ import { Switch } from '@/components/ui/switch'
 
 import type { ChannelFormValues } from '../../lib/channel-form'
 import {
-  getVideoEnhanceBaseModels,
+  projectSeedanceModels,
+  videoGenerationSupplierLabel,
   videoEnhanceChannelSupported,
 } from '../../lib/video-enhance'
 
@@ -40,6 +41,7 @@ export function VideoEnhanceFields(props: {
   channelType: number
   pluginKey?: string
   extensionKeys?: string[]
+  incompatibleModels?: ReadonlySet<string>
 }) {
   const { t } = useTranslation()
   const enabled = useWatch({
@@ -51,6 +53,10 @@ export function VideoEnhanceFields(props: {
     name: 'video_enhance.supplier',
   })
   const models = useWatch({ control: props.form.control, name: 'models' }) || ''
+  const [mapping, protocol] = useWatch({
+    control: props.form.control,
+    name: ['model_mapping', 'video_upstream_protocol'],
+  })
   if (
     !videoEnhanceChannelSupported(
       props.channelType,
@@ -60,9 +66,14 @@ export function VideoEnhanceFields(props: {
   ) {
     return null
   }
-  const baseModels = getVideoEnhanceBaseModels(models.split(','))
-  const supplierLabel =
-    supplier === 'volcengine' ? t('Volcengine official') : supplier
+  const baseModels =
+    protocol === 'openai_video'
+      ? []
+      : projectSeedanceModels(
+          models.split(','),
+          mapping,
+          props.incompatibleModels
+        ).bases
   return (
     <div
       role='group'
@@ -99,7 +110,7 @@ export function VideoEnhanceFields(props: {
               ? t(
                   'Generation uses this channel ({{supplier}}); enhancement uses MediaKit.',
                   {
-                    supplier: supplierLabel,
+                    supplier: videoGenerationSupplierLabel(supplier, t),
                   }
                 )
               : t(
@@ -114,7 +125,7 @@ export function VideoEnhanceFields(props: {
           {baseModels.length === 0 ? (
             <p role='status' className='text-sm'>
               {t(
-                'Add a supported Seedance 2.0 or 2.5 base model to publish enhancement models.'
+                'Use a ModelArk V3 channel and select a base model whose name or mapped target contains seedance.'
               )}
             </p>
           ) : (

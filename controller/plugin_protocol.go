@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -1267,6 +1268,16 @@ func respondPluginProtocolSubmissionError(c *gin.Context, taskErr *dto.TaskError
 		// routes.
 		respondPluginProtocolError(c, status, taskErr.Code, common.MessageWithRequestId(taskErr.Message, c.GetString(common.RequestIdKey)))
 		return
+	}
+	if taskErr != nil {
+		if _, key := service.SeedanceAssetErrorDetails(taskErr.Error); key != "" {
+			code := "task_protocol_error"
+			if status == http.StatusBadRequest {
+				code = "invalid_request_error"
+			}
+			respondPluginProtocolError(c, status, code, i18n.T(c, key))
+			return
+		}
 	}
 	switch status {
 	case http.StatusBadRequest:

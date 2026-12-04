@@ -32,6 +32,8 @@ type ConfigureModelsDialogProps = {
   open: boolean
   models: string[]
   enhancementEnabled?: boolean
+  mapping?: string
+  incompatibleModels?: ReadonlySet<string>
   plugins?: TaskPluginOption[]
   initialPluginKey?: string
   onOpenChange: (open: boolean) => void
@@ -125,6 +127,8 @@ export function ConfigureModelsDialog(props: ConfigureModelsDialogProps) {
     >
       <VideoEnhanceModels
         models={selected}
+        mapping={props.mapping}
+        incompatibleModels={props.incompatibleModels}
         enabled={props.enhancementEnabled === true}
       />
       {plugins.length > 0 ? (

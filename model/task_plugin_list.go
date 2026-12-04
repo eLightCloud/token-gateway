@@ -90,11 +90,7 @@ func TaskPageForPlatforms(userID int, platforms []constant.TaskPlatform, query T
 					return nil, 0, err
 				}
 			}
-			taskModel := task.Properties.UpstreamModelName
-			if taskModel == "" {
-				taskModel = task.Properties.OriginModelName
-			}
-			if query.Model != "" && query.Model != taskModel {
+			if query.Model != "" && query.Model != task.Properties.OriginModelName && query.Model != task.Properties.UpstreamModelName {
 				continue
 			}
 			tier := data.ServiceTier

@@ -37,6 +37,10 @@ import {
 } from '@/components/ui/select'
 
 import type { ChannelFormValues } from '../../lib/channel-form'
+import {
+  VIDEO_GENERATION_SUPPLIERS,
+  videoGenerationSupplierLabel,
+} from '../../lib/video-enhance'
 
 // Keep the existing storage field as the single source of supplier identity.
 // It belongs to the channel connection even while enhancement is disabled.
@@ -45,6 +49,10 @@ export function VideoGenerationSupplierField(props: {
   locked: boolean
 }) {
   const { t } = useTranslation()
+  const items = VIDEO_GENERATION_SUPPLIERS.map((value) => ({
+    value,
+    label: videoGenerationSupplierLabel(value, t),
+  }))
   return (
     <FormField
       control={props.form.control}
@@ -55,10 +63,7 @@ export function VideoGenerationSupplierField(props: {
           <Select
             disabled={props.locked}
             value={field.value || null}
-            items={[
-              { value: 'volcengine', label: t('Volcengine official') },
-              { value: 'runyyitd', label: 'runyyitd' },
-            ]}
+            items={items}
             onValueChange={(value) => {
               props.form.setValue('video_enhance.supplier', value ?? '', {
                 shouldDirty: true,
@@ -73,10 +78,11 @@ export function VideoGenerationSupplierField(props: {
             </FormControl>
             <SelectContent>
               <SelectGroup>
-                <SelectItem value='volcengine'>
-                  {t('Volcengine official')}
-                </SelectItem>
-                <SelectItem value='runyyitd'>runyyitd</SelectItem>
+                {items.map((item) => (
+                  <SelectItem value={item.value} key={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
               </SelectGroup>
             </SelectContent>
           </Select>

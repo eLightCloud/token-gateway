@@ -37,7 +37,10 @@ import {
 } from '@/components/ui/select'
 
 import type { ChannelFormValues } from '../../lib/channel-form'
-import { videoEnhanceChannelSupported } from '../../lib/video-enhance'
+import {
+  projectSeedanceModels,
+  videoEnhanceChannelSupported,
+} from '../../lib/video-enhance'
 import { VideoGenerationSupplierField } from './video-generation-supplier-field'
 
 interface VideoUpstreamFieldsProps {
@@ -46,6 +49,7 @@ interface VideoUpstreamFieldsProps {
   channelType: number
   pluginKey?: string
   extensionKeys?: string[]
+  incompatibleModels?: ReadonlySet<string>
 }
 
 export function VideoUpstreamFields(props: VideoUpstreamFieldsProps) {
@@ -59,6 +63,16 @@ export function VideoUpstreamFields(props: VideoUpstreamFieldsProps) {
     props.channelType === 45 ||
     props.pluginKey === 'doubao' ||
     props.extensionKeys?.includes('doubao')
+  const [models, mapping] = useWatch({
+    control: props.form.control,
+    name: ['models', 'model_mapping'],
+  })
+  const requiresV3 =
+    projectSeedanceModels(
+      (models || '').split(','),
+      mapping,
+      props.incompatibleModels
+    ).bases.length > 0
   if (!enabled) return null
   return (
     <>
@@ -104,16 +118,20 @@ export function VideoUpstreamFields(props: VideoUpstreamFieldsProps) {
                   <SelectItem value='ark'>
                     {t('Ark native (ModelArk)')}
                   </SelectItem>
-                  <SelectItem value='openai_video'>
+                  <SelectItem value='openai_video' disabled={requiresV3}>
                     {t('OpenAI Videos compatible')}
                   </SelectItem>
                 </SelectGroup>
               </SelectContent>
             </Select>
             <FormDescription>
-              {t(
-                'Southbound wire format for video generation. Existing tasks keep the protocol pinned at submission.'
-              )}
+              {requiresV3
+                ? t(
+                    'Seedance video generation requires the ModelArk V3 protocol'
+                  )
+                : t(
+                    'Southbound wire format for video generation. Existing tasks keep the protocol pinned at submission.'
+                  )}
             </FormDescription>
             <FormMessage />
           </FormItem>

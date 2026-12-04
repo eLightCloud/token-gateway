@@ -127,6 +127,90 @@ func TestSeedanceEnhanceModelLifecycleDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, mini, ch.Models)
 				})
 			}
+			t.Run("overseas task pricing follows channel models", func(t *testing.T) {
+				const base = "doubao-seedance-2.0-byteplus"
+				const future = "doubao-seedance-2-6-future"
+				const short = "overseas-video-pro"
+				const enhanced = future + "-enhance"
+				const unserved = "doubao-seedance-unserved"
+				mapping := `{"doubao-seedance-2.0-byteplus":"ep-overseas","overseas-video-pro":"regional","regional":"Vendor-SeEdance-2.5"}`
+				enabled := `{"video_enhance":{"enabled":true,"supplier":"byteplus"}}`
+				ch := model.Channel{Type: constant.ChannelTypeVolcEngine, Name: "BytePlus", Group: "overseas", Models: strings.Join([]string{base, future, short}, ","), ModelMapping: &mapping, Key: "test-key", Status: common.ChannelStatusEnabled, Setting: &enabled}
+				require.NoError(t, ch.Insert())
+				require.NoError(t, db.Where("channel_id = ? AND model IN ?", ch.Id, []string{base + "-enhance", enhanced, short + "-enhance"}).Delete(&model.Ability{}).Error)
+				for range 2 {
+					require.NoError(t, model.RefreshSeedanceChannelAbilities(db))
+					var abilities []string
+					require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", ch.Id).Pluck("model", &abilities).Error)
+					assert.ElementsMatch(t, []string{base, base + "-enhance", future, enhanced, short, short + "-enhance"}, abilities)
+					var saved model.Channel
+					require.NoError(t, db.First(&saved, ch.Id).Error)
+					assert.Equal(t, ch.Models, saved.Models)
+				}
+				model.InitChannelCache()
+				names := []string{base, future, enhanced, short, short + "-enhance", unserved}
+				snapshot, err := model.GetModelPricingSnapshot(names)
+				require.NoError(t, err)
+				require.Len(t, snapshot.Entries, len(names))
+				issues, err := model.GetModelPricingIssues("doubao")
+				require.NoError(t, err)
+				assert.Contains(t, issues, model.ModelPricingIssue{ModelName: future, PluginKey: "doubao", PluginName: "Doubao", Reason: model.ModelPricingIssueUnconfigured})
+				assert.Contains(t, issues, model.ModelPricingIssue{ModelName: enhanced, PluginKey: "doubao", PluginName: "Doubao", Reason: model.ModelPricingIssueUnconfigured})
+				const tokenPrice = `u("tokens") * 0.00001`
+				const secondsPrice = `u("seconds") * 0.05`
+				prices := map[string]string{base: tokenPrice, future: tokenPrice, enhanced: secondsPrice, short: tokenPrice, short + "-enhance": secondsPrice}
+				var changes []model.ModelPricingChange
+				for _, entry := range snapshot.Entries {
+					expression, served := prices[entry.ModelName]
+					if !served {
+						assert.Empty(t, entry.PluginVariants)
+						continue
+					}
+					require.Len(t, entry.PluginVariants, 1, entry.ModelName)
+					variant := entry.PluginVariants[0]
+					assert.Equal(t, "doubao", variant.PluginKey)
+					assert.False(t, variant.Stale)
+					if strings.HasSuffix(entry.ModelName, "-enhance") {
+						assert.Contains(t, variant.UsageSchema, "seconds")
+						assert.NotContains(t, variant.UsageSchema, "tokens")
+					} else {
+						assert.Contains(t, variant.UsageSchema, "tokens")
+					}
+					changes = append(changes, model.ModelPricingChange{ModelName: entry.ModelName, ExpectedVersion: entry.Version, Pricing: model.PricingValues{
+						billing_setting.PluginBillingExprOption: map[string]any{"doubao": expression},
+					}})
+				}
+				tokenDraft := model.PricingValues{billing_setting.PluginBillingExprOption: map[string]any{"doubao": tokenPrice}}
+				assert.ErrorContains(t, model.ValidateModelPricing(enhanced, tokenDraft), "seconds")
+				assert.ErrorContains(t, model.ValidateModelPricing(short+"-enhance", tokenDraft), "seconds")
+				assert.ErrorContains(t, model.ValidateModelPricing(unserved, tokenDraft), "does not declare")
+				require.NoError(t, model.UpdateModelPricing(changes))
+				for name, expected := range prices {
+					expression, exists := billing_setting.GetPluginBillingExpr("doubao", name)
+					assert.True(t, exists, name)
+					assert.Equal(t, expected, expression, name)
+				}
+				public := modelCatalogEntries(model.GetPricing())
+				for name, expected := range prices {
+					index := slices.IndexFunc(public, func(p modelCatalogEntry) bool { return p.ModelName == name })
+					require.NotEqual(t, -1, index, name)
+					require.Len(t, public[index].BillingPluginVariants, 1, name)
+					assert.Equal(t, expected, public[index].BillingPluginVariants[0].BillingExpr, name)
+					require.NotNil(t, public[index].EndpointDisplay, name)
+					assert.Contains(t, public[index].EndpointDisplay.Endpoints, modelCatalogEndpoint{Path: "/v1/videos", Type: constant.EndpointTypeOpenAIVideo}, name)
+				}
+				ch.Models = base
+				require.NoError(t, ch.Update())
+				model.InitChannelCache()
+				snapshot, err = model.GetModelPricingSnapshot([]string{future, enhanced})
+				require.NoError(t, err)
+				for _, entry := range snapshot.Entries {
+					require.Len(t, entry.PluginVariants, 1)
+					assert.True(t, entry.PluginVariants[0].Stale)
+					assert.Equal(t, prices[entry.ModelName], entry.PluginVariants[0].Configured)
+				}
+				assert.ErrorContains(t, model.ValidateModelPricing(future, model.PricingValues{billing_setting.PluginBillingExprOption: map[string]any{"doubao": `u("tokens") * 0.2`}}), "does not declare")
+			})
 		})
 	}
 }

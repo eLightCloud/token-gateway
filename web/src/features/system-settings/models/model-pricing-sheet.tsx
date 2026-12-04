@@ -63,6 +63,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   previewModelPricingConversion,
+  useModelPricing,
   type ModelPricingPluginVariant,
 } from '@/features/model-pricing/api'
 import {
@@ -85,6 +86,7 @@ import {
   generateTaskExprFromConfig,
 } from '@/features/pricing/lib/task-expr'
 import type { BillingUsageSchema } from '@/features/pricing/types'
+import { useDebounce } from '@/hooks/use-debounce'
 import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
 import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
@@ -199,7 +201,7 @@ export const ModelPricingEditorPanel = forwardRef<
     onSave,
     isSaving,
     usageSchema,
-    pluginVariants,
+    pluginVariants: editedPluginVariants,
     onDirtyChange,
     embedded = false,
     scrollHeader,
@@ -287,6 +289,20 @@ export const ModelPricingEditorPanel = forwardRef<
     },
   })
   const watchedValues = form.watch()
+  const newName = editData ? '' : watchedValues.name.trim()
+  const debouncedName = useDebounce(newName, 250)
+  const newModelQuery = useModelPricing(
+    [debouncedName],
+    Boolean(newName) && newName === debouncedName
+  )
+  const newEntry = newModelQuery.data?.entries.find(
+    (entry) => entry.model_name === newName
+  )
+  const pluginVariants =
+    editedPluginVariants ??
+    (newEntry && Object.keys(newEntry.configured).length === 0
+      ? newEntry.plugin_variants
+      : undefined)
   const { effectivePreview, previewFailed } = useModelPricingPreview({
     values: watchedValues,
     pricingMode,
@@ -917,6 +933,12 @@ export const ModelPricingEditorPanel = forwardRef<
                           <Input
                             placeholder={t('gpt-4')}
                             {...field}
+                            onChange={(event) => {
+                              if (event.target.value.trim() !== newName) {
+                                setPluginExpressions({})
+                              }
+                              field.onChange(event)
+                            }}
                             disabled={isEditMode}
                           />
                         </FormControl>

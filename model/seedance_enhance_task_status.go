@@ -1,13 +1,25 @@
 package model
 
 import (
+	"slices"
+
 	"github.com/QuantumNous/new-api/pkg/seedanceenhance"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
-func isSeedanceEnhanceQuotaTask(task *Task) bool {
-	_, enhanced := seedanceenhance.BaseModel(task.Properties.OriginModelName)
-	return task.Platform == "doubao" && enhanced
+func (task *Task) IsSeedanceEnhanceTask() bool {
+	if task == nil || task.Platform != "doubao" {
+		return false
+	}
+	base, enhanced := seedanceenhance.SplitEnhanced(task.Properties.OriginModelName)
+	if !enhanced {
+		return false
+	}
+	// The original built-in names were reserved even for records without
+	// plugin state. Other names could have been ordinary generation aliases
+	// before channel-derived enhancement was available.
+	return slices.Contains(seedanceenhance.Models, base) || gjson.GetBytes(task.PrivateData.PluginState, "seedance_enhance").IsObject()
 }
 
 // Status writers may hold snapshots from before a delivery reservation. Merge

@@ -2,12 +2,10 @@ package model
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/seedanceenhance"
 	"gorm.io/gorm/clause"
 )
@@ -69,6 +67,9 @@ func (ch *Channel) SeedanceEnhanceConfig() (seedanceenhance.ChannelConfig, error
 }
 
 func NormalizeSeedanceEnhanceChannel(ch *Channel) error {
+	if err := ch.ValidateSeedanceV3(); err != nil {
+		return err
+	}
 	config, err := ch.SeedanceEnhanceConfig()
 	if err != nil {
 		return err
@@ -76,12 +77,12 @@ func NormalizeSeedanceEnhanceChannel(ch *Channel) error {
 	if !config.Enabled {
 		return nil
 	}
-	setting := ch.GetSetting()
-	if ch.Type != constant.ChannelTypeDoubaoVideo && ch.Type != constant.ChannelTypeVolcEngine && !((ch.Type == constant.ChannelTypeTaskPlugin || ch.Type == constant.ChannelTypeNewAPI) && setting.BindsTaskPlugin("doubao")) {
+	if !ch.BindsDoubaoVideo() {
 		return errors.New("video enhancement requires a Doubao video channel")
 	}
-	if config.Supplier == "volcengine" && setting.VideoUpstreamProtocol != "" && setting.VideoUpstreamProtocol != "ark" {
-		return errors.New("Volcengine enhancement generation requires the Ark protocol")
+	protocol := ch.GetSetting().VideoUpstreamProtocol
+	if (config.Supplier == "volcengine" || config.Supplier == "byteplus") && protocol != "" && protocol != "ark" {
+		return errors.New("this video generation supplier requires the Ark protocol for enhancement")
 	}
 	return nil
 }
@@ -93,12 +94,25 @@ func (ch *Channel) GetRoutingModels() []string {
 	models := ch.GetModels()
 	result := make([]string, 0, len(models)*2)
 	config, err := ch.SeedanceEnhanceConfig()
+	bases := ch.SeedanceVideoModels()
+	enabled := err == nil && config.Enabled && ch.SupportsSeedanceV3()
+	seen := make(map[string]bool, len(models))
 	for _, name := range models {
-		if _, enhanced := seedanceenhance.BaseModel(name); enhanced {
+		base := name
+		for strings.HasSuffix(strings.ToLower(base), seedanceenhance.Suffix) {
+			base = base[:len(base)-len(seedanceenhance.Suffix)]
+		}
+		if base != name {
+			if _, derived := bases[base]; derived || (ch.BindsDoubaoVideo() && seedanceenhance.IsBaseModel(base)) {
+				continue
+			}
+		}
+		if seen[name] {
 			continue
 		}
+		seen[name] = true
 		result = append(result, name)
-		if err == nil && config.Enabled && slices.Contains(seedanceenhance.Models, name) {
+		if _, eligible := bases[name]; enabled && eligible {
 			result = append(result, name+seedanceenhance.Suffix)
 		}
 	}

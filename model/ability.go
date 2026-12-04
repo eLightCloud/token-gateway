@@ -227,7 +227,7 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 
 func requiresVerifiedChannel(filters []dto.ChannelFilter) bool {
 	for _, filter := range filters {
-		if filter.Kind == dto.FilterPersonalAuthorization || (filter.Kind == dto.FilterTaskPluginIdentity && filter.TaskPluginKey != "") {
+		if filter.Kind == dto.FilterPersonalAuthorization || filter.Kind == dto.FilterSeedanceVideo || filter.Kind == dto.FilterSeedanceAsset || (filter.Kind == dto.FilterTaskPluginIdentity && filter.TaskPluginKey != "") {
 			return true
 		}
 	}

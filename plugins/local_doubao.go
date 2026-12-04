@@ -7,3 +7,6 @@ import _ "embed"
 //
 //go:embed local/doubao.js
 var localDoubaoSource string
+
+//go:embed local/seedance_byteplus.js
+var localSeedanceBytePlusSource string

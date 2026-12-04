@@ -31,7 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Contract tests for the doubao plugin's dual southbound protocols. Every case
+// Contract tests for new ModelArk video tasks and frozen historical protocols. Every case
 // runs the production hooks through the real JS engine with the host channel
 // settings, starting from the ModelArk semantic request form and asserting the
 // exact southbound wire format, the protocol pin, the ModelArk projections and
@@ -108,137 +108,79 @@ func standardSetting() kitdto.ChannelSettings {
 
 // --- Southbound submit mapping ------------------------------------------------
 
-func TestDoubaoZapgogoSubmitMapping(t *testing.T) {
+func TestDoubaoSeedanceSubmitRequiresArk(t *testing.T) {
 	_, plugin := newDoubaoPlugin(t)
-	native := map[string]any{
-		"model": "doubao-seedance-2-0-260128",
-		"metadata": map[string]any{
-			"content": []any{
-				map[string]any{"type": "text", "text": "a wooden sailboat"},
-				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "https://cdn.example/frame.png"}, "role": "first_frame"},
-			},
-			"duration":       4,
-			"resolution":     "1080p",
-			"ratio":          "16:9",
-			"watermark":      false,
-			"generate_audio": false,
-		},
+	for _, setting := range []kitdto.ChannelSettings{standardSetting(), codeyySetting(), zapgogoSetting()} {
+		_, _, _, err := submitVideoRequest(t, plugin, "https://videos.example", setting, "dreamina-seedance-2-0-260128", map[string]any{"prompt": "a cat", "seconds": 5})
+		require.ErrorContains(t, err, "ModelArk V3")
 	}
-	body, upstreamModel, url, err := submitVideoRequest(t, plugin, zapgogoBaseURL, zapgogoSetting(), "dreamina-seedance-2-0-260128", native)
-	require.NoError(t, err)
-	assert.Equal(t, "dreamina-seedance-2-0-260128", upstreamModel)
-	assert.Equal(t, "https://zapgogo.xyz/v1/videos", url)
-	assert.Equal(t, "a wooden sailboat", body["prompt"])
-	assert.Equal(t, "4", body["seconds"], "zapgogo requires string seconds")
-	assert.Equal(t, "dreamina-seedance-2-0-260128", body["model"])
-	metadata := body["metadata"].(map[string]any)
-	assert.Equal(t, "1080p", metadata["resolution"])
-	assert.Equal(t, "16:9", metadata["ratio"])
-	assert.Equal(t, false, metadata["generate_audio"])
-	assert.Equal(t, false, metadata["watermark"])
-	assert.Nil(t, metadata["duration"], "duration maps to seconds, not metadata.duration")
-	assert.Nil(t, body["size"])
-	images := body["images"].([]any)
-	assert.Equal(t, []any{"https://cdn.example/frame.png"}, images)
 }
 
-func TestDoubaoCodeYYSubmitMapping(t *testing.T) {
+func TestDoubaoBytePlusArkUsage(t *testing.T) {
 	_, plugin := newDoubaoPlugin(t)
-	native := map[string]any{
-		"model": "doubao-seedance-2-5-260628",
-		"metadata": map[string]any{
-			"content":    []any{map[string]any{"type": "text", "text": "neon street"}},
-			"duration":   5,
-			"resolution": "720p",
-			"ratio":      "16:9",
-		},
-	}
-	body, _, url, err := submitVideoRequest(t, plugin, "https://ai.codeyy.cn", codeyySetting(), "doubao-seedance-2-5-260628", native)
-	require.NoError(t, err)
-	assert.Equal(t, "https://ai.codeyy.cn/v1/videos", url)
-	metadata := body["metadata"].(map[string]any)
-	assert.Equal(t, float64(5), metadata["duration"], "codeyy takes metadata.duration as a number")
-	assert.Equal(t, "720p", metadata["resolution"])
-	assert.Equal(t, nil, body["seconds"])
-}
-
-func TestDoubaoStandardSubmitMapping(t *testing.T) {
-	_, plugin := newDoubaoPlugin(t)
-	native := map[string]any{
-		"model": "doubao-seedance-2-0-260128",
-		"metadata": map[string]any{
-			"content": []any{
-				map[string]any{"type": "text", "text": "a cat"},
-				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "https://cdn.example/frame.png"}, "role": "first_frame"},
-			},
-			"duration":   5,
-			"resolution": "720p",
-			"ratio":      "9:16",
-		},
-	}
-	body, _, url, err := submitVideoRequest(t, plugin, "https://videos.example.com", standardSetting(), "doubao-seedance-2-0-260128", native)
-	require.NoError(t, err)
-	assert.Equal(t, "https://videos.example.com/v1/videos", url)
-	assert.Equal(t, "5", body["seconds"])
-	assert.Equal(t, "720x1280", body["size"], "9:16 folds into the pixel size, not a fixed landscape frame")
-	reference := body["input_reference"].(map[string]any)
-	assert.Equal(t, "https://cdn.example/frame.png", reference["image_url"])
-	assert.Nil(t, body["metadata"], "the standard contract receives no vendor metadata")
-}
-
-func TestDoubaoVideosSubmitRejects(t *testing.T) {
-	_, plugin := newDoubaoPlugin(t)
-	rejects := []struct {
-		name    string
-		setting kitdto.ChannelSettings
-		model   string
-		patch   string
-		value   any
-		top     bool
+	for _, tc := range []struct {
+		alias, upstream string
+		seconds         int
 	}{
-		{"zapgogo rejects 480p", zapgogoSetting(), "dreamina-seedance-2-0-260128", "resolution", "480p", true},
-		{"zapgogo fast rejects 4k", zapgogoSetting(), "dreamina-seedance-2-0-fast-260128", "resolution", "4k", true},
-		{"zapgogo rejects fractional seconds", zapgogoSetting(), "dreamina-seedance-2-0-260128", "seconds", "5.5", true},
-		{"zapgogo rejects malformed seconds", zapgogoSetting(), "dreamina-seedance-2-0-260128", "seconds", "5abc", true},
-		{"standard rejects generate_audio", standardSetting(), "doubao-seedance-2-0-260128", "generate_audio", false, false},
-		{"codeyy rejects seed", codeyySetting(), "doubao-seedance-2-5-260628", "seed", float64(1), false},
-		{"codeyy rejects return_last_frame", codeyySetting(), "doubao-seedance-2-5-260628", "return_last_frame", true, false},
-	}
-	for _, tc := range rejects {
-		t.Run(tc.name, func(t *testing.T) {
-			metadata := map[string]any{
-				"content": []any{map[string]any{"type": "text", "text": "a cat"}},
-			}
-			request := map[string]any{"model": tc.model, "metadata": metadata}
-			if tc.top {
-				request[tc.patch] = tc.value
-			} else {
-				metadata[tc.patch] = tc.value
-			}
-			_, _, _, err := submitVideoRequest(t, plugin, "https://upstream.example", tc.setting, tc.model, request)
-			require.Error(t, err)
+		{"doubao-seedance-2.0-byteplus", "dreamina-seedance-2-0-260128", 15},
+		{"doubao-seedance-2.5-byteplus", "dreamina-seedance-2-5-260628", 30},
+		{"doubao-seedance-2.0-byteplus", "ep-private-deployment", 15},
+	} {
+		t.Run(tc.upstream, func(t *testing.T) {
+			const baseURL = "https://ark.ap-southeast.bytepluses.com"
+			adaptor, info := newVideoSubmitAdaptor(t, plugin, baseURL, kitdto.ChannelSettings{}, tc.upstream)
+			info.OriginModelName = tc.alias
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			c.Set("task_request", map[string]any{"model": tc.alias, "prompt": "a cat", "seconds": -1, "metadata": map[string]any{"resolution": "480p"}})
+			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+			reader, err := adaptor.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			var body map[string]any
+			require.NoError(t, common.DecodeJson(reader, &body))
+			assert.Equal(t, tc.upstream, body["model"])
+			assert.Equal(t, "480p", body["resolution"])
+			assert.Equal(t, float64(-1), body["duration"])
+			facts, err := adaptor.ExtractUsageFactsValidated(c, info)
+			require.NoError(t, err)
+			assert.Equal(t, "480p", facts["resolution"])
+			assert.Equal(t, float64(tc.seconds*854*480*24)/1024, facts["tokens"])
+			adaptor, info = newVideoSubmitAdaptor(t, plugin, baseURL, kitdto.ChannelSettings{}, tc.upstream)
+			info.OriginModelName = tc.alias
+			c.Set("task_request", map[string]any{"model": tc.alias, "vendorBody": map[string]any{"model": tc.alias, "duration": tc.seconds + 1, "content": []any{}}})
+			taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+			require.NotNil(t, taskErr)
+			assert.Contains(t, taskErr.Message, "seconds")
 		})
 	}
 }
 
-// A doubao-* alias mapped onto the Zapgogo gateway takes the Zapgogo
-// capability of the same model generation; it cannot keep Ark's 480p tier.
-func TestDoubaoZapgogoAliasCapability(t *testing.T) {
+func TestDoubaoUnknownArkModelRequiresMeasurableInputs(t *testing.T) {
 	_, plugin := newDoubaoPlugin(t)
-	request := map[string]any{
-		"model": "doubao-seedance-2-0-fast-260128",
-		"metadata": map[string]any{
-			"content":    []any{map[string]any{"type": "text", "text": "a cat"}},
-			"resolution": "480p",
-		},
+	const alias = "intl/Seedance-Next"
+	const upstream = "Vendor-SEEDANCE-next"
+	const base = "https://ark.example"
+	for _, req := range []map[string]any{
+		{"resolution": "720p"}, {"duration": -1, "resolution": "480p"}, {"duration": 5, "resolution": "8k"},
+	} {
+		_, _, _, err := submitVideoRequest(t, plugin, base, kitdto.ChannelSettings{}, upstream, map[string]any{"model": alias, "metadata": req})
+		require.Error(t, err)
 	}
-	adaptor, info := newVideoSubmitAdaptor(t, plugin, zapgogoBaseURL, zapgogoSetting(), "dreamina-seedance-2-0-fast-260128")
+	adaptor, info := newVideoSubmitAdaptor(t, plugin, base, kitdto.ChannelSettings{}, upstream)
+	info.OriginModelName = alias
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/doubao/api/v3/contents/generations/tasks", nil)
-	c.Set("task_request", request)
-	_, err := adaptor.BuildRequestBody(c, info)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "resolution must be one of 720p, 1080p")
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	c.Set("task_request", map[string]any{"model": alias, "metadata": map[string]any{"duration": 1, "frames": 121, "resolution": "720p"}})
+	reader, err := adaptor.BuildRequestBody(c, info)
+	require.NoError(t, err)
+	var body map[string]any
+	require.NoError(t, common.DecodeJson(reader, &body))
+	assert.Equal(t, upstream, body["model"])
+	assert.EqualValues(t, 121, body["frames"])
+	assert.NotContains(t, body, "duration")
+	facts, err := adaptor.ExtractUsageFactsValidated(c, info)
+	require.NoError(t, err)
+	assert.EqualValues(t, 6*21600, facts["tokens"])
 }
 
 // --- Protocol pin, polling and ModelArk projection ----------------------------
@@ -251,10 +193,8 @@ func TestDoubaoSubmitPinsProtocolState(t *testing.T) {
 	_, plugin := newDoubaoPlugin(t)
 	resp := map[string]any{"statusCode": float64(200), "headers": map[string]any{}, "body": map[string]any{"id": "vid_1", "object": "video", "status": "queued"}}
 	ctx := map[string]any{"baseUrl": zapgogoBaseURL, "requestBody": map[string]any{}, "videoUpstream": map[string]any{"protocol": "openai_video", "profile": "seedance_zapgogo"}, "apiKey": "sk-test"}
-	parsed := hookObject(t, callHook(t, plugin, "parseSubmitResponse", ctx, resp))
-	assert.Equal(t, "vid_1", parsed["taskId"])
-	state := parsed["state"].(map[string]any)
-	assert.Equal(t, map[string]any{"protocol": "openai_video", "profile": "seedance_zapgogo"}, state["video_upstream"])
+	_, err := plugin.Engine.Call(t.Context(), "parseSubmitResponse", ctx, resp)
+	require.ErrorContains(t, err, "ModelArk V3")
 
 	arkResp := map[string]any{"statusCode": float64(200), "headers": map[string]any{}, "body": map[string]any{"id": "cgt-1"}}
 	arkCtx := map[string]any{"baseUrl": doubaoBaseURL, "videoUpstream": map[string]any{"protocol": "ark", "profile": "standard"}, "apiKey": "sk-test"}
@@ -397,8 +337,11 @@ func TestDoubaoDeleteHook(t *testing.T) {
 
 	// Historical stateless producers keep the ark interpretation.
 	legacyCtx := map[string]any{"taskId": "cgt-legacy", "baseUrl": doubaoBaseURL, "apiKey": "sk-test", "producerVersion": "1.1.0"}
+	legacyCtx["videoUpstream"] = map[string]any{"protocol": "openai_video", "profile": "seedance_codeyy"}
 	legacyDescriptor := hookObject(t, callHook(t, plugin, "buildDeleteRequest", legacyCtx))
 	assert.Equal(t, "DELETE", legacyDescriptor["method"])
+	query := hookObject(t, callHook(t, plugin, "buildQueryRequest", legacyCtx))
+	assert.Equal(t, doubaoBaseURL+"/api/v3/contents/generations/tasks/cgt-legacy", query["url"])
 }
 
 func TestDoubaoUsagePendingFacts(t *testing.T) {
@@ -464,31 +407,9 @@ func TestDoubaoArkTerminalProjectionAndAutomaticDuration(t *testing.T) {
 	require.Error(t, err, "Videos does not support Ark's automatic duration sentinel")
 }
 
-func TestDoubaoVideosRejectsUnrepresentableMedia(t *testing.T) {
-	_, plugin := newDoubaoPlugin(t)
-	for _, content := range []map[string]any{
-		{"type": "audio_url", "audio_url": map[string]any{"url": "https://cdn.example/audio.mp3"}},
-		{"type": "video_url", "video_url": map[string]any{"url": "https://cdn.example/video.mp4"}, "role": "reference_video"},
-		{"type": "image_url", "image_url": map[string]any{"url": "https://cdn.example/image.png"}, "role": "last_frame"},
-	} {
-		request := map[string]any{"model": "doubao-seedance-2-0-260128", "metadata": map[string]any{"content": []any{map[string]any{"type": "text", "text": "a cat"}, content}}}
-		_, _, _, err := submitVideoRequest(t, plugin, "https://upstream.example", standardSetting(), "doubao-seedance-2-0-260128", request)
-		require.Error(t, err)
-	}
-}
-
-func TestDoubaoCodeYYFast1080BillingAndURLContract(t *testing.T) {
+func TestDoubaoHistoricalCodeYYBillingAndURLContract(t *testing.T) {
 	_, plugin := newDoubaoPlugin(t)
 	modelName := "doubao-seedance-2-0-fast-260128"
-	adaptor, info := newVideoSubmitAdaptor(t, plugin, "https://ai.codeyy.cn", codeyySetting(), modelName)
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/doubao/api/v3/contents/generations/tasks", nil)
-	c.Set("task_request", map[string]any{"model": modelName, "metadata": map[string]any{"resolution": "1080p", "duration": 4, "content": []any{map[string]any{"type": "text", "text": "a cat"}}}})
-	_, err := adaptor.BuildRequestBody(c, info)
-	require.NoError(t, err)
-	facts, err := adaptor.ExtractUsageFactsValidated(c, info)
-	require.NoError(t, err)
-	assert.Equal(t, "1080p", facts["resolution"])
 	state := map[string]any{"video_upstream": map[string]any{"protocol": "openai_video", "profile": "seedance_codeyy"}}
 	completed := map[string]any{"status": "completed", "model": modelName, "resolution": "1080p", "usage": map[string]any{"completion_tokens": 196425, "total_tokens": 196425}, "metadata": map[string]any{"url": "https://ai.codeyy.cn/v1/videos/vid_test/content"}}
 	ctx := map[string]any{"state": state, "model": modelName, "upstreamModel": modelName}
@@ -545,7 +466,7 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 	t.Cleanup(func() { prices.BillingMode, prices.BillingExpr = previousModes, previousExpr })
 	registry, plugin := newDoubaoPlugin(t)
 	channelConfig := `{"video_enhance":{"enabled":true,"supplier":"volcengine"}}`
-	declaredChannel := model.Channel{Models: strings.Join(seedanceenhance.Models, ","), Setting: &channelConfig}
+	declaredChannel := model.Channel{Type: constant.ChannelTypeDoubaoVideo, Models: strings.Join(seedanceenhance.Models, ","), Setting: &channelConfig}
 	var routedEnhancements, declaredEnhancements []string
 	for _, name := range declaredChannel.GetRoutingModels() {
 		if strings.HasSuffix(name, seedanceenhance.Suffix) {
@@ -608,7 +529,14 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 	}
 	for _, channelType := range []int{45, 54, 60, 61} {
 		base := seedanceenhance.Models[2]
+		supplier := "volcengine"
+		if channelType == constant.ChannelTypeVolcEngine {
+			base = "doubao-seedance-2.5-byteplus"
+			supplier = "byteplus"
+		}
 		enhanced := base + seedanceenhance.Suffix
+		prices.BillingMode[enhanced] = billing_setting.BillingModeTieredExpr
+		prices.BillingExpr[enhanced] = `tier("seconds", u("seconds") * 0.02)`
 		for _, tc := range []struct {
 			name    string
 			mapping map[string]string
@@ -617,16 +545,16 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 		}{
 			{"unmapped", map[string]string{}, base, false},
 			{"base_identity", map[string]string{base: base}, base, false},
-			{"enhanced_identity", map[string]string{base: "ep-base", enhanced: enhanced}, base, false},
+			{"enhanced_identity", map[string]string{base: "ep-base", enhanced: enhanced}, "ep-base", false},
 			{"base_endpoint", map[string]string{base: "ep-base"}, "ep-base", false},
 			{"base_chain", map[string]string{base: "source-alias", "source-alias": "ep-chain"}, "ep-chain", false},
-			{"enhanced_override", map[string]string{base: "ep-base", enhanced: "ep-enhanced"}, "ep-enhanced", false},
+			{"enhanced_override", map[string]string{base: "ep-base", enhanced: "ep-enhanced"}, "ep-base", false},
 			{"enhanced_to_base", map[string]string{enhanced: base, base: "ep-base"}, "ep-base", false},
 			{"base_cycle", map[string]string{base: "loop", "loop": base}, "", true},
 			{"enhanced_cycle", map[string]string{enhanced: base, base: enhanced}, "", true},
 		} {
 			t.Run(fmt.Sprintf("mapped_source/type_%d/%s", channelType, tc.name), func(t *testing.T) {
-				setting := kitdto.ChannelSettings{VideoEnhance: &kitdto.VideoEnhanceSettings{Enabled: true, Supplier: "volcengine"}, TaskPluginKey: "doubao"}
+				setting := kitdto.ChannelSettings{VideoEnhance: &kitdto.VideoEnhanceSettings{Enabled: true, Supplier: supplier}, TaskPluginKey: "doubao"}
 				info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: channelType, ChannelBaseUrl: "https://generation.example", ChannelSetting: setting, UpstreamModelName: enhanced}, OriginModelName: enhanced, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "mapped-enhance", Action: "text_to_video"}}
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
@@ -648,6 +576,7 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 				var body map[string]any
 				require.NoError(t, common.DecodeJson(reader, &body))
 				assert.Equal(t, tc.want, body["model"])
+				assert.Equal(t, "720p", body["resolution"])
 				assert.Equal(t, enhanced, info.OriginModelName)
 				assert.Equal(t, enhanced, info.UpstreamModelName, "pricing must keep the enhanced identity")
 				facts, err := adaptor.ExtractUsageFactsValidated(c, info)
@@ -759,6 +688,40 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 		}
 	}
 
+	t.Run("short overseas alias uses the terminal V3 model and freezes the enhancement", func(t *testing.T) {
+		const enhanced = "overseas-video-enhance"
+		const terminal = "Provider-SeeDance-2.5"
+		prices.BillingMode[enhanced] = billing_setting.BillingModeTieredExpr
+		prices.BillingExpr[enhanced] = `u("seconds") * 0.02`
+		setting := kitdto.ChannelSettings{VideoEnhance: &kitdto.VideoEnhanceSettings{Enabled: true, Supplier: "byteplus"}}
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeDoubaoVideo, ChannelBaseUrl: "https://generation.example", ChannelSetting: setting, UpstreamModelName: terminal}, OriginModelName: enhanced, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "short-enhancement", Action: "text_to_video"}}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		c.Set("model_mapping", `{"overseas-video":"regional","regional":"Provider-SeeDance-2.5"}`)
+		c.Set("task_request", map[string]any{"model": enhanced, "prompt": "a cat", "seconds": 5})
+		adaptor := taskplugin.New(plugin)
+		adaptor.Init(info)
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		reader, err := adaptor.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		var body map[string]any
+		require.NoError(t, common.DecodeJson(reader, &body))
+		assert.Equal(t, terminal, body["model"])
+		assert.Equal(t, "720p", body["resolution"])
+		assert.Equal(t, enhanced, info.UpstreamModelName)
+		url, err := adaptor.BuildRequestURL(info)
+		require.NoError(t, err)
+		assert.Equal(t, "https://generation.example/api/v3/contents/generations/tasks", url)
+		response := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"regional-job"}`))}
+		parsed, taskErr := adaptor.ParseResponse(c, response, info)
+		require.Nil(t, taskErr)
+		task := &model.Task{Platform: "doubao", Properties: model.Properties{OriginModelName: enhanced}}
+		task.PrivateData.PluginState = parsed.PluginState
+		require.True(t, task.IsSeedanceEnhanceTask())
+		state, err := service.SeedanceTaskState(task)
+		require.NoError(t, err)
+		assert.Equal(t, terminal, state.SourceModel)
+	})
 }
 
 func TestDoubaoArkPreservesContentOrderAndClientModel(t *testing.T) {

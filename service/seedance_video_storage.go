@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/seedanceenhance"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/tidwall/gjson"
 )
 
 type SeedanceVideoStorageState struct {
@@ -18,15 +19,12 @@ type SeedanceVideoStorageState struct {
 }
 
 func IsSeedanceGeneratedVideoTask(task *model.Task) bool {
-	if task == nil || task.Platform != "doubao" || IsSeedanceEnhanceTask(task) {
+	if task == nil || task.Platform != "doubao" || task.Action == "text_to_image" || task.Action == "image_to_image" || IsSeedanceEnhanceTask(task) {
 		return false
 	}
-	for _, name := range []string{task.Properties.OriginModelName, task.Properties.UpstreamModelName} {
-		if strings.HasPrefix(name, "doubao-seedance-") || strings.HasPrefix(name, "dreamina-seedance-") {
-			return true
-		}
-	}
-	return false
+	return seedanceenhance.ContainsSeedance(task.Properties.OriginModelName) ||
+		seedanceenhance.ContainsSeedance(task.Properties.UpstreamModelName) ||
+		gjson.GetBytes(task.PrivateData.PluginState, "seedance_storage").IsObject()
 }
 
 type seedanceVideoSourceProvider interface {

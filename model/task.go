@@ -607,7 +607,7 @@ func (t *Task) UpdateQuota() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	if isSeedanceEnhanceQuotaTask(t) {
+	if t.IsSeedanceEnhanceTask() {
 		return updateSeedanceEnhanceTaskStatus(t, fromStatus)
 	}
 	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Omit("invoice_origin_at", "invoice_expense_quota", "invoice_expense_confirmed_at", "invoice_expense_source", "invoice_expense_applied").Updates(t)

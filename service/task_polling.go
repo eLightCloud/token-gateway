@@ -194,8 +194,7 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 			continue
 		}
 		summary.PlatformsScanned++
-		taskChannelM := make(map[int][]string)
-		taskM := make(map[string]*model.Task)
+		batches := make(channelPollBatches)
 		nullTaskIds := make([]int64, 0)
 		var nullTasks []*model.Task
 		for _, task := range tasks {
@@ -206,8 +205,7 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 				nullTasks = append(nullTasks, task)
 				continue
 			}
-			taskM[upstreamID] = task
-			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], upstreamID)
+			batches.add(task, upstreamID)
 		}
 		if len(nullTaskIds) > 0 {
 			summary.NullTasksFailed += len(nullTaskIds)
@@ -222,11 +220,11 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 				reportFailedTasks(nullTasks, "")
 			}
 		}
-		if len(taskChannelM) == 0 {
+		if len(batches) == 0 {
 			continue
 		}
 
-		DispatchPlatformUpdate(ctx, platform, taskChannelM, taskM)
+		batches.dispatch(ctx, platform)
 	}
 	RunTaskUsageReconciliationOnce(ctx)
 	if report != nil && ctx.Err() == nil {
@@ -238,6 +236,10 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 
 // DispatchPlatformUpdate 按平台分发轮询更新
 func DispatchPlatformUpdate(ctx context.Context, platform constant.TaskPlatform, taskChannelM map[int][]string, taskM map[string]*model.Task) {
+	explicitPollBatches(taskChannelM, taskM).dispatch(ctx, platform)
+}
+
+func (batches channelPollBatches) dispatch(ctx context.Context, platform constant.TaskPlatform) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -247,22 +249,26 @@ func DispatchPlatformUpdate(ctx context.Context, platform constant.TaskPlatform,
 	}
 	adaptor := GetTaskAdaptorFunc(platform)
 	if batchAdaptor, ok := adaptor.(BatchTaskPollingAdaptor); ok && batchAdaptor.FetchMode() == "batch" {
-		if err := UpdateBatchTasks(ctx, batchAdaptor, taskChannelM, taskM); err != nil {
+		if err := batches.pollBatch(ctx, batchAdaptor); err != nil {
 			common.SysLog(common.LogText("UpdateBatchTasks fail: %s", err))
 		}
 		return
 	}
-	if err := UpdateVideoTasks(ctx, platform, taskChannelM, taskM); err != nil {
+	if err := batches.pollVideo(ctx, platform); err != nil {
 		common.SysLog(common.LogText("UpdateVideoTasks fail: %s", err))
 	}
 }
 
 func UpdateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, taskChannelM map[int][]string, taskM map[string]*model.Task) error {
-	for channelId, taskIds := range taskChannelM {
+	return explicitPollBatches(taskChannelM, taskM).pollBatch(ctx, adaptor)
+}
+
+func (batches channelPollBatches) pollBatch(ctx context.Context, adaptor BatchTaskPollingAdaptor) error {
+	for channelId, batch := range batches {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err := updateBatchTasks(ctx, adaptor, channelId, taskIds, taskM)
+		err := updateBatchTasks(ctx, adaptor, channelId, batch.ids, batch.tasks)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("channel #%d failed to update async tasks: %s", channelId, err.Error()))
 		}
@@ -462,15 +468,20 @@ func pollTaskBatch(ctx context.Context, adaptor BatchTaskPollingAdaptor, channel
 
 // UpdateVideoTasks 按渠道更新所有视频任务
 func UpdateVideoTasks(ctx context.Context, platform constant.TaskPlatform, taskChannelM map[int][]string, taskM map[string]*model.Task) error {
-	channelIDs := make([]int, 0, len(taskChannelM))
-	for channelID := range taskChannelM {
+	return explicitPollBatches(taskChannelM, taskM).pollVideo(ctx, platform)
+}
+
+func (batches channelPollBatches) pollVideo(ctx context.Context, platform constant.TaskPlatform) error {
+	channelIDs := make([]int, 0, len(batches))
+	for channelID := range batches {
 		channelIDs = append(channelIDs, channelID)
 	}
 	sort.Ints(channelIDs)
 
 	var wg sync.WaitGroup
 	for _, channelId := range channelIDs {
-		taskIds := taskChannelM[channelId]
+		batch := batches[channelId]
+		taskIds := batch.ids
 		if len(taskIds) == 0 {
 			continue
 		}
@@ -479,7 +490,7 @@ func UpdateVideoTasks(ctx context.Context, platform constant.TaskPlatform, taskC
 		wg.Add(1)
 		gopool.Go(func() {
 			defer wg.Done()
-			if err := updateVideoTasks(ctx, platform, channelId, taskIds, taskM); err != nil {
+			if err := updateVideoTasks(ctx, platform, channelId, taskIds, batch.tasks); err != nil {
 				logger.LogError(ctx, common.LogText("Channel #%d failed to update video async tasks: %s", channelId, err.Error()))
 			}
 		})

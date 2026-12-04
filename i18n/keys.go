@@ -22,6 +22,16 @@ const (
 	MsgRateLimitReached      = "rate_limit.reached"
 	MsgRateLimitTotalReached = "rate_limit.total_reached"
 
+	MsgSeedanceAssetInvalidRequest     = "asset.invalid_request"
+	MsgSeedanceAssetNotFound           = "asset.not_found"
+	MsgSeedanceAssetNotActive          = "asset.not_active"
+	MsgSeedanceAssetChannelMismatch    = "asset.channel_mismatch"
+	MsgSeedanceAssetConflict           = "asset.conflict"
+	MsgSeedanceAssetLibraryUnavailable = "asset.library_unavailable"
+	MsgSeedanceAssetUpstreamError      = "asset.upstream_error"
+	MsgSeedanceAssetBodyTooLarge       = "asset.body_too_large"
+	MsgSeedanceAssetInternalError      = "asset.internal_error"
+
 	MsgDistributorInvalidRequest               = "distributor.invalid_request"
 	MsgDistributorInvalidChannelId             = "distributor.invalid_channel_id"
 	MsgDistributorChannelDisabled              = "distributor.channel_disabled"

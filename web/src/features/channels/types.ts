@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type { VideoEnhanceConfig } from './lib/video-enhance'
+
 // ============================================================================
 // Channel Schema & Types
 // ============================================================================
@@ -123,7 +125,7 @@ export interface ChannelSettings {
   system_prompt_override?: boolean
   http_protocol?: 'auto' | 'http1' | string
   http2_connection_shards?: number
-  video_enhance?: { enabled: boolean; supplier: '' | 'volcengine' | 'runyyitd' }
+  video_enhance?: VideoEnhanceConfig
   video_upstream_protocol?: 'ark' | 'openai_video' | string
   video_upstream_profile?:
     | 'standard'

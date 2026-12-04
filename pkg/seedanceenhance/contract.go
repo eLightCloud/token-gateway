@@ -3,14 +3,18 @@ package seedanceenhance
 import (
 	"errors"
 	"math"
-	"slices"
 	"strings"
 )
 
-const Suffix = "-enhance"
-const MaxAttempts = 3
-const MediaKitURL = "https://mediakit.cn-beijing.volces.com"
+const (
+	Suffix = "-enhance"
+	// UsageProfileModel declares the per-second contract shared by all enhanced videos.
+	UsageProfileModel = "doubao-seedance-2-0-260128" + Suffix
+	MaxAttempts       = 3
+	MediaKitURL       = "https://mediakit.cn-beijing.volces.com"
+)
 
+// Models lists the original statically declared bases for historical task records.
 var Models = []string{"doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615", "doubao-seedance-2-5-260628"}
 
 type ChannelConfig struct {
@@ -19,12 +23,41 @@ type ChannelConfig struct {
 }
 
 func BaseModel(model string) (string, bool) {
-	base, ok := strings.CutSuffix(model, Suffix)
-	return base, ok && slices.Contains(Models, base)
+	base, ok := SplitEnhanced(model)
+	return base, ok && IsBaseModel(base)
+}
+
+// SplitEnhanced preserves the spelling of the public model. A suffix alone
+// does not identify a Seedance task; short names also require a channel binding.
+func SplitEnhanced(name string) (string, bool) {
+	if !strings.HasSuffix(strings.ToLower(name), Suffix) {
+		return name, false
+	}
+	base := name[:len(name)-len(Suffix)]
+	return base, base != "" && !strings.HasSuffix(strings.ToLower(base), Suffix)
+}
+
+func IsBaseModel(name string, mapped ...string) bool {
+	if name == "" || strings.HasSuffix(strings.ToLower(name), Suffix) {
+		return false
+	}
+	matches := ContainsSeedance(name)
+	for _, terminal := range mapped {
+		folded := strings.ToLower(terminal)
+		if strings.HasSuffix(folded, Suffix) {
+			return false
+		}
+		matches = matches || ContainsSeedance(terminal)
+	}
+	return matches
+}
+
+func ContainsSeedance(name string) bool {
+	return strings.Contains(strings.ToLower(name), "seedance")
 }
 
 func (c ChannelConfig) Validate() error {
-	if c.Supplier != "" && c.Supplier != "volcengine" && c.Supplier != "runyyitd" {
+	if c.Supplier != "" && c.Supplier != "volcengine" && c.Supplier != "byteplus" && c.Supplier != "runyyitd" {
 		return errors.New("unsupported enhancement generation supplier")
 	}
 	if c.Enabled && c.Supplier == "" {

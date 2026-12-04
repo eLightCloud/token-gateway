@@ -15,8 +15,7 @@ const VIDEO_MODELS = {
   "doubao-seedance-2-0-mini-260615": { resolutions: ["480p", "720p"], maxDuration: 15, videoInput: true },
   "doubao-seedance-2-5-260628": { resolutions: ["480p", "720p", "1080p"], maxDuration: 30, videoInput: true },
 };
-// Every Ark resolution tier; an endpoint ID reached through channel mapping
-// without a declared profile keeps them all and the longest Seedance duration.
+// Resolution tiers understood by the Ark billing contract.
 const SEEDANCE_RESOLUTIONS = ["480p", "720p", "1080p", "4k"];
 const DEFAULT_VIDEO_PROFILE = { resolutions: SEEDANCE_RESOLUTIONS, maxDuration: 30, videoInput: true };
 
@@ -116,9 +115,8 @@ const IMAGE_MODELS = {
     fastPromptMode: true,
   },
 };
-// Southbound video protocol pins stored on each task at submission. `ark`
-// keeps the native ModelArk wire format; `openai_video` addresses a standard
-// OpenAI-compatible /v1/videos upstream, specialized by a vendor profile.
+// New video tasks pin ModelArk. Historical tasks may carry a Videos protocol
+// and vendor profile that must still be honored during polling and settlement.
 const VIDEO_PROTOCOL_ARK = "ark";
 const VIDEO_PROTOCOL_OPENAI_VIDEO = "openai_video";
 const VIDEO_PROFILE_STANDARD = "standard";
@@ -127,6 +125,7 @@ const VIDEO_PROFILE_ZAPGOGO = "seedance_zapgogo";
 const VIDEO_OPENAI_PROFILES = [VIDEO_PROFILE_STANDARD, VIDEO_PROFILE_CODEYY, VIDEO_PROFILE_ZAPGOGO];
 // Host bound for a task duration; the host enforces the same ceiling.
 const MAX_VIDEO_DURATION_SECONDS = 3600;
+const UNKNOWN_ARK_VIDEO_PROFILE = { resolutions: SEEDANCE_RESOLUTIONS, videoInput: true };
 
 // Zapgogo capability from its published model table: no 480p anywhere and 4k
 // only on the standard model; reference-video input is priced for all four.
@@ -335,8 +334,9 @@ function capabilityUsageProfiles(models, usageSchema, usageExamples) {
   const profiles = [];
   for (const model of Object.keys(models)) {
     const capability = Object.assign({}, models[model]);
-    const codeyy = models === VIDEO_MODELS ? CODEYY_VIDEO_MODELS[model] : undefined;
-    if (codeyy) capability.resolutions = SEEDANCE_RESOLUTIONS.filter((r) => capability.resolutions.includes(r) || codeyy.resolutions.includes(r));
+    const alternateProfile = models === VIDEO_MODELS ? CODEYY_VIDEO_MODELS[model]
+      : models === ZAPGOGO_VIDEO_MODELS ? bytePlusStandardVideoProfile(model) : undefined;
+    if (alternateProfile) capability.resolutions = SEEDANCE_RESOLUTIONS.filter((r) => capability.resolutions.includes(r) || alternateProfile.resolutions.includes(r));
     const schema = usageSchema(capability);
     const examples = usageExamples(capability);
     const shape = JSON.stringify([schema, examples]);
@@ -359,7 +359,7 @@ export const meta = {
     en: "Volcengine Doubao Seedance video generation and Seedream image generation",
     zh: "火山引擎豆包 Seedance 视频生成与 Seedream 图片生成",
   },
-  version: "1.5.0",
+  version: "1.6.0",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   models: Object.keys(VIDEO_MODELS).concat(Object.keys(ZAPGOGO_VIDEO_MODELS)).concat(Object.keys(IMAGE_MODELS)),
@@ -382,7 +382,7 @@ export const meta = {
     { method: "DELETE", path: "/api/v3/contents/generations/tasks/:task_id", type: "delete" },
     // The vendor image API answers synchronously and has no task to re-query;
     // the complete response is delivered once and never persisted.
-    { method: "POST", path: "/api/v3/images/generations", type: "submit", decode: "createImage", render: "imageCreated", retainResult: false },
+    { method: "POST", path: "/api/v3/images/generations", type: "submit", decode: "createImage", render: "imageCreated", retainResult: false, models: Object.keys(IMAGE_MODELS) },
   ],
   protocols: [
     { name: "openai_responses", supports: ["stream", "sync", "background"] },
@@ -398,7 +398,7 @@ function trimmed(value) {
 // Another New API gateway serves the Ark wire format under /doubao, the form
 // every gateway release serves; Ark itself serves the unprefixed paths.
 function apiRoot(ctx) {
-  return ctx.baseUrl + (ctx.upstream && ctx.upstream.kind === "new_api" ? "/doubao" : "");
+  return ctx.baseUrl.replace(/\/+$/, "") + (ctx.upstream && ctx.upstream.kind === "new_api" ? "/doubao" : "");
 }
 
 // The Videos upstream serves /v1/videos at its API root whether the channel
@@ -415,192 +415,12 @@ function videosApiRoot(ctx) {
 function videoDurationSeconds(req, metadata, allowAutomatic) {
   const raw = req.seconds !== undefined ? req.seconds : req.duration !== undefined ? req.duration : metadata.duration;
   if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw !== "string" && typeof raw !== "number") throw new Error("seconds must be a positive whole number of seconds");
   const value = Number(raw);
   if (allowAutomatic && value === -1) return value;
   if (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0) throw new Error("seconds must be a positive whole number of seconds");
   if (value > MAX_VIDEO_DURATION_SECONDS) throw new Error("seconds must be at most " + MAX_VIDEO_DURATION_SECONDS);
   return value;
-}
-
-function parseAspectRatio(value) {
-  const raw = trimmed(value);
-  if (!raw) return null;
-  const parts = raw.split(":");
-  if (parts.length !== 2) return null;
-  const width = Number(parts[0]);
-  const height = Number(parts[1]);
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
-  return width / height;
-}
-
-// Pixel `size` for the standard Videos contract: the tier's max-pixel 16:9
-// frame, area-preserving re-projected when an explicit aspect ratio is given.
-function pixelSizeFor(resolution, ratio) {
-  const dims = resolutionMaxPixels(resolution);
-  const aspect = parseAspectRatio(ratio);
-  if (aspect === null) return dims[0] + "x" + dims[1];
-  const area = dims[0] * dims[1];
-  const height = Math.round(Math.sqrt(area / aspect) / 2) * 2;
-  const width = Math.round((height * aspect) / 2) * 2;
-  return width + "x" + height;
-}
-
-// Unified ModelArk-semantic view of the normalized request across the native,
-// Responses and Videos entry surfaces: native requests keep the full ModelArk
-// body inside metadata, Videos/Responses requests carry top-level aliases.
-function semanticVideoRequest(req) {
-  const metadata = req.metadata && typeof req.metadata === "object" && !Array.isArray(req.metadata) ? req.metadata : {};
-  const content = Array.isArray(metadata.content) ? metadata.content.filter((item) => item && typeof item === "object" && !Array.isArray(item)) : [];
-  const textParts = [];
-  const images = [];
-  const videoRefs = [];
-  for (const item of content) {
-    if (item.type === "text" && typeof item.text === "string") {
-      textParts.push(item.text);
-      continue;
-    }
-    if (item.type === "image_url" || Object.prototype.hasOwnProperty.call(item, "image_url")) {
-      const url = item.image_url && typeof item.image_url === "object" ? item.image_url.url : item.image_url;
-      if (trimmed(item.role) && !["first_frame", "reference_image"].includes(trimmed(item.role)))
-        throw new Error("image role " + item.role + " is not supported by this upstream contract");
-      if (trimmed(url)) images.push(trimmed(url));
-      continue;
-    }
-    if (item.type === "video_url" || Object.prototype.hasOwnProperty.call(item, "video_url")) {
-      const url = item.video_url && typeof item.video_url === "object" ? item.video_url.url : item.video_url;
-      if (trimmed(item.role) && item.role !== "reference_video") throw new Error("unsupported video reference role");
-      if (trimmed(url)) videoRefs.push({ url: trimmed(url), role: "reference_video" });
-      continue;
-    }
-    throw new Error("content type " + String(item.type || "unknown") + " is not supported by this upstream contract");
-  }
-  let prompt = trimmed(req.prompt);
-  if (!prompt) prompt = textParts.map(trimmed).filter(Boolean).join("\n");
-  for (const candidate of videosReferenceImages(req)) {
-    if (candidate && !images.includes(candidate)) images.push(candidate);
-  }
-  return {
-    prompt: prompt,
-    images: images,
-    videoRefs: videoRefs,
-    duration: videoDurationSeconds(req, metadata),
-    resolution: trimmed(metadata.resolution || req.resolution),
-    ratio: trimmed(metadata.ratio || req.ratio),
-    generateAudio: metadata.generate_audio,
-    watermark: metadata.watermark,
-  };
-}
-
-// Reference images from the Videos aliases. A JSON object must carry an image
-// URL; file_id references are a host-file concept no southbound contract here
-// accepts, so they are rejected outright.
-function videosReferenceImages(req) {
-  const candidates = [];
-  const reference = req.input_reference;
-  if (reference !== undefined && reference !== null && reference !== "") {
-    if (typeof reference === "string") {
-      candidates.push(trimmed(reference));
-    } else if (typeof reference === "object" && !Array.isArray(reference)) {
-      let url = reference.image_url;
-      if (url && typeof url === "object") url = url.url;
-      if (url === undefined || url === null) url = reference.url;
-      if (!trimmed(url)) throw new Error("input_reference must carry an image URL; file_id references are not supported by this upstream");
-      candidates.push(trimmed(url));
-    } else {
-      throw new Error("input_reference must be an image URL or an {image_url} object");
-    }
-  }
-  const single = req.image === undefined ? [] : Array.isArray(req.image) ? req.image : [req.image];
-  for (const item of single.concat(Array.isArray(req.images) ? req.images : [])) {
-    if (trimmed(item)) candidates.push(trimmed(item));
-  }
-  return candidates;
-}
-
-// Explicit ModelArk generation parameters the target Videos contract cannot
-// express are rejected before any quota is reserved instead of being dropped
-// silently. The standard profile folds resolution/ratio into `size`, so only
-// the audio/watermark switches are foreign to it.
-const VIDEO_COMMON_FOREIGN_PARAMS = [
-  "seed",
-  "return_last_frame",
-  "camera_fixed",
-  "frames",
-  "output_format",
-  "service_tier",
-  "execution_expires_after",
-  "safety_identifier",
-  "tools",
-  "callback_url",
-  "draft",
-  "priority",
-];
-
-function rejectForeignVideoParams(req, upstream) {
-  const metadata = req.metadata && typeof req.metadata === "object" && !Array.isArray(req.metadata) ? req.metadata : {};
-  const foreign =
-    upstream.profile === VIDEO_PROFILE_STANDARD ? VIDEO_COMMON_FOREIGN_PARAMS.concat(["generate_audio", "watermark"]) : VIDEO_COMMON_FOREIGN_PARAMS;
-  for (const key of foreign) {
-    if (metadata[key] !== undefined) throw new Error(key + " is not supported by this upstream contract");
-  }
-}
-
-// Construct the southbound OpenAI Videos body. Fields are built by whitelist
-// per vendor profile; nothing from the ModelArk request is spread wholesale
-// into the upstream payload.
-function buildVideosSubmitRequest(ctx, upstream) {
-  const req = ctx.requestBody || {};
-  rejectForeignVideoParams(req, upstream);
-  const request = semanticVideoRequest(req);
-  if (!request.prompt) throw new Error("prompt is required");
-  const profile = videoProfile(ctx);
-  if (request.resolution) {
-    const raw = request.resolution.toLowerCase();
-    const recognized = SEEDANCE_RESOLUTIONS.includes(raw) || raw.replace("*", "x").split("x").length === 2;
-    if (!recognized) throw new Error("resolution must be a supported tier or width x height pixels");
-  }
-  videoResolution(ctx);
-  const model = trimmed(ctx.upstreamModel || req.model);
-  if (!model) throw new Error("model is required");
-  const body = { model: model };
-  body.prompt = request.prompt;
-  const imageCount = request.images.length;
-  const videoRefs = request.videoRefs;
-  if (videoRefs.length && !profile.videoInput) throw new Error("reference video input is not supported by this upstream");
-  const metadata = {};
-  if (upstream.profile === VIDEO_PROFILE_STANDARD) {
-    if (videoRefs.length) throw new Error("reference video input is not supported by the standard Videos contract");
-    if (imageCount > 1) throw new Error("the standard Videos contract accepts one reference image");
-    if (request.resolution) body.size = pixelSizeFor(normalizeResolution(request.resolution), request.ratio);
-    if (request.duration !== null) body.seconds = String(request.duration);
-    if (imageCount === 1) body.input_reference = { image_url: request.images[0] };
-  } else {
-    if (request.resolution) metadata.resolution = normalizeResolution(request.resolution);
-    if (request.ratio) metadata.ratio = request.ratio;
-    if (request.generateAudio !== undefined) metadata.generate_audio = request.generateAudio;
-    if (request.watermark !== undefined) metadata.watermark = request.watermark;
-    if (upstream.profile === VIDEO_PROFILE_CODEYY) {
-      if (videoRefs.length) throw new Error("reference video input is not supported by this upstream");
-      if (request.duration !== null) metadata.duration = request.duration;
-      if (imageCount) body.images = request.images.slice();
-      body.metadata = metadata;
-    } else {
-      if (request.duration !== null) body.seconds = String(request.duration);
-      if (videoRefs.length) {
-        metadata.content = videoRefs.map((item) => ({ type: "video_url", video_url: { url: item.url }, role: item.role }));
-      }
-      if (imageCount) body.images = request.images.slice();
-      body.metadata = metadata;
-    }
-  }
-  return {
-    url: videosApiRoot(ctx) + "/videos",
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: "Bearer " + ctx.apiKey },
-    body: body,
-    action: imageCount || videoRefs.length ? "image_to_video" : "text_to_video",
-    rewriteModel: model,
-  };
 }
 
 // OpenAI Videos statuses projected onto the ModelArk lifecycle. Unknown
@@ -749,9 +569,11 @@ function rewriteDraftTaskContent(content, originTasks) {
 function normalizeResolution(value) {
   const raw = trimmed(value).toLowerCase();
   if (["480p", "720p", "1080p", "4k"].includes(raw)) return raw;
+  if (!/^[1-9]\d{0,3}[x*][1-9]\d{0,3}$/.test(raw))
+    throw new Error("resolution must be a supported tier or width x height pixels");
   const parts = raw.replace("*", "x").split("x");
-  if (parts.length !== 2) return "720p";
   const max = Math.max(Number(parts[0]), Number(parts[1]));
+  if (max > 3840) throw new Error("unsupported video dimensions");
   if (max >= 3840) return "4k";
   if (max >= 1920) return "1080p";
   if (max >= 1280) return "720p";
@@ -769,12 +591,8 @@ function hasVideo(content) {
 function videoUpstream(ctx) {
   const raw = (ctx && ctx.videoUpstream) || null;
   const protocol = raw ? trimmed(raw.protocol).toLowerCase() : VIDEO_PROTOCOL_ARK;
-  const profile = raw ? trimmed(raw.profile).toLowerCase() : VIDEO_PROFILE_STANDARD;
-  if (protocol !== VIDEO_PROTOCOL_ARK && protocol !== VIDEO_PROTOCOL_OPENAI_VIDEO)
-    throw new Error("unsupported video_upstream_protocol: " + trimmed(raw && raw.protocol));
-  if (protocol === VIDEO_PROTOCOL_ARK) return { protocol: VIDEO_PROTOCOL_ARK, profile: VIDEO_PROFILE_STANDARD };
-  if (!VIDEO_OPENAI_PROFILES.includes(profile)) throw new Error("unsupported video_upstream_profile: " + trimmed(raw && raw.profile));
-  return { protocol: VIDEO_PROTOCOL_OPENAI_VIDEO, profile: profile };
+  if (protocol !== VIDEO_PROTOCOL_ARK) throw new Error("Seedance video generation requires the ModelArk V3 protocol");
+  return { protocol: VIDEO_PROTOCOL_ARK, profile: VIDEO_PROFILE_STANDARD };
 }
 
 // Numeric dot-separated producer version check; unparseable versions count as
@@ -814,8 +632,6 @@ function resolvedVideoUpstream(ctx) {
   }
   if (producerVersionAtLeast(ctx && ctx.producerVersion, 1, 2, 0))
     throw new Error("task video protocol state is missing; the task cannot be interpreted safely");
-  const configured = ctx && ctx.videoUpstream;
-  if (configured && typeof configured === "object" && !Array.isArray(configured) && trimmed(configured.protocol)) return videoUpstream(ctx);
   return { protocol: VIDEO_PROTOCOL_ARK, profile: VIDEO_PROFILE_STANDARD };
 }
 
@@ -832,8 +648,9 @@ function pinnedUpstreamOf(task) {
 // same model generation, so an alias can never widen the target's tiers.
 function videoProfile(ctx) {
   const upstream = resolvedVideoUpstream(ctx);
+  const candidates = [ctx && ctx.upstreamModel, ctx && ctx.seedanceProfileModel, ctx && ctx.model].map(trimmed);
   if (upstream.protocol === VIDEO_PROTOCOL_OPENAI_VIDEO) {
-    for (const model of [ctx && ctx.upstreamModel, ctx && ctx.model].map(trimmed)) {
+    for (const model of candidates) {
       if (upstream.profile === VIDEO_PROFILE_ZAPGOGO) {
         if (Object.prototype.hasOwnProperty.call(ZAPGOGO_VIDEO_MODELS, model)) return ZAPGOGO_VIDEO_MODELS[model];
         const alias = model.replace(/^doubao-seedance-/, "dreamina-seedance-");
@@ -845,9 +662,14 @@ function videoProfile(ctx) {
     if (upstream.profile === VIDEO_PROFILE_ZAPGOGO) return DEFAULT_ZAPGOGO_PROFILE;
     if (upstream.profile === VIDEO_PROFILE_CODEYY) return DEFAULT_CODEYY_PROFILE;
   }
-  for (const model of [ctx && ctx.upstreamModel, ctx && ctx.model].map(trimmed)) {
+  for (const model of candidates) {
+    if (upstream.protocol === VIDEO_PROTOCOL_ARK) {
+      const bytePlus = bytePlusStandardVideoProfile(model);
+      if (bytePlus) return bytePlus;
+    }
     if (Object.prototype.hasOwnProperty.call(VIDEO_MODELS, model)) return VIDEO_MODELS[model];
   }
+  if (upstream.protocol === VIDEO_PROTOCOL_ARK && candidates.some((name) => name.toLowerCase().includes("seedance"))) return UNKNOWN_ARK_VIDEO_PROFILE;
   return DEFAULT_VIDEO_PROFILE;
 }
 
@@ -861,8 +683,10 @@ function videoResolution(ctx) {
   const metadata = req.vendorBody || req.metadata || {};
   const profile = videoProfile(ctx);
   const raw = trimmed(metadata.resolution || req.resolution || req.size).toLowerCase();
-  const recognized = SEEDANCE_RESOLUTIONS.includes(raw) || raw.replace("*", "x").split("x").length === 2;
-  if (!recognized) return profile.resolutions.includes("1080p") ? "1080p" : profile.resolutions[profile.resolutions.length - 1];
+  if (!raw) {
+    if (profile === UNKNOWN_ARK_VIDEO_PROFILE) throw new Error("provide a supported resolution for this Seedance model");
+    return profile.resolutions.includes("1080p") ? "1080p" : profile.resolutions[profile.resolutions.length - 1];
+  }
   const resolution = normalizeResolution(raw);
   if (!profile.resolutions.includes(resolution))
     throw new Error(trimmed(ctx.upstreamModel || ctx.model) + " resolution must be one of " + profile.resolutions.join(", "));
@@ -1271,13 +1095,14 @@ export function buildSubmitRequest(ctx) {
       responseType: streaming ? "sse" : "json",
     };
   }
-  const upstream = videoUpstream(ctx);
-  if (upstream.protocol === VIDEO_PROTOCOL_OPENAI_VIDEO) return buildVideosSubmitRequest(ctx, upstream);
+  videoUpstream(ctx);
   const req = ctx.requestBody;
   // Reject output tiers the model does not offer before any quota is reserved.
   videoResolution(ctx);
+  arkVideoBillableSeconds(req, videoProfile(ctx));
   if (req.vendorBody) {
     const sent = Object.assign({}, req.vendorBody, { model: ctx.upstreamModel || req.vendorBody.model });
+    if (sent.frames !== undefined) delete sent.duration;
     sent.content = rewriteDraftTaskContent(sent.content, ctx.originTasks);
     return {
       url: apiRoot(ctx) + "/api/v3/contents/generations/tasks",
@@ -1300,8 +1125,12 @@ export function buildSubmitRequest(ctx) {
   const hasText = body.content.some((item) => item.type === "text");
   if (!hasText && (trimmed(req.prompt) || !hasReference)) body.content.push({ type: "text", text: req.prompt || "" });
   if (Array.isArray(body.content)) body.content = rewriteDraftTaskContent(body.content, ctx.originTasks);
-  const duration = videoDurationSeconds(req, metadata, true);
-  if (duration !== null) body.duration = duration;
+  if (body.frames !== undefined) {
+    delete body.duration;
+  } else {
+    const duration = videoDurationSeconds(req, metadata, true);
+    if (duration !== null) body.duration = duration;
+  }
   body.model = ctx.upstreamModel || body.model;
   return {
     url: apiRoot(ctx) + "/api/v3/contents/generations/tasks",
@@ -1372,22 +1201,8 @@ export function parseSubmitResponse(ctx, resp) {
     video_upstream: { protocol: upstream.protocol, profile: upstream.profile },
     service_tier: ((ctx.requestBody || {}).metadata || {}).service_tier || "default",
   };
-  if (upstream.protocol === VIDEO_PROTOCOL_OPENAI_VIDEO) {
-    const body = resp.body;
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid video task response");
-    if (body.error && typeof body.error === "object")
-      throw new Error((trimmed(body.error.code) || "upstream_error") + ": " + (trimmed(body.error.message) || "video generation failed"));
-    const taskId = trimmed(body.id);
-    if (!taskId) throw new Error("task_id is empty");
-    return { taskId: taskId, taskData: body, state: state };
-  }
   if (!resp.body || !resp.body.id) throw new Error("task_id is empty");
   return { taskId: resp.body.id, taskData: resp.body, state: state };
-}
-
-function videoMaxDuration(model) {
-  const arkModel = trimmed(model).replace(/^dreamina-seedance-/, "doubao-seedance-");
-  return VIDEO_MODELS[arkModel]?.maxDuration || DEFAULT_VIDEO_PROFILE.maxDuration;
 }
 
 export function extractUsage(ctx) {
@@ -1411,15 +1226,7 @@ export function extractUsage(ctx) {
   const profile = videoProfile(ctx);
   // A missing duration or -1 (the model picks the length; Seedance 2.5
   // defaults to it) reserves the longest duration the model can produce.
-  const stated = req.seconds || req.duration || metadata.duration;
-  let seconds = typeof stated === "number" || typeof stated === "string" ? Number(stated) : 0;
-  if (!Number.isFinite(seconds) || seconds <= 0) {
-    const frames = Number(metadata.frames);
-    const longest = profile.maxDuration || videoMaxDuration(ctx.upstreamModel || ctx.model);
-    seconds = Number.isFinite(frames) && frames > 0 ? Math.floor(frames / 24) : longest;
-  }
-  if (seconds <= 0) seconds = 5;
-  seconds = Math.min(seconds, 3600);
+  const seconds = arkVideoBillableSeconds(req, profile);
   const resolution = videoResolution(ctx);
   const facts = { tokens: estimateTokens(seconds, resolution), resolution: resolution };
   // Every model reports video_input, including those whose profile omits it:
@@ -1556,7 +1363,7 @@ export function listArtifacts(task) {
       return artifact;
     });
   }
-  if (isOpenAIVideosSnapshot(data)) {
+  if (isOpenAIVideosSnapshot(data) && resolvedVideoUpstream(task).protocol === VIDEO_PROTOCOL_OPENAI_VIDEO) {
     // Videos-southbound tasks keep the existing Videos content contract: the
     // deliverable is served through the documented (authenticated) download
     // endpoint, proxied by the gateway content entry as before.
@@ -1571,7 +1378,7 @@ export function listArtifacts(task) {
 
 export function buildContentRequest(ctx) {
   const data = artifactData(ctx);
-  if (isOpenAIVideosSnapshot(data)) {
+  if (isOpenAIVideosSnapshot(data) && resolvedVideoUpstream(ctx).protocol === VIDEO_PROTOCOL_OPENAI_VIDEO) {
     // The documented Videos download endpoint authenticates with the channel
     // token, so the existing content entry keeps proxying it for these tasks;
     // this stays inside the plugin contract (no global content changes).

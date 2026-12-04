@@ -2466,6 +2466,114 @@ func TestPrepareTaskPluginRouteDecodesEverySharedSubmitCandidate(t *testing.T) {
 	}
 }
 
+func TestSeedanceFamilyChannelAliases(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			setupChannelRoutingTestDB(t, dialect)
+			const direct = "doubao-seedance-2.0-byteplus"
+			const endpoint = "doubao-seedance-2.5-byteplus"
+			const future = "doubao-seedance-future"
+			const plain = "doubao-seedance-partner"
+			const short = "overseas-video-pro"
+			bound := common.GetPointer(`{"task_plugin_key":"doubao"}`)
+			extended := common.GetPointer(`{"task_extend_plugin_keys":["doubao"],"video_enhance":{"enabled":true,"supplier":"volcengine"}}`)
+			for _, ch := range []model.Channel{
+				{Type: constant.ChannelTypeDoubaoVideo, Models: direct, ModelMapping: common.GetPointer(`{"doubao-seedance-2.0-byteplus":"dreamina-seedance-2-0-260128"}`)},
+				{Type: constant.ChannelTypeVolcEngine, Models: endpoint, ModelMapping: common.GetPointer(`{"doubao-seedance-2.5-byteplus":"ep-overseas"}`)},
+				{Type: constant.ChannelTypeNewAPI, Models: future, Setting: extended},
+				{Type: constant.ChannelTypeTaskPlugin, Models: plain, Setting: bound},
+				{Type: constant.ChannelTypeNewAPI, Models: short, ModelMapping: common.GetPointer(`{"overseas-video-pro":"mid","mid":"Dreamina-SEEDANCE-next"}`), Setting: extended},
+				{Type: constant.ChannelTypeDoubaoVideo, Models: "intl/SeeDANCE-Next"},
+				{Type: constant.ChannelTypeDoubaoVideo, Models: "old-legacy", ModelMapping: common.GetPointer(`{"old-legacy":"Seedance-private"}`), Setting: common.GetPointer(`{"video_upstream_protocol":"openai_video"}`)},
+				{Type: constant.ChannelTypeTaskPlugin, Models: "doubao-seedance-unbound", Setting: common.GetPointer(`{"task_plugin_key":"another"}`)},
+				{Type: constant.ChannelTypeOpenAI, Models: "doubao-seedance-other", ModelMapping: common.GetPointer(`{"doubao-seedance-other":"dreamina-seedance-2-0-260128"}`)},
+				{Type: constant.ChannelTypeOpenAI, Models: direct, Priority: common.GetPointer(int64(99))},
+			} {
+				ch.Status, ch.Key, ch.Group = common.ChannelStatusEnabled, "test", "seedance-family-test"
+				require.NoError(t, model.DB.Create(&ch).Error)
+				require.NoError(t, ch.AddAbilities(nil))
+			}
+			model.InitChannelCache()
+			generation := jsplugin.DefaultRegistry.Generation()
+			for _, tc := range []struct{ name, upstream, profile string }{
+				{direct, "dreamina-seedance-2-0-260128", "dreamina-seedance-2-0-260128"},
+				{endpoint, "ep-overseas", "dreamina-seedance-2-5-260628"},
+				{future, future, "doubao-seedance-2-0-260128"},
+				{future + "-enhance", future, "doubao-seedance-2-0-260128-enhance"},
+				{plain, plain, "doubao-seedance-2-0-260128"},
+				{short, "Dreamina-SEEDANCE-next", "doubao-seedance-2-0-260128"},
+				{short + "-enhance", "Dreamina-SEEDANCE-next", "doubao-seedance-2-0-260128-enhance"},
+				{"intl/SeeDANCE-Next", "intl/SeeDANCE-Next", "doubao-seedance-2-0-260128"},
+			} {
+				target, ok := model.ResolveTaskModelAlias(generation, tc.name)
+				require.True(t, ok, tc.name)
+				assert.True(t, target.SeedanceFamily)
+				assert.Equal(t, tc.profile, target.Declared)
+				assert.Equal(t, tc.upstream, target.Mapped)
+				for _, path := range []string{"/v1/videos", "/v1/responses"} {
+					pin, ok := lookupTaskPluginEndpoint(generation, http.MethodPost, path, tc.name)
+					require.True(t, ok, "%s %s", path, tc.name)
+					assert.Equal(t, tc.name, pin.Model)
+					assert.Equal(t, tc.upstream, pin.MappedModel)
+					require.Len(t, pin.Candidates, 1)
+					assert.Equal(t, "doubao", pin.Plugin.Meta.Key)
+				}
+				_, ok = lookupTaskPluginEndpoint(generation, http.MethodPost, "/v1/images/generations", tc.name)
+				assert.False(t, ok)
+			}
+			for _, unknown := range []string{"old-legacy", "doubao-seedance-unlisted", "doubao-seedance-unbound", "doubao-seedance-other", plain + "-enhance"} {
+				_, ok := lookupTaskPluginEndpoint(generation, http.MethodPost, "/v1/videos", unknown)
+				assert.False(t, ok, unknown)
+			}
+			plugin, ok := generation.Get("doubao")
+			require.True(t, ok)
+			for _, ch := range []model.Channel{
+				{Type: constant.ChannelTypeDoubaoVideo, Models: "intl-SeeDANCE", ModelMapping: common.GetPointer(`{"intl-SeeDANCE":"mid","mid":"intl-SeeDANCE"}`)},
+				{Type: constant.ChannelTypeDoubaoVideo, Models: "intl-SeeDANCE", ModelMapping: common.GetPointer(`{"intl-SeeDANCE":"doubao-seedream-5-0-lite-260128"}`)},
+				{Type: constant.ChannelTypeDoubaoVideo, Models: short, ModelMapping: common.GetPointer(`{"overseas-video-pro":"dreamina-seedance-example"}`), Setting: common.GetPointer(`{"video_upstream_protocol":"openai_video"}`)},
+			} {
+				require.Error(t, ch.ValidateSeedanceV3())
+			}
+			assert.Equal(t, "dreamina-seedance-2-5-260628", model.SeedanceVideoProfileModel(plugin, endpoint, "ep-overseas"))
+			assert.Equal(t, "doubao-seedance-2-0-fast-260128", model.SeedanceVideoProfileModel(plugin, "doubao-seedance-2.0-fast-partner", "ep-fast"))
+			assert.Equal(t, "doubao-seedance-2-0-mini-260615", model.SeedanceVideoProfileModel(plugin, endpoint, "doubao-seedance-2-0-mini-260615"))
+			assert.Empty(t, model.SeedanceVideoProfileModel(plugin, future, "ep-future"))
+			assert.Empty(t, model.SeedanceVideoProfileModel(plugin, future+"-enhance", "ep-future"))
+			router := sharedTaskPluginRouteRouter(t, plugin)
+			recorder := performSharedRouteRequest(router, http.MethodPost, "/api/v3/contents/generations/tasks", `{"model":"doubao-seedance-future","content":[{"type":"text","text":"test"}]}`)
+			require.Equal(t, http.StatusAccepted, recorder.Code, recorder.Body.String())
+			assert.Contains(t, recorder.Body.String(), `"model":"doubao-seedance-future"`)
+			shared := gin.New()
+			shared.POST("/v1/responses", func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, "seedance-family-test")
+				common.SetContextKey(c, constant.ContextKeyUserId, 7)
+			}, RouteTaskPluginEndpoint(), PrepareTaskPluginEndpoint(), Distribute(), func(c *gin.Context) {
+				assert.Equal(t, "doubao", c.GetString("task_plugin_key"))
+				assert.Equal(t, constant.ChannelTypeDoubaoVideo, common.GetContextKeyInt(c, constant.ContextKeyChannelType))
+				c.Status(http.StatusNoContent)
+			})
+			response := performSharedRouteRequest(shared, http.MethodPost, "/v1/responses", `{"model":"doubao-seedance-2.0-byteplus","input":"test"}`)
+			require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("type = ?", constant.ChannelTypeNewAPI).
+				Update("setting", `{"task_extend_plugin_keys":["doubao"]}`).Error)
+			require.NoError(t, model.DB.Create(&model.Channel{Type: constant.ChannelTypeVolcEngine, Status: common.ChannelStatusEnabled, Key: "test",
+				Models: endpoint, ModelMapping: common.GetPointer(`{"doubao-seedance-2.5-byteplus":"ep-secondary"}`)}).Error)
+			model.InitChannelCache()
+			_, ok = lookupTaskPluginEndpoint(generation, http.MethodPost, "/v1/videos", future+"-enhance")
+			assert.False(t, ok)
+			_, ok = lookupTaskPluginEndpoint(generation, http.MethodPost, "/v1/videos", future)
+			assert.True(t, ok)
+			target, ok := model.ResolveTaskModelAlias(generation, endpoint)
+			require.True(t, ok)
+			assert.Empty(t, target.Mapped)
+			pin, ok := lookupTaskPluginEndpoint(generation, http.MethodPost, "/v1/videos", endpoint)
+			require.True(t, ok)
+			assert.Equal(t, endpoint, pin.MappedModel)
+		})
+	}
+}
+
 // A case variant or a channel alias of a declared model is matched on a
 // native path as on the host protocols: the task takes the declared spelling
 // or keeps the alias, and a rejection names the client's model.

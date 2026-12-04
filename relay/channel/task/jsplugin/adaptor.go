@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -138,7 +139,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					resolved, resolvedOK, requestBodyText := decoded.Result, decoded.Result != nil, decoded.RequestBodyText
 					kind, _ := resolved["kind"].(string)
 					resolvedModel, _ := resolved["model"].(string)
-					served, _, owned := model.ResolveTaskPluginModel(pinned.Generation, resolvedModel, a.plugin.Meta.Models)
+					served, _, owned := model.ResolveTaskPluginModel(pinned.Generation, resolvedModel, a.plugin.Meta.Models, a.plugin.Meta.Key)
 					if callErr != nil || !resolvedOK || kind != string(pluginruntime.RouteTypeSubmit) || !owned || served != c.GetString("resolved_task_model") {
 						return service.TaskErrorWrapperLocal(fmt.Errorf("final task plugin decoder rejected the pinned model"), "plugin_request_invalid", http.StatusBadRequest)
 					}
@@ -168,7 +169,15 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		// utils.fetch failures in the build hook name the host fetched: the
 		// channel base URL or one of the plugin's allowed hosts, which an
 		// installed plugin may point at private hosts.
-		taskErr := service.TaskErrorWrapper(err, "plugin_request_invalid", http.StatusBadRequest, append(common.UpstreamAddresses(c), a.plugin.Meta.AllowedHosts...)...)
+		status := http.StatusBadRequest
+		var messageID string
+		if a.seedanceVideoSubmit(info) {
+			status, messageID = service.SeedanceAssetErrorDetails(err)
+		}
+		taskErr := service.TaskErrorWrapper(err, "plugin_request_invalid", status, append(common.UpstreamAddresses(c), a.plugin.Meta.AllowedHosts...)...)
+		if messageID != "" {
+			taskErr.Message = i18n.T(c, messageID)
+		}
 		taskErr.LocalError = true
 		return taskErr
 	}
@@ -1336,6 +1345,9 @@ func (a *TaskAdaptor) queryContext(task *model.Task, key, baseURL, proxy string)
 		ctx["action"] = constant.NormalizeTaskAction(task.Action)
 		ctx["model"] = originModel
 		ctx["upstreamModel"] = upstreamModel
+		if profile := model.SeedanceVideoProfileModel(a.plugin, originModel, upstreamModel); profile != "" {
+			ctx["seedanceProfileModel"] = profile
+		}
 		if len(task.Data) > 0 {
 			var data any
 			if err := common.Unmarshal(task.Data, &data); err != nil {
@@ -1470,6 +1482,10 @@ func (a *TaskAdaptor) buildSubmit(c *gin.Context, info *relaycommon.RelayInfo) (
 	if a.submit != nil {
 		return a.submit, nil
 	}
+	seedanceVideo := a.seedanceVideoSubmit(info)
+	if seedanceVideo && !model.IsSeedanceV3Protocol(info.ChannelSetting) {
+		return nil, errors.New("Seedance video generation requires the ModelArk V3 protocol")
+	}
 	if info.HasChannelMeta() {
 		if err := a.useFreshSubmitCredential(c, info); err != nil {
 			return nil, err
@@ -1521,6 +1537,11 @@ func (a *TaskAdaptor) buildSubmit(c *gin.Context, info *relaycommon.RelayInfo) (
 	if err = pluginruntime.ValidateRequestURL(descriptor.URL, info.ChannelBaseUrl, a.plugin.Meta.AllowedHosts); err != nil {
 		logger.LogDebug(c, "task_plugin subsystem=adaptor event=build_submit_failed plugin=%q stage=validate_url reason=url_not_allowed", a.plugin.Meta.Key)
 		return nil, err
+	}
+	if seedanceVideo || a.enhance != nil {
+		if err := validateSeedanceV3Descriptor(c, info, &descriptor); err != nil {
+			return nil, err
+		}
 	}
 	if descriptor.Action != "" {
 		info.Action = descriptor.Action
@@ -1674,6 +1695,9 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 	ctx["publicTaskId"] = info.PublicTaskID
 	ctx["model"] = info.OriginModelName
 	ctx["upstreamModel"] = info.UpstreamModelName
+	if profile := model.SeedanceVideoProfileModel(a.plugin, info.OriginModelName, info.UpstreamModelName); profile != "" {
+		ctx["seedanceProfileModel"] = profile
+	}
 	ctx["baseUrl"] = info.ChannelBaseUrl
 	ctx["userSetting"] = info.UserSetting
 	if err := a.applyUpstreamCredentials(ctx, info.ChannelType, info.ApiKey, info.ChannelSetting.Proxy); err != nil {
@@ -1724,7 +1748,7 @@ func (a *TaskAdaptor) usageRatios(ctx context.Context, models []string, hook str
 // hook result may be a host value, such as the request body, that must stay
 // unchanged.
 func (a *TaskAdaptor) validatedUsageRatios(facts map[string]any, models ...string) (map[string]any, map[string]float64, error) {
-	usageSchema, _ := a.plugin.Meta.UsageForModels(models...)
+	usageSchema := model.TaskUsageSchema(a.plugin, models...)
 	validated := make(map[string]any, len(facts))
 	ratios := make(map[string]float64)
 	for key, value := range facts {
@@ -1767,7 +1791,7 @@ func (a *TaskAdaptor) validatedUsageRatios(facts map[string]any, models ...strin
 }
 
 func (a *TaskAdaptor) validatedCompletionUsageFacts(facts any, models ...string) (map[string]any, error) {
-	usageSchema, _ := a.plugin.Meta.UsageForModels(models...)
+	usageSchema := model.TaskUsageSchema(a.plugin, models...)
 	if facts == nil {
 		return nil, nil
 	}

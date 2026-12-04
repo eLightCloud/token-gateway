@@ -36,10 +36,12 @@ import {
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
   buildSettingJSON,
+  channelFormSchemaWithModels,
   channelFormSchema,
   transformChannelToFormDefaults,
   type ChannelFormValues,
 } from '../../lib/channel-form'
+import { seedanceSourceChoices } from '../../lib/video-enhance'
 import type { Channel } from '../../types'
 import { VideoEnhanceFields } from '../drawers/video-enhance-fields'
 import { VideoUpstreamFields } from '../drawers/video-upstream-fields'
@@ -59,7 +61,8 @@ function EnhancementForm(props: {
   enabled?: boolean
   plugin?: string
   models?: string
-  supplier?: 'volcengine' | 'runyyitd' | ''
+  mapping?: string
+  supplier?: NonNullable<ChannelFormValues['video_enhance']>['supplier']
   onSave?: (values: ChannelFormValues) => void
 }) {
   const form = useForm<ChannelFormValues>({
@@ -70,6 +73,7 @@ function EnhancementForm(props: {
       type: props.type ?? 54,
       task_plugin_key: props.plugin,
       models: props.models ?? 'doubao-seedance-2-0-mini-260615',
+      model_mapping: props.mapping,
       video_enhance: {
         enabled: props.enabled ?? false,
         supplier: props.supplier ?? 'volcengine',
@@ -122,7 +126,7 @@ test('enabling enhancement keeps the base model and shows its derived alias', ()
   ).toBeVisible()
 })
 
-test('channel previews include every enhancement model published by the plugin', () => {
+test('channel previews derive one enhancement per selected Seedance base including overseas aliases', () => {
   const plugin: {
     extendSeedanceEnhanceMetadata: (meta: {
       models: string[]
@@ -139,19 +143,33 @@ test('channel previews include every enhancement model published by the plugin',
   }
   plugin.extendSeedanceEnhanceMetadata(meta)
   expect(meta.models.length).toBeGreaterThan(0)
-  const baseModels = meta.models.map((name) => name.replace(/-enhance$/, ''))
+  const baseModels = [
+    ...meta.models.map((name) => name.replace(/-enhance$/, '')),
+    'doubao-seedance-1-5-pro-250528',
+    'doubao-seedance-2.0-byteplus',
+    'doubao-seedance-2.5-byteplus',
+    'doubao-seedance-2-6-future',
+    'doubao-seedance-',
+    'Vendor-SEEdance-Intl',
+    'overseas-pro',
+  ]
   render(
     <EnhancementForm
       enabled
       models={[
         ...baseModels,
-        'doubao-seedance-1-5-pro-250528',
+        ...meta.models,
+        'doubao-seedance-2.0-byteplus',
+        'doubao-seedance-2.5-byteplus-enhance-enhance',
         'sd-2-mini',
-        'doubao-seedance-2-6-future',
       ].join(',')}
+      mapping={JSON.stringify({
+        'overseas-pro': 'regional-alias',
+        'regional-alias': 'Exact-Seedance-ID',
+      })}
     />
   )
-  expect(screen.getAllByRole('listitem')).toHaveLength(meta.models.length)
+  expect(screen.getAllByRole('listitem')).toHaveLength(baseModels.length)
   for (const base of baseModels) {
     expect(screen.getByText(`${base} → ${base}-enhance`)).toBeInTheDocument()
   }
@@ -168,6 +186,22 @@ test('a locked channel cannot toggle enhancement', () => {
   expect(
     screen.getByRole('combobox', { name: 'Channel video generation supplier' })
   ).toBeDisabled()
+})
+
+test('channel source selection excludes reserved variants and keeps unrelated models', () => {
+  const models = [
+    'short',
+    'short-enhance',
+    'short-ENHANCE-enhance',
+    'vendor-Seedance',
+    'vendor-Seedance-enhance',
+    'image-enhance',
+  ]
+  expect(seedanceSourceChoices(models, '{"short":"Vendor-Seedance"}')).toEqual([
+    'short',
+    'vendor-Seedance',
+    'image-enhance',
+  ])
 })
 
 test('a task-plugin channel bound to another plugin does not offer Seedance enhancement', () => {
@@ -251,7 +285,7 @@ test('a stored Runy supplier survives disabling, reopening and re-enabling enhan
   })
 })
 
-test('a legacy channel can select its supplier once and save enhancement without a second selector', async () => {
+test('a legacy channel can select BytePlus once and save enhancement without a second selector', async () => {
   const user = userEvent.setup()
   const save = vi.fn()
   render(<EnhancementForm enabled supplier='' onSave={save} />)
@@ -267,11 +301,11 @@ test('a legacy channel can select its supplier once and save enhancement without
   expect(supplier).toHaveAttribute('aria-invalid', 'true')
   expect(save).not.toHaveBeenCalled()
   await user.click(supplier)
-  await user.click(screen.getByRole('option', { name: 'runyyitd' }))
+  await user.click(screen.getByRole('option', { name: 'BytePlus' }))
   await user.click(screen.getByRole('button', { name: 'Save channel' }))
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({
-      video_enhance: { enabled: true, supplier: 'runyyitd' },
+      video_enhance: { enabled: true, supplier: 'byteplus' },
     })
   )
   expect(
@@ -286,7 +320,7 @@ test('a legacy channel can select its supplier once and save enhancement without
   ).toBeNull()
   expect(
     screen.getByText(
-      'Generation uses this channel (runyyitd); enhancement uses MediaKit.'
+      'Generation uses this channel (BytePlus); enhancement uses MediaKit.'
     )
   ).toBeVisible()
 })
@@ -332,21 +366,49 @@ test('the missing supplier validation is localized when switching to Chinese', a
   }
 })
 
-test('Volcengine enhancement rejects the Videos protocol before submission', () => {
-  const result = channelFormSchema.safeParse({
-    ...CHANNEL_FORM_DEFAULT_VALUES,
-    name: 'Volcengine',
-    type: 54,
-    models: 'doubao-seedance-2-0-260128',
-    video_enhance: { enabled: true, supplier: 'volcengine' },
-    video_upstream_protocol: 'openai_video',
-  })
-  expect(result.success).toBe(false)
-  if (!result.success) {
-    expect(result.error.issues).toContainEqual(
-      expect.objectContaining({ path: ['video_upstream_protocol'] })
-    )
+test.each(['volcengine', 'byteplus', 'runyyitd'])(
+  '%s enhancement rejects the Videos protocol before submission',
+  (supplier) => {
+    const result = channelFormSchema.safeParse({
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      name: 'Volcengine',
+      type: 54,
+      models: 'doubao-seedance-2-0-260128',
+      video_enhance: { enabled: true, supplier },
+      video_upstream_protocol: 'openai_video',
+    })
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues).toContainEqual(
+        expect.objectContaining({ path: ['video_upstream_protocol'] })
+      )
+    }
   }
+)
+
+test('a short mapped name needs V3 even without enhancement and a mapped image cannot supply video', () => {
+  const draft = {
+    ...CHANNEL_FORM_DEFAULT_VALUES,
+    type: 54,
+    name: 'Overseas',
+    models: 'short',
+    model_mapping: JSON.stringify({ short: 'Provider-Seedance' }),
+    video_upstream_protocol: 'openai_video',
+  }
+  const protocol = channelFormSchema.safeParse(draft)
+  expect(protocol.error?.issues.map((issue) => issue.path)).toContainEqual([
+    'video_upstream_protocol',
+  ])
+  const schema = channelFormSchemaWithModels(new Set(['known-image']))
+  const image = schema.safeParse({
+    ...draft,
+    models: 'Provider-Seedance',
+    model_mapping: JSON.stringify({ 'Provider-Seedance': 'Known-Image' }),
+    video_upstream_protocol: 'ark',
+  })
+  expect(image.error?.issues.map((issue) => issue.path)).toContainEqual([
+    'model_mapping',
+  ])
 })
 
 test('ordinary and unrelated channels do not require enhancement supplier metadata', () => {
@@ -380,9 +442,16 @@ test('derived model display follows the toggle and base model selection without 
         base,
         ` ${base} `,
         'custom-model',
-        'doubao-seedance-1-5-pro-250528',
+        'short-alias',
+        'loop-seedance',
         `${base}-enhance`,
       ]}
+      mapping={JSON.stringify({
+        'short-alias': 'mid-Seedance',
+        'mid-Seedance': 'ep-other',
+        'loop-seedance': 'next',
+        next: 'loop-seedance',
+      })}
       enabled
     />
   )
@@ -394,6 +463,6 @@ test('derived model display follows the toggle and base model selection without 
   expect(region.getByRole('button', { name: 'Copy model name' })).toBeEnabled()
   view.rerender(<VideoEnhanceModels models={[]} enabled />)
   expect(screen.getByRole('status')).toHaveTextContent(
-    'Add a supported Seedance 2.0 or 2.5 base model to publish enhancement models.'
+    'Use a ModelArk V3 channel and select a base model whose name or mapped target contains seedance.'
   )
 })

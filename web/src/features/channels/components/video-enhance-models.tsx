@@ -21,15 +21,21 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { Badge } from '@/components/ui/badge'
 
-import { getVideoEnhanceBaseModels } from '../lib/video-enhance'
+import { projectSeedanceModels } from '../lib/video-enhance'
 
 export function VideoEnhanceModels(props: {
   models: readonly string[]
+  mapping?: string
+  incompatibleModels?: ReadonlySet<string>
   enabled: boolean
 }) {
   const { t } = useTranslation()
   if (!props.enabled) return null
-  const models = getVideoEnhanceBaseModels(props.models)
+  const { bases: models } = projectSeedanceModels(
+    props.models,
+    props.mapping,
+    props.incompatibleModels
+  )
   return (
     <section
       aria-label={t('Enhancement models')}
@@ -66,7 +72,7 @@ export function VideoEnhanceModels(props: {
       ) : (
         <p role='status' className='text-muted-foreground text-xs'>
           {t(
-            'Add a supported Seedance 2.0 or 2.5 base model to publish enhancement models.'
+            'Use a ModelArk V3 channel and select a base model whose name or mapped target contains seedance.'
           )}
         </p>
       )}

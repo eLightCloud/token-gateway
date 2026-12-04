@@ -42,11 +42,7 @@ type SeedanceSourceResult struct {
 type SeedanceSourceFetcher func(context.Context) (*SeedanceSourceResult, error)
 
 func IsSeedanceEnhanceTask(task *model.Task) bool {
-	if task == nil {
-		return false
-	}
-	_, ok := seedanceenhance.BaseModel(task.Properties.OriginModelName)
-	return task.Platform == "doubao" && ok
+	return task.IsSeedanceEnhanceTask()
 }
 
 func SeedanceTaskState(task *model.Task) (SeedanceEnhanceState, error) {
