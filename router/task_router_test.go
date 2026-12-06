@@ -36,10 +36,15 @@ func TestSetTaskRouterRegistersWithoutConflict(t *testing.T) {
 	require.NotPanics(t, func() { SetTaskRouter(engine) })
 
 	routes := engine.Routes()
-	require.Len(t, routes, 5)
+	require.Len(t, routes, 10)
 	actual := make(map[string]struct{}, len(routes))
 	for _, route := range routes {
 		actual[route.Method+" "+route.Path] = struct{}{}
+	}
+	assert.Contains(t, actual, http.MethodPost+" /v1/seedance/assets")
+	assert.Contains(t, actual, http.MethodGet+" /v1/seedance/assets")
+	for _, method := range []string{http.MethodGet, http.MethodPatch, http.MethodDelete} {
+		assert.Contains(t, actual, method+" /v1/seedance/assets/:asset_id")
 	}
 	assert.Contains(t, actual, http.MethodPost+" /v1/tasks/:key")
 	assert.Contains(t, actual, http.MethodGet+" /v1/tasks/:key")
