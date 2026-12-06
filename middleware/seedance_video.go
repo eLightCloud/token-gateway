@@ -51,6 +51,18 @@ func constrainSeedanceVideo(c *gin.Context, name string) error {
 		}
 		request = body
 	}
+	// A video channel override does not grant the token permission to use a
+	// model or channel through someone's asset. Check the pin's full scope
+	// before looking up the owner; ordinary video overrides retain their policy.
+	if pin, pinned, _ := constraints.ResolvedPin(); pinned {
+		usesAsset, err := service.SeedanceRequestContainsAsset(request)
+		if err != nil || !usesAsset {
+			return err
+		}
+		if _, err := SelectSeedanceAssetChannel(c, name, "", pin.ChannelId); err != nil {
+			return err
+		}
+	}
 	id, err := service.SeedanceRequestAssetChannel(c, request)
 	if err == nil && id != 0 {
 		constraints.AddFilter(dto.ChannelFilter{Kind: dto.FilterSeedanceAsset, AllowedChannelIDs: []int{id}})

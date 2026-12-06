@@ -23,6 +23,8 @@ const (
 	MsgRateLimitTotalReached = "rate_limit.total_reached"
 
 	MsgSeedanceAssetInvalidRequest     = "asset.invalid_request"
+	MsgSeedanceAssetModelRequired      = "asset.model_required"
+	MsgSeedanceAssetAccessDenied       = "asset.access_denied"
 	MsgSeedanceAssetNotFound           = "asset.not_found"
 	MsgSeedanceAssetNotActive          = "asset.not_active"
 	MsgSeedanceAssetChannelMismatch    = "asset.channel_mismatch"

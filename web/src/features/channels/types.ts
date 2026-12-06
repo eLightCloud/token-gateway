@@ -127,6 +127,7 @@ export interface ChannelSettings {
   http2_connection_shards?: number
   video_enhance?: VideoEnhanceConfig
   video_upstream_protocol?: 'ark' | 'openai_video' | string
+  seedance_asset_protocol?: '' | 'kopix' | 'disabled'
   video_upstream_profile?:
     | 'standard'
     | 'seedance_codeyy'

@@ -94,6 +94,7 @@ const CONFIGURATION_BLOCKS = {
       'tls_insecure_skip_verify',
       'video_enhance',
       'video_upstream_protocol',
+      'seedance_asset_protocol',
       'video_upstream_profile',
       'disable_task_polling_sleep',
     ],
@@ -196,6 +197,7 @@ export function getChannelConfigurationState(
           (values.type === 14 && values.claude_beta_query)))
     ),
     extraSettings: Boolean(
+      values.seedance_asset_protocol ||
       values.video_enhance?.enabled ||
       values.video_enhance?.supplier ||
       values.proxy?.trim() ||

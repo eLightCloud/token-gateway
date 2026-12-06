@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -204,7 +205,7 @@ func TestSeedanceArkOwnedAssetSubmission(t *testing.T) {
 	const submitPath = "/doubao/api/v3/contents/generations/tasks"
 	h := newRelayHarness(t)
 	db := model.DB
-	require.NoError(t, db.AutoMigrate(&model.SeedanceEnhanceConfig{}, &model.SeedanceAssetLibrary{}, &model.SeedanceAsset{}, &model.ChannelBillAttempt{}))
+	require.NoError(t, db.AutoMigrate(&model.SeedanceEnhanceConfig{}, &model.SeedanceChannelAssetGroup{}, &model.SeedanceAsset{}, &model.ChannelBillAttempt{}))
 	prices := ratio_setting.ModelPrice2JSONString()
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+alias+`":0.01}`))
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(prices)) })
@@ -225,15 +226,15 @@ func TestSeedanceArkOwnedAssetSubmission(t *testing.T) {
 	channel := h.newChannel(constant.ChannelTypeDoubaoVideo, "library-key")
 	channel.Models, channel.BaseURL = alias, &vendor.URL
 	channel.ModelMapping = common.GetPointer(`{"` + alias + `":"` + upstreamModel + `"}`)
-	channel.SetSetting(dto.ChannelSettings{TLSInsecureSkipVerify: true})
+	channel.SetSetting(dto.ChannelSettings{TLSInsecureSkipVerify: true, SeedanceAssetProtocol: "kopix"})
 	h.install(t, channel)
-	_, err := model.ConfigureSeedanceAssetLibrary(t.Context(), channel.Id, "default")
+	_, err := model.EnsureSeedanceChannelAssetGroup(t.Context(), channel.Id, "default", "kopix", model.SeedanceAssetChannelVersion(channel), false, func(context.Context, *model.SeedanceChannelAssetGroup) (string, error) {
+		return "vendor-group", nil
+	})
 	require.NoError(t, err)
-	_, err = model.BindSeedanceAssetGroup(t.Context(), channel.Id, "default", "vendor-group")
+	own, err := model.CreateSeedanceAsset(t.Context(), h.userID, channel.Id, "vendor-image", "reference", "Image", "Active")
 	require.NoError(t, err)
-	own, err := model.CreateSeedanceAsset(t.Context(), h.userID, "vendor-image", "reference", "Image", "Active")
-	require.NoError(t, err)
-	foreign, err := model.CreateSeedanceAsset(t.Context(), h.userID+1, "other-image", "private", "Image", "Active")
+	foreign, err := model.CreateSeedanceAsset(t.Context(), h.userID+1, channel.Id, "other-image", "private", "Image", "Active")
 	require.NoError(t, err)
 
 	// Count writes as well as the net charge so a reserve followed by a refund
@@ -279,12 +280,22 @@ func TestSeedanceArkOwnedAssetSubmission(t *testing.T) {
 		require.Equal(t, status, rec.Code, rec.Body.String())
 		assert.Equal(t, message, gjson.Get(rec.Body.String(), "error.message").String())
 	}
-	pending, err := model.CreateSeedanceAsset(t.Context(), h.userID, "vendor-pending", "reference", "Image", "Processing")
+	pending, err := model.CreateSeedanceAsset(t.Context(), h.userID, channel.Id, "vendor-pending", "reference", "Image", "Processing")
 	require.NoError(t, err)
 	assertRejection(foreign.PublicID, "en", http.StatusNotFound, "Asset was not found.")
 	assertRejection(foreign.PublicID, "zh-CN", http.StatusNotFound, "未找到素材。")
 	assertRejection("ast_00000000000000000000000000000000", "zh-CN", http.StatusNotFound, "未找到素材。")
 	assertRejection(pending.PublicID, "zh-TW", http.StatusConflict, "素材尚未就緒，暫時無法用於影片生成。")
+	// A token with a channel override must pass the model grant before it
+	// can even observe whether a guessed asset belongs to the caller.
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", h.userID).Update("role", common.RoleAdminUser).Error)
+	require.NoError(t, db.Create(&model.Token{UserId: h.userID, Key: "assetpin", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "another-model"}).Error)
+	pinned := httptest.NewRequest(http.MethodPost, submitPath, strings.NewReader(submitBody(foreign.PublicID)))
+	pinned.Header.Set("Authorization", fmt.Sprintf("Bearer assetpin-%d", channel.Id))
+	pinned.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, pinned)
+	require.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
 	// Keep the model routable, but only through another provider account.
 	other := h.newChannel(constant.ChannelTypeDoubaoVideo, "other-account-key")
 	other.Models, other.BaseURL, other.ModelMapping, other.Setting = alias, &vendor.URL, channel.ModelMapping, channel.Setting

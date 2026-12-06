@@ -52,6 +52,9 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	for _, route := range channelPermissionRoutes {
 		handlePermissionRoute(channelRoute, route.method, route.path, route.permission, route.handler)
 	}
+	handlePermissionRoute(channelRoute, http.MethodGet, "/:id/seedance_assets", authz.ChannelRead, controller.ChannelSeedanceAssets)
+	handlePermissionRoute(channelRoute, http.MethodPost, "/:id/seedance_assets/retry", authz.ChannelOperate,
+		middleware.SessionCookieOriginGuard(), controller.ChannelSeedanceAssets)
 }
 
 var channelPermissionRoutes = []permissionRoute{

@@ -86,6 +86,19 @@ describe('video upstream channel settings', () => {
     expect(json.video_upstream_profile).toBeUndefined()
   })
 
+  test('asset protocol survives channel edits and can be reset to automatic', () => {
+    const values = transformChannelToFormDefaults(
+      doubaoChannel({ seedance_asset_protocol: 'kopix' })
+    )
+    expect(values.seedance_asset_protocol).toBe('kopix')
+    expect(JSON.parse(buildSettingJSON(values)).seedance_asset_protocol).toBe(
+      'kopix'
+    )
+    expect(
+      JSON.parse(buildSettingJSON({ ...values, seedance_asset_protocol: '' }))
+    ).not.toHaveProperty('seedance_asset_protocol')
+  })
+
   test('a profile without the openai_video protocol is rejected', () => {
     const result = channelFormSchema.safeParse({
       ...CHANNEL_FORM_DEFAULT_VALUES,

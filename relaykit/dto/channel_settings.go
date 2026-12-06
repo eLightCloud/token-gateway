@@ -35,6 +35,8 @@ type ChannelSettings struct {
 	// rejected at save time. The executing plugin pins the resolved value on
 	// each task so later channel edits never reinterpret existing tasks.
 	VideoUpstreamProtocol string `json:"video_upstream_protocol,omitempty"`
+	// Empty enables automatic discovery for known Seedance material providers.
+	SeedanceAssetProtocol string `json:"seedance_asset_protocol,omitempty"`
 	// VideoUpstreamProfile selects the vendor extension contract on top of the
 	// openai_video protocol. Empty and "standard" mean the standard Videos
 	// contract; "seedance_codeyy" and "seedance_zapgogo" are the two documented

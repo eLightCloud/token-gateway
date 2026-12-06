@@ -298,6 +298,7 @@ const channelFieldsSchema = z
       })
       .optional(),
     video_upstream_protocol: z.enum(['ark', 'openai_video']).optional(),
+    seedance_asset_protocol: z.enum(['', 'kopix', 'disabled']).optional(),
     video_upstream_profile: z
       .enum(['standard', 'seedance_codeyy', 'seedance_zapgogo'])
       .optional(),
@@ -529,6 +530,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   http2_connection_shards: 1,
   video_enhance: readVideoEnhanceConfig(undefined),
   video_upstream_protocol: 'ark',
+  seedance_asset_protocol: '',
   video_upstream_profile: 'standard',
   tls_insecure_skip_verify: false,
   pass_through_body_enabled: false,
@@ -584,6 +586,7 @@ export function transformChannelToFormDefaults(
     http2_connection_shards: 1,
     video_enhance: readVideoEnhanceConfig(undefined),
     video_upstream_protocol: 'ark' as 'ark' | 'openai_video',
+    seedance_asset_protocol: '' as '' | 'kopix' | 'disabled',
     video_upstream_profile: 'standard' as
       | 'standard'
       | 'seedance_codeyy'
@@ -623,6 +626,11 @@ export function transformChannelToFormDefaults(
         video_upstream_profile: normalizeVideoUpstreamProfile(
           parsed.video_upstream_profile
         ),
+        seedance_asset_protocol:
+          parsed.seedance_asset_protocol === 'kopix' ||
+          parsed.seedance_asset_protocol === 'disabled'
+            ? parsed.seedance_asset_protocol
+            : '',
         tls_insecure_skip_verify: parsed.tls_insecure_skip_verify === true,
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
         responses_websocket_enabled:
@@ -820,6 +828,9 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     formData.video_upstream_protocol === 'openai_video'
       ? 'openai_video'
       : undefined
+  if (formData.seedance_asset_protocol) {
+    settingObj.seedance_asset_protocol = formData.seedance_asset_protocol
+  }
   if (videoProtocol) {
     settingObj.video_upstream_protocol = videoProtocol
     const videoProfile = normalizeVideoUpstreamProfile(

@@ -19,8 +19,7 @@ var (
 	ErrSeedanceAssetDeleteUnconfirmed = errors.New("Seedance asset deletion is unconfirmed")
 )
 
-// A fixed primary key binds the whole installation to one account and project.
-// Channel keys can rotate independently; no credentials are stored here.
+// Old installations stored one group for the whole site. Read only during migration.
 type SeedanceAssetLibrary struct {
 	ID        uint   `gorm:"primaryKey;autoIncrement:false" json:"-"`
 	ChannelID int    `gorm:"not null" json:"channel_id"`
@@ -28,69 +27,15 @@ type SeedanceAssetLibrary struct {
 	GroupID   string `gorm:"size:255;not null" json:"-"`
 }
 
-func GetSeedanceAssetLibrary(ctx context.Context) (*SeedanceAssetLibrary, error) {
-	var library SeedanceAssetLibrary
-	err := DB.WithContext(ctx).First(&library, 1).Error
-	return &library, err
-}
-
-func ConfigureSeedanceAssetLibrary(ctx context.Context, channelID int, project string) (*SeedanceAssetLibrary, error) {
-	project = strings.TrimSpace(project)
-	if channelID <= 0 || project == "" || len(project) > 191 {
-		return nil, errors.New("invalid Seedance asset library account or project")
-	}
-	library := SeedanceAssetLibrary{ID: 1, ChannelID: channelID, Project: project}
-	if err := DB.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&library).Error; err != nil {
-		return nil, err
-	}
-	current, err := GetSeedanceAssetLibrary(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if current.ChannelID != channelID || current.Project != project {
-		return nil, ErrSeedanceAssetConflict
-	}
-	return current, nil
-}
-
-// BindSeedanceAssetGroup publishes the provider's idempotently created group.
-// Concurrent initializers must agree on its ID before any assets can be used.
-func BindSeedanceAssetGroup(ctx context.Context, channelID int, project, groupID string) (*SeedanceAssetLibrary, error) {
-	groupID = strings.TrimSpace(groupID)
-	if groupID == "" || len(groupID) > 255 {
-		return nil, errors.New("invalid Seedance asset group ID")
-	}
-	current, err := GetSeedanceAssetLibrary(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if current.ChannelID != channelID || current.Project != project {
-		return nil, ErrSeedanceAssetConflict
-	}
-	if current.GroupID == "" {
-		err = DB.WithContext(ctx).Model(&SeedanceAssetLibrary{}).Where("id = ? AND group_id = ?", 1, "").Update("group_id", groupID).Error
-		if err != nil {
-			return nil, err
-		}
-		current, err = GetSeedanceAssetLibrary(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if current.GroupID != groupID {
-		return nil, ErrSeedanceAssetConflict
-	}
-	return current, nil
-}
-
 type SeedanceAsset struct {
 	ID         int64  `gorm:"primaryKey" json:"-"`
 	PublicID   string `gorm:"size:36;uniqueIndex;not null" json:"id"`
+	ChannelID  int    `gorm:"not null;uniqueIndex:,composite:channel_upstream,priority:1" json:"-"`
 	UserID     int    `gorm:"index;not null" json:"-"`
 	UpstreamID string `gorm:"size:255;not null" json:"-"`
 	// Use provider ID bytes for identity across database collations and keep
 	// the unique index within the key length supported by older MySQL setups.
-	UpstreamHash   string `gorm:"size:64;uniqueIndex;not null" json:"-"`
+	UpstreamHash   string `gorm:"size:64;uniqueIndex:,composite:channel_upstream,priority:2;not null" json:"-"`
 	Name           string `gorm:"type:text;not null" json:"name"`
 	AssetType      string `gorm:"size:16;not null" json:"asset_type"`
 	Status         string `gorm:"size:16;not null" json:"status"`
@@ -109,11 +54,11 @@ func ValidSeedanceAssetType(assetType string) bool {
 	return assetType == "Image" || assetType == "Video" || assetType == "Audio"
 }
 
-func CreateSeedanceAsset(ctx context.Context, userID int, upstreamID, name, assetType, status string) (*SeedanceAsset, error) {
-	if userID <= 0 || strings.TrimSpace(upstreamID) == "" || len(upstreamID) > 255 || !ValidSeedanceAssetType(assetType) || !ValidSeedanceAssetStatus(status) {
+func CreateSeedanceAsset(ctx context.Context, userID, channelID int, upstreamID, name, assetType, status string) (*SeedanceAsset, error) {
+	if userID <= 0 || channelID <= 0 || strings.TrimSpace(upstreamID) == "" || len(upstreamID) > 255 || !ValidSeedanceAssetType(assetType) || !ValidSeedanceAssetStatus(status) {
 		return nil, errors.New("invalid Seedance asset")
 	}
-	library, err := GetSeedanceAssetLibrary(ctx)
+	library, err := GetSeedanceChannelAssetGroup(ctx, channelID)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +66,7 @@ func CreateSeedanceAsset(ctx context.Context, userID int, upstreamID, name, asse
 		return nil, ErrSeedanceAssetConflict
 	}
 	digest := sha256.Sum256([]byte(upstreamID))
-	asset := SeedanceAsset{PublicID: "ast_" + common.GetUUID(), UserID: userID, UpstreamID: upstreamID, UpstreamHash: hex.EncodeToString(digest[:]), Name: name, AssetType: assetType, Status: status}
+	asset := SeedanceAsset{PublicID: "ast_" + common.GetUUID(), ChannelID: channelID, UserID: userID, UpstreamID: upstreamID, UpstreamHash: hex.EncodeToString(digest[:]), Name: name, AssetType: assetType, Status: status}
 	db := DB.WithContext(ctx)
 	if err = db.Clauses(clause.OnConflict{DoNothing: true}).Create(&asset).Error; err != nil {
 		return nil, err
@@ -129,7 +74,7 @@ func CreateSeedanceAsset(ctx context.Context, userID int, upstreamID, name, asse
 	// A retry can observe an insert previously committed for the same owner.
 	// Compare the stored identity even on MySQL DSNs using clientFoundRows.
 	var existing SeedanceAsset
-	if err = db.Where("upstream_hash = ?", asset.UpstreamHash).First(&existing).Error; err != nil {
+	if err = db.Where("channel_id = ? AND upstream_hash = ?", channelID, asset.UpstreamHash).First(&existing).Error; err != nil {
 		return nil, err
 	}
 	if existing.UserID != userID || existing.UpstreamID != upstreamID || (existing.Operation != "" && existing.Operation != "update") {

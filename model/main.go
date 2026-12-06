@@ -213,6 +213,9 @@ func InitDB() (err error) {
 		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
 
 		if !common.IsMasterNode {
+			if err := checkSeedanceAssetSchema(DB); err != nil {
+				return err
+			}
 			// Only the master node migrates. A node that cannot read the deadline
 			// keeps rejecting legacy access tokens instead of refusing to start.
 			if err := EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()); err != nil {
@@ -392,8 +395,6 @@ func migrateDB() error {
 		&SeedanceEnhanceConfig{},
 		&SeedanceEnhanceExecution{},
 		&SeedanceEnhanceAttempt{},
-		&SeedanceAssetLibrary{},
-		&SeedanceAsset{},
 		&UserQuotaAdjustment{},
 		&UserQuotaAdjustmentLegacyFact{},
 		&UserSession{},
@@ -437,6 +438,9 @@ func migrateDB() error {
 		&VantageServiceOperation{},
 	)
 	if err != nil {
+		return err
+	}
+	if err := migrateSeedanceAssetChannels(DB); err != nil {
 		return err
 	}
 	if err := seedChannelBillPublishedQuotaBasis(DB); err != nil {

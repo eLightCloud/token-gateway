@@ -86,25 +86,40 @@ func mayContainSeedanceAsset(v any) bool {
 	return false
 }
 
-func seedanceRequestAssets(c *gin.Context, request any, channelID int, rewrite bool) (any, int, error) {
+func seedanceWireReferences(request any) (json.RawMessage, []seedanceAssetReference, error) {
 	if !mayContainSeedanceAsset(request) {
-		return request, 0, nil
+		return nil, nil, nil
 	}
 	raw, ordered := request.(json.RawMessage)
 	if !ordered {
 		encoded, err := common.Marshal(request)
 		if err != nil {
-			return nil, 0, ErrSeedanceAssetInput
+			return nil, nil, ErrSeedanceAssetInput
 		}
 		raw = encoded
 	}
 	var refs []seedanceAssetReference
 	collectSeedanceReferences(gjson.ParseBytes(raw), false, &refs)
+	return raw, refs, nil
+}
+
+// Used to enforce a pinned channel's model entitlement before reading owners.
+func SeedanceRequestContainsAsset(request any) (bool, error) {
+	_, refs, err := seedanceWireReferences(request)
+	return len(refs) != 0, err
+}
+
+func seedanceRequestAssets(c *gin.Context, request any, channelID int, rewrite bool) (any, int, error) {
+	raw, refs, err := seedanceWireReferences(request)
+	if err != nil {
+		return nil, 0, err
+	}
 	if len(refs) == 0 {
 		return request, 0, nil
 	}
 	ctx, userID := c.Request.Context(), c.GetInt("id")
 	ids := make(map[string][]byte)
+	sourceChannelID := 0
 	for _, ref := range refs {
 		if _, seen := ids[ref.id]; seen {
 			continue
@@ -119,21 +134,27 @@ func seedanceRequestAssets(c *gin.Context, request any, channelID int, rewrite b
 		if asset.Status != "Active" {
 			return nil, 0, ErrSeedanceAssetInactive
 		}
+		if asset.ChannelID <= 0 {
+			return nil, 0, ErrSeedanceAssetLibrary
+		}
+		if sourceChannelID != 0 && sourceChannelID != asset.ChannelID {
+			return nil, 0, ErrSeedanceAssetChannel
+		}
+		sourceChannelID = asset.ChannelID
 		quoted, err := common.Marshal("asset://" + asset.UpstreamID)
 		if err != nil {
 			return nil, 0, ErrSeedanceAssetLibrary
 		}
 		ids[ref.id] = quoted
 	}
-	lib, _, err := seedanceAssetLibrary(ctx)
-	if err != nil || lib.GroupID == "" {
-		return nil, 0, ErrSeedanceAssetLibrary
+	if rewrite && channelID != sourceChannelID {
+		return nil, 0, ErrSeedanceAssetChannel
+	}
+	if _, _, err := seedanceAssetLibrary(ctx, sourceChannelID, false, false); err != nil {
+		return nil, 0, err
 	}
 	if !rewrite {
-		return request, lib.ChannelID, nil
-	}
-	if channelID != lib.ChannelID {
-		return nil, 0, ErrSeedanceAssetChannel
+		return request, sourceChannelID, nil
 	}
 	// The parser visits string spans in wire order. Replacing just those spans
 	// preserves other values, including ordered JSON and full-width integers.
@@ -145,7 +166,7 @@ func seedanceRequestAssets(c *gin.Context, request any, channelID int, rewrite b
 		previous = ref.end
 	}
 	outgoing = append(outgoing, raw[previous:]...)
-	if ordered {
+	if _, ordered := request.(json.RawMessage); ordered {
 		return outgoing, channelID, nil
 	}
 	var out map[string]any

@@ -548,6 +548,15 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 	}
 	var deletedCount int64
 	for _, chunk := range lo.Chunk(ids, 200) {
+		var locked []int
+		if err := lockForUpdate(tx).Model(&Channel{}).Where("id IN ?", chunk).Order("id").Pluck("id", &locked).Error; err != nil {
+			tx.Rollback()
+			return 0, err
+		}
+		if err := retireSeedanceChannelGroups(tx, locked); err != nil {
+			tx.Rollback()
+			return 0, err
+		}
 		result := tx.Where("id in (?)", chunk).Delete(&Channel{})
 		if result.Error != nil {
 			tx.Rollback()
@@ -685,13 +694,7 @@ func (channel *Channel) UpdateBalance(balance float64) {
 }
 
 func (channel *Channel) Delete() error {
-	var err error
-	err = DB.Delete(channel).Error
-	if err != nil {
-		return err
-	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	err = channel.DeleteAbilities()
+	_, err := BatchDeleteChannels([]int{channel.Id})
 	return err
 }
 
@@ -1085,16 +1088,11 @@ func updateChannelUsedQuota(id int, quota int) {
 }
 
 func DeleteChannelByStatus(status int64) (int64, error) {
-	result := DB.Where("status = ?", status).Delete(&Channel{})
-	return result.RowsAffected, result.Error
+	return deleteChannelsByStatuses([]int{int(status)})
 }
 
 func DeleteDisabledChannel() (int64, error) {
-	result := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
-	if result.Error == nil {
-		BumpSyncTopic(SyncTopicChannels)
-	}
-	return result.RowsAffected, result.Error
+	return deleteChannelsByStatuses([]int{common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled})
 }
 
 func GetPaginatedTags(offset int, limit int) ([]*string, error) {
@@ -1173,6 +1171,11 @@ func (channel *Channel) ValidateSettings() error {
 	}
 	if err := channelParams.ValidateVideoUpstream(); err != nil {
 		return err
+	}
+	switch channelParams.SeedanceAssetProtocol {
+	case "", "kopix", "disabled":
+	default:
+		return errors.New("invalid Seedance asset protocol")
 	}
 	channelOtherSettings := &dto.ChannelOtherSettings{}
 	if channel.OtherSettings != "" {

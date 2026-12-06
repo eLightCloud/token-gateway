@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -22,57 +21,15 @@ import (
 )
 
 var (
-	ErrSeedanceAssetNotFound = fmt.Errorf("asset: %w", gorm.ErrRecordNotFound)
-	ErrSeedanceAssetInput    = errors.New("invalid asset request")
-	ErrSeedanceAssetLibrary  = errors.New("the asset library is unavailable")
-	ErrSeedanceAssetUpstream = errors.New("the asset provider could not complete the request")
-	ErrSeedanceAssetInactive = errors.New("the asset is not active")
-	ErrSeedanceAssetChannel  = errors.New("the selected channel cannot access this asset")
+	ErrSeedanceAssetNotFound      = fmt.Errorf("asset: %w", gorm.ErrRecordNotFound)
+	ErrSeedanceAssetInput         = errors.New("invalid asset request")
+	ErrSeedanceAssetLibrary       = errors.New("the asset library is unavailable")
+	ErrSeedanceAssetUpstream      = errors.New("the asset provider could not complete the request")
+	ErrSeedanceAssetInactive      = errors.New("the asset is not active")
+	ErrSeedanceAssetChannel       = errors.New("the selected channel cannot access this asset")
+	ErrSeedanceAssetModelRequired = errors.New("select a Seedance model for this upload")
+	ErrSeedanceAssetAccessDenied  = errors.New("access to this material channel is not permitted")
 )
-
-type seedanceAssetClient struct {
-	endpoint string
-	key      string
-	http     *http.Client
-}
-
-// The channel is an operator-designated credential for one vendor account.
-// Rotating its single key within the same account preserves the group binding.
-func seedanceAssetProvider(channelID int) (*seedanceAssetClient, error) {
-	ch, err := model.GetChannelById(channelID, true)
-	if err != nil || ch.Status != common.ChannelStatusEnabled || !ch.SupportsSeedanceV3() ||
-		ch.Type == constant.ChannelTypeNewAPI || ch.ChannelInfo.IsMultiKey {
-		return nil, ErrSeedanceAssetLibrary
-	}
-	target, err := url.Parse(ch.GetBaseURL())
-	if err != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" {
-		return nil, ErrSeedanceAssetLibrary
-	}
-	key := strings.TrimSpace(ch.Key)
-	if key == "" || strings.ContainsAny(key, "\r\n") {
-		return nil, ErrSeedanceAssetLibrary
-	}
-	settings := ch.GetSetting()
-	client, err := GetHttpClientWithProxySettings(settings.Proxy, settings)
-	if err != nil || client == nil {
-		return nil, ErrSeedanceAssetLibrary
-	}
-	// Never redirect the bearer credential or replay a material creation POST.
-	httpClient := *client
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &seedanceAssetClient{endpoint: target.JoinPath("v1/video").String(), key: key, http: &httpClient}, nil
-}
-
-func ConfigureSeedanceAssetChannel(ctx context.Context, id int) error {
-	if id < 1 {
-		return ErrSeedanceAssetInput
-	}
-	if _, err := seedanceAssetProvider(id); err != nil {
-		return err
-	}
-	_, err := model.ConfigureSeedanceAssetLibrary(ctx, id, "default")
-	return err
-}
 
 type seedanceAssetResult struct {
 	ID          string `json:"Id"`
@@ -80,8 +37,11 @@ type seedanceAssetResult struct {
 	Name        string
 	AssetType   string
 	GroupID     string `json:"GroupId"`
+	GroupType   string
 	ProjectName string
 	Status      string
+	requestID   string
+	httpStatus  int
 }
 
 func (p *seedanceAssetClient) call(ctx context.Context, action string, fields map[string]string) (*seedanceAssetResult, error) {
@@ -103,12 +63,12 @@ func (p *seedanceAssetClient) call(ctx context.Context, action string, fields ma
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := p.http.Do(req)
 	if err != nil {
-		return nil, uncertain
+		return nil, p.failure(ctx, action, 0, "", uncertain)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil || len(raw) > 1<<20 {
-		return nil, uncertain
+		return nil, p.failure(ctx, action, resp.StatusCode, "", uncertain)
 	}
 	var envelope struct {
 		ResponseMetadata struct {
@@ -118,34 +78,25 @@ func (p *seedanceAssetClient) call(ctx context.Context, action string, fields ma
 		Result *seedanceAssetResult
 	}
 	parseErr := common.Unmarshal(raw, &envelope)
+	requestID := envelope.ResponseMetadata.RequestID
 	if parseErr != nil || resp.StatusCode/100 != 2 || envelope.ResponseMetadata.Error != nil || envelope.Result == nil {
-		id := envelope.ResponseMetadata.RequestID
-		logger.LogWarn(ctx, common.LogText("Seedance asset action %s failed (HTTP %d, request %q)", action, resp.StatusCode, id[:min(len(id), 128)]))
 		if parseErr == nil && action == "DeleteAsset" && resp.StatusCode == http.StatusOK && envelope.ResponseMetadata.Error != nil && envelope.ResponseMetadata.Error.Code == "AssetNotFound" {
 			return &seedanceAssetResult{ID: fields["Id"]}, nil
 		}
 		if parseErr != nil || resp.StatusCode >= 500 || (envelope.Result == nil && envelope.ResponseMetadata.Error == nil) {
-			return nil, uncertain
+			return nil, p.failure(ctx, action, resp.StatusCode, requestID, uncertain)
 		}
-		return nil, ErrSeedanceAssetUpstream
+		return nil, p.failure(ctx, action, resp.StatusCode, requestID, ErrSeedanceAssetUpstream)
 	}
 	result := envelope.Result
 	if result.ID == "" {
 		result.ID = result.AssetID
 	}
 	if result.ID == "" || (result.AssetID != "" && result.AssetID != result.ID) || len(result.ID) > 255 || strings.ContainsAny(result.ID, " /?#\r\n") {
-		return nil, uncertain
+		return nil, p.failure(ctx, action, resp.StatusCode, requestID, uncertain)
 	}
+	result.requestID, result.httpStatus = requestID, resp.StatusCode
 	return result, nil
-}
-
-func seedanceAssetLibrary(ctx context.Context) (*model.SeedanceAssetLibrary, *seedanceAssetClient, error) {
-	lib, err := model.GetSeedanceAssetLibrary(ctx)
-	if err != nil {
-		return nil, nil, ErrSeedanceAssetLibrary
-	}
-	provider, err := seedanceAssetProvider(lib.ChannelID)
-	return lib, provider, err
 }
 
 type SeedanceAssetInput struct {
@@ -207,24 +158,14 @@ func (in SeedanceAssetInput) mediaType() (string, error) {
 	}
 }
 
-func CreateSeedanceUserAsset(ctx context.Context, userID int, input SeedanceAssetInput) (*model.SeedanceAsset, error) {
+func CreateSeedanceUserAsset(ctx context.Context, userID, channelID int, input SeedanceAssetInput) (*model.SeedanceAsset, error) {
 	typ, err := input.mediaType()
 	if err != nil {
 		return nil, err
 	}
-	lib, provider, err := seedanceAssetLibrary(ctx)
+	lib, provider, err := seedanceAssetLibrary(ctx, channelID, true, false)
 	if err != nil {
 		return nil, err
-	}
-	if lib.GroupID == "" {
-		group, err := provider.call(ctx, "CreateAssetGroup", map[string]string{"Name": "平台默认素材组", "GroupType": "AIGC", "ProjectName": lib.Project})
-		if err != nil {
-			return nil, err
-		}
-		lib, err = model.BindSeedanceAssetGroup(ctx, lib.ChannelID, lib.Project, group.ID)
-		if err != nil {
-			return nil, err
-		}
 	}
 	fields := map[string]string{"GroupId": lib.GroupID, "ProjectName": lib.Project, "URL": input.URL}
 	if input.Name != "" {
@@ -232,6 +173,9 @@ func CreateSeedanceUserAsset(ctx context.Context, userID int, input SeedanceAsse
 	}
 	if input.AssetType != "" || strings.HasPrefix(input.URL, "data:") {
 		fields["AssetType"] = typ
+	}
+	if err := model.BeginSeedanceAssetUpload(ctx, channelID, provider.version); err != nil {
+		return nil, err
 	}
 	result, err := provider.call(ctx, "CreateAsset", fields)
 	if err != nil {
@@ -241,8 +185,15 @@ func CreateSeedanceUserAsset(ctx context.Context, userID int, input SeedanceAsse
 	if status == "" {
 		status = "Processing"
 	}
-	if !model.ValidSeedanceAssetStatus(status) {
-		return nil, ErrSeedanceAssetUpstream
+	if !model.ValidSeedanceAssetStatus(status) || (result.GroupID != "" && result.GroupID != lib.GroupID) ||
+		(result.ProjectName != "" && result.ProjectName != lib.Project) {
+		return nil, provider.failure(ctx, "CreateAsset", result.httpStatus, result.requestID, ErrSeedanceAssetUpstream)
+	}
+	if result.AssetType != "" {
+		if !model.ValidSeedanceAssetType(result.AssetType) || (fields["AssetType"] != "" && result.AssetType != typ) {
+			return nil, provider.failure(ctx, "CreateAsset", result.httpStatus, result.requestID, ErrSeedanceAssetUpstream)
+		}
+		typ = result.AssetType // The provider can identify signed URLs with no media extension.
 	}
 	// Finish recording ownership even if the caller disconnects after the vendor accepted it.
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -257,25 +208,34 @@ persist:
 			case <-time.After(time.Duration(attempt) * 100 * time.Millisecond):
 			}
 		}
-		asset, err = model.CreateSeedanceAsset(recordCtx, userID, result.ID, input.Name, typ, status)
-		if err == nil || errors.Is(err, model.ErrSeedanceAssetConflict) {
-			return asset, err
+		asset, err = model.CreateSeedanceAsset(recordCtx, userID, channelID, result.ID, input.Name, typ, status)
+		if err == nil {
+			return asset, nil
+		}
+		if errors.Is(err, model.ErrSeedanceAssetConflict) {
+			break
 		}
 	}
-	logger.LogError(recordCtx, common.LogText("Failed to record Seedance asset ownership (channel %d, user %d, asset %q)", lib.ChannelID, userID, result.ID))
-	return nil, err
+	logger.LogError(recordCtx, common.LogText("Failed to record Seedance asset ownership (channel %d, user %d, asset %q)", channelID, userID, result.ID))
+	return nil, provider.failure(recordCtx, "RecordAsset", result.httpStatus, result.requestID, err)
 }
 
 // Get, rename and delete acquire the owner's record before any upstream call.
 // The local mutation is committed only after that exact upstream asset confirms it.
-func SyncSeedanceUserAsset(ctx context.Context, userID int, id string, method string, name string) (*model.SeedanceAsset, error) {
+func SyncSeedanceUserAsset(ctx context.Context, userID int, id string, method string, name string, authorize func(int) error) (*model.SeedanceAsset, error) {
+	if authorize == nil {
+		return nil, ErrSeedanceAssetLibrary
+	}
 	if method == http.MethodPatch && (strings.TrimSpace(name) == "" || len(name) > MaxSeedanceAssetNameBytes) {
 		return nil, ErrSeedanceAssetInput
 	}
 	return model.MutateSeedanceAsset(ctx, userID, id, func(ctx context.Context, asset *model.SeedanceAsset) error {
-		lib, provider, err := seedanceAssetLibrary(ctx)
-		if err != nil || lib.GroupID == "" {
-			return ErrSeedanceAssetLibrary
+		if err := authorize(asset.ChannelID); err != nil {
+			return err
+		}
+		lib, provider, err := seedanceAssetLibrary(ctx, asset.ChannelID, false, false)
+		if err != nil {
+			return err
 		}
 		fields := map[string]string{"Id": asset.UpstreamID, "ProjectName": lib.Project}
 		var action string
@@ -296,13 +256,13 @@ func SyncSeedanceUserAsset(ctx context.Context, userID int, id string, method st
 		}
 		if result.ID != asset.UpstreamID || (result.GroupID != "" && result.GroupID != lib.GroupID) || (result.ProjectName != "" && result.ProjectName != lib.Project) {
 			if method == http.MethodDelete {
-				return errors.Join(ErrSeedanceAssetUpstream, model.ErrSeedanceAssetDeleteUnconfirmed)
+				return provider.failure(ctx, action, result.httpStatus, result.requestID, errors.Join(ErrSeedanceAssetUpstream, model.ErrSeedanceAssetDeleteUnconfirmed))
 			}
-			return ErrSeedanceAssetUpstream
+			return provider.failure(ctx, action, result.httpStatus, result.requestID, ErrSeedanceAssetUpstream)
 		}
 		if method == http.MethodGet {
 			if !model.ValidSeedanceAssetStatus(result.Status) || (result.AssetType != "" && !model.ValidSeedanceAssetType(result.AssetType)) {
-				return ErrSeedanceAssetUpstream
+				return provider.failure(ctx, action, result.httpStatus, result.requestID, ErrSeedanceAssetUpstream)
 			}
 			asset.Status = result.Status
 			if result.AssetType != "" {
@@ -320,6 +280,10 @@ func SyncSeedanceUserAsset(ctx context.Context, userID int, id string, method st
 // identified by the asset service. Other plugin or database errors stay private.
 func SeedanceAssetErrorDetails(err error) (int, string) {
 	switch {
+	case errors.Is(err, ErrSeedanceAssetModelRequired):
+		return http.StatusBadRequest, i18n.MsgSeedanceAssetModelRequired
+	case errors.Is(err, ErrSeedanceAssetAccessDenied):
+		return http.StatusForbidden, i18n.MsgSeedanceAssetAccessDenied
 	case errors.Is(err, ErrSeedanceAssetNotFound):
 		return http.StatusNotFound, i18n.MsgSeedanceAssetNotFound
 	case errors.Is(err, ErrSeedanceAssetInactive):

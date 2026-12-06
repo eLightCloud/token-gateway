@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -28,7 +29,7 @@ import (
 func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, i18n.Init())
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.SeedanceAssetLibrary{}, &model.SeedanceAsset{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.SeedanceChannelAssetGroup{}, &model.SeedanceAsset{}))
 	users := map[string]int{}
 	for _, key := range []string{"assetalice", "assetbob"} {
 		u := model.User{Username: key, AffCode: key, Status: common.UserStatusEnabled, Group: "default", Quota: 100}
@@ -39,7 +40,16 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	var groupCalls, createCalls, totalCalls atomic.Int32
 	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		totalCalls.Add(1)
-		assert.Equal(t, "Bearer vendor-secret", r.Header.Get("Authorization"))
+		groupID := "group-private"
+		switch r.Header.Get("Authorization") {
+		case "Bearer second-secret":
+			groupID = "group-second"
+		case "Bearer vendor-secret", "Bearer rotated-vendor-secret":
+		default:
+			t.Errorf("unexpected material provider credential")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "/v1/video", r.URL.Path)
 		assert.Equal(t, "2024-01-01", r.URL.Query().Get("Version"))
@@ -53,14 +63,21 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 		case "CreateAssetGroup":
 			groupCalls.Add(1)
 			assert.Equal(t, "AIGC", input["GroupType"])
-			result = map[string]string{"Id": "group-private"}
+			result = map[string]string{"Id": groupID}
+		case "GetAssetGroup":
+			if input["Id"] != groupID {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"ResponseMetadata":{"RequestId":"group-denied","Error":{"Code":"AccessDenied"}},"Result":null}`)
+				return
+			}
+			result = map[string]string{"Id": groupID, "ProjectName": "default", "GroupType": "AIGC"}
 		case "CreateAsset":
 			id := createCalls.Add(1)
-			assert.Equal(t, "group-private", input["GroupId"])
+			assert.Equal(t, groupID, input["GroupId"])
 			assert.Equal(t, "Image", input["AssetType"])
 			result = map[string]string{"Id": fmt.Sprintf("asset-private-%d", id)}
 		case "GetAsset":
-			result = map[string]string{"Id": input["Id"], "Name": "reference", "GroupId": "group-private", "ProjectName": "default", "AssetType": "Image", "Status": "Active"}
+			result = map[string]string{"Id": input["Id"], "Name": "reference", "GroupId": groupID, "ProjectName": "default", "AssetType": "Image", "Status": "Active"}
 		case "UpdateAsset", "DeleteAsset":
 			if input["Name"] == "reject" {
 				fmt.Fprint(w, `{"ResponseMetadata":{"Error":{"Code":"InvalidParameter","Message":"vendor-secret"}},"Result":null}`)
@@ -77,14 +94,14 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 		_, _ = w.Write(body)
 	}))
 	defer provider.Close()
-	ch := model.Channel{Type: constant.ChannelTypeDoubaoVideo, Key: "vendor-secret", Status: common.ChannelStatusEnabled, BaseURL: &provider.URL, Models: "studio-Seedance-3.0"}
-	require.NoError(t, model.DB.Create(&ch).Error)
+	ch := model.Channel{Group: "default", Type: constant.ChannelTypeDoubaoVideo, Key: "vendor-secret", Status: common.ChannelStatusEnabled, BaseURL: &provider.URL, Models: "studio-Seedance-3.0"}
+	ch.SetSetting(dto.ChannelSettings{SeedanceAssetProtocol: "kopix"})
+	require.NoError(t, ch.Insert())
 	client, err := service.GetHttpClientWithProxySettings("", ch.GetSetting())
 	require.NoError(t, err)
 	original := client.Transport
 	client.Transport = provider.Client().Transport
 	t.Cleanup(func() { client.Transport = original })
-	require.NoError(t, service.ConfigureSeedanceAssetChannel(t.Context(), ch.Id))
 	engine := gin.New()
 	SetTaskRouter(engine)
 	const assets = "/v1/seedance/assets"
@@ -97,7 +114,7 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 		resp := httptest.NewRecorder()
 		engine.ServeHTTP(resp, req)
 		require.Equal(t, want, resp.Code, resp.Body.String())
-		for _, secret := range []string{"vendor-secret", "asset-private-", "group-private", "GroupId", "UpstreamID"} {
+		for _, secret := range []string{"vendor-secret", "second-secret", "asset-private-", "group-private", "group-second", "GroupId", "UpstreamID", "channel_id"} {
 			assert.NotContains(t, resp.Body.String(), secret)
 		}
 		return resp.Body.String()
@@ -144,6 +161,33 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	require.Equal(t, 1, list.Total)
 	require.Len(t, list.Items, 1)
 	require.Equal(t, asset.PublicID, list.Items[0].PublicID)
+	const secondModel = "studio-Seedance-4.0"
+	second := model.Channel{Group: "default", Type: ch.Type, Key: "second-secret", Status: ch.Status, BaseURL: ch.BaseURL, Models: ch.Models + "," + secondModel + ",chat-only", Setting: ch.Setting}
+	require.NoError(t, second.Insert())
+	private := model.Channel{Group: "private", Type: ch.Type, Key: "vendor-secret", Status: ch.Status, BaseURL: ch.BaseURL, Models: "private-Seedance", Setting: ch.Setting}
+	require.NoError(t, private.Insert())
+	limitedKey := "assetlimited"
+	require.NoError(t, model.DB.Create(&model.Token{UserId: users["assetalice"], Key: limitedKey, Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: secondModel}).Error)
+	assert.Contains(t, call("POST", assets, "assetalice", upload, 400), "asset.model_required")
+	withModel := `{"url":"data:image/png;base64,YQ==","model":`
+	call("POST", assets, "assetalice", withModel+`"chat-only"}`, 503)
+	call("POST", assets, "assetalice", withModel+`"private-Seedance"}`, 503)
+	call("POST", assets, limitedKey, withModel+`"studio-Seedance-3.0"}`, 403)
+	call("GET", own, limitedKey, "", 403)
+	call("POST", assets, "assetbob", withModel+`"studio-Seedance-3.0","same_channel_as":"`+asset.PublicID+`"}`, 404)
+	call("POST", assets, "assetalice", withModel+`"studio-Seedance-4.0","same_channel_as":"`+asset.PublicID+`"}`, 409)
+	// A Processing asset is sufficient for upload placement. Video use waits for Active.
+	var anchored, otherAsset model.SeedanceAsset
+	require.NoError(t, common.UnmarshalJsonStr(call("POST", assets, "assetalice", withModel+`"studio-Seedance-3.0","same_channel_as":"`+asset.PublicID+`"}`, 201), &anchored))
+	require.NoError(t, common.UnmarshalJsonStr(call("POST", assets, limitedKey, withModel+`"studio-Seedance-4.0"}`, 201), &otherAsset))
+	saved, err := model.GetSeedanceAsset(t.Context(), users["assetalice"], anchored.PublicID)
+	require.NoError(t, err)
+	assert.Equal(t, ch.Id, saved.ChannelID)
+	saved, err = model.GetSeedanceAsset(t.Context(), users["assetalice"], otherAsset.PublicID)
+	require.NoError(t, err)
+	assert.Equal(t, second.Id, saved.ChannelID)
+	assert.EqualValues(t, 2, groupCalls.Load())
+	assert.Contains(t, call("GET", assets+"/"+otherAsset.PublicID, limitedKey, "", 200), `"Active"`)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest("POST", "/", nil)
 	ctx.Set("id", users["assetalice"])
@@ -154,6 +198,9 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	channelID, err := service.SeedanceRequestAssetChannel(ctx, reference)
 	require.NoError(t, err)
 	assert.Equal(t, ch.Id, channelID)
+	mixed := json.RawMessage(`{"content":[{"image_url":{"url":"asset://` + asset.PublicID + `"}},{"image_url":{"url":"asset://` + otherAsset.PublicID + `"}}]}`)
+	_, err = service.SeedanceRequestAssetChannel(ctx, mixed)
+	require.ErrorIs(t, err, service.ErrSeedanceAssetChannel)
 	_, err = service.ResolveSeedanceAssetReferences(ctx, reference, ch.Id+1)
 	require.ErrorIs(t, err, service.ErrSeedanceAssetChannel)
 	resolved, err := service.ResolveSeedanceAssetReferences(ctx, reference, ch.Id)
@@ -168,6 +215,30 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	assert.Contains(t, call("PATCH", own, "assetalice", `{"name":"new-name"}`, 200), "new-name")
 	assert.Empty(t, call("DELETE", own, "assetalice", "", 204))
 	call("GET", own, "assetalice", "", 404)
+
+	// Two channels sharing one Kopix account receive the same physical group.
+	// The second claim must fail before any remote asset upload.
+	duplicate := model.Channel{Group: "default", Type: ch.Type, Key: ch.Key, Status: ch.Status, BaseURL: ch.BaseURL, Models: "studio-Seedance-5.0"}
+	duplicate.SetSetting(ch.GetSetting())
+	require.NoError(t, duplicate.Insert())
+	before = createCalls.Load()
+	call("POST", assets, "assetalice", withModel+`"studio-Seedance-5.0"}`, 409)
+	assert.Equal(t, before, createCalls.Load())
+	status, err := service.InspectSeedanceAssetChannel(t.Context(), duplicate.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "conflict", status.State)
+
+	// The same account can rotate credentials. A different account cannot
+	// silently take over the binding, even when the channel ID does not change.
+	require.NoError(t, model.DB.Model(&ch).Update("key", "rotated-vendor-secret").Error)
+	anchoredPath := assets + "/" + anchored.PublicID
+	call("GET", anchoredPath, "assetalice", "", 200)
+	require.NoError(t, model.DB.Model(&ch).Update("key", "second-secret").Error)
+	call("GET", anchoredPath, "assetalice", "", 502)
+	status, err = service.InspectSeedanceAssetChannel(t.Context(), ch.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "error", status.State)
+	assert.Equal(t, "group-denied", status.LastRequestID)
 }
 
 func TestListModelsSupportsOpenAIAndGeminiAuthentication(t *testing.T) {

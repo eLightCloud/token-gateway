@@ -263,6 +263,7 @@ import {
 } from './sections'
 import { VideoEnhanceFields } from './video-enhance-fields'
 import { VideoUpstreamFields } from './video-upstream-fields'
+import { SeedanceAssetSettings } from './seedance-asset-settings'
 
 type ChannelMutateDrawerProps = {
   open: boolean
@@ -5133,6 +5134,16 @@ export function ChannelMutateDrawer({
                   extensionKeys={formValues.task_extend_plugin_keys}
                 />
               </fieldset>
+              {(currentType === 45 ||
+                currentType === 54 ||
+                (currentType === 61 && currentTaskPluginKey === 'doubao')) && (
+                <SeedanceAssetSettings
+                  form={form}
+                  channelId={channelId}
+                  locked={sensitiveLocked}
+                  canOperate={canOperateChannel}
+                />
+              )}
             </div>
             {upstreamModelDetectionFields}
             {notesFields}

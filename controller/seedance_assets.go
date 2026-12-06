@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -71,12 +72,17 @@ func SeedanceUserAssets(c *gin.Context) {
 	code := http.StatusOK
 	switch {
 	case c.Request.Method == http.MethodPost:
-		fields, e := readSeedanceFields(c, 70<<20, "url", "name", "asset_type")
+		fields, e := readSeedanceFields(c, 70<<20, "url", "name", "asset_type", "model", "same_channel_as")
 		if e != nil {
 			seedanceAssetError(c, e)
 			return
 		}
-		asset, err = service.CreateSeedanceUserAsset(ctx, userID, service.SeedanceAssetInput{URL: fields["url"], Name: fields["name"], AssetType: fields["asset_type"]})
+		channelID, e := middleware.SelectSeedanceAssetChannel(c, fields["model"], fields["same_channel_as"], 0)
+		if e != nil {
+			seedanceAssetError(c, e)
+			return
+		}
+		asset, err = service.CreateSeedanceUserAsset(ctx, userID, channelID, service.SeedanceAssetInput{URL: fields["url"], Name: fields["name"], AssetType: fields["asset_type"]})
 		code = http.StatusCreated
 	case c.Param("asset_id") == "":
 		page, e1 := strconv.Atoi(c.DefaultQuery("page_num", "1"))
@@ -103,7 +109,10 @@ func SeedanceUserAssets(c *gin.Context) {
 			}
 			name = fields["name"]
 		}
-		asset, err = service.SyncSeedanceUserAsset(ctx, userID, c.Param("asset_id"), c.Request.Method, name)
+		asset, err = service.SyncSeedanceUserAsset(ctx, userID, c.Param("asset_id"), c.Request.Method, name, func(channelID int) error {
+			_, err := middleware.SelectSeedanceAssetChannel(c, "", "", channelID)
+			return err
+		})
 		if err == nil && c.Request.Method == http.MethodDelete {
 			c.Status(http.StatusNoContent)
 			return
@@ -116,34 +125,9 @@ func SeedanceUserAssets(c *gin.Context) {
 	c.JSON(code, asset)
 }
 
-// The root settings API binds a channel. Group IDs and credentials remain internal.
+// Preserve the retired management endpoint so old clients cannot accidentally
+// apply a global change after migration.
 func SeedanceAssetChannelSetting(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	ctx := c.Request.Context()
-	if c.Request.Method == http.MethodGet {
-		lib, err := model.GetSeedanceAssetLibrary(ctx)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusOK, gin.H{"channel_id": 0})
-			return
-		}
-		if err != nil {
-			seedanceAssetError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"channel_id": lib.ChannelID})
-		return
-	}
-	var update struct {
-		ChannelID int `json:"channel_id"`
-	}
-	if err := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &update); err != nil {
-		seedanceAssetError(c, service.ErrSeedanceAssetInput)
-		return
-	}
-	if err := service.ConfigureSeedanceAssetChannel(ctx, update.ChannelID); err != nil {
-		seedanceAssetError(c, err)
-		return
-	}
-	recordManageAudit(c, "seedance.asset_library.configure", map[string]any{"channel_id": update.ChannelID})
-	c.JSON(http.StatusOK, gin.H{"channel_id": update.ChannelID})
+	common.ApiErrorStatus(c, http.StatusGone, common.NewMessage("Seedance assets are now managed per channel"))
 }
