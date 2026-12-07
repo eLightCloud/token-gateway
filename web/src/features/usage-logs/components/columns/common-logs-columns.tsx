@@ -66,6 +66,7 @@ import {
   renderAuditContent,
   renderLogContent,
 } from '../../lib/format'
+import { usageStageLabel } from '../../lib/seedance-usage'
 import {
   isDisplayableLogType,
   loggedChargeQuota,
@@ -120,6 +121,8 @@ function buildDetailSegments(
   language: string,
   usageSchema?: BillingUsageSchema
 ): DetailSegment[] {
+  const stage = usageStageLabel(other)
+  if (stage) return [{ text: t(stage) }]
   const segments = buildTypeDetailSegments(log, other, t, language, usageSchema)
   const adminSegments: DetailSegment[] = []
   // Quota saturation is a rare, admin-only anomaly marker; surface it first
@@ -741,6 +744,9 @@ export function useCommonLogsColumns(
 
           const promptTokens = log.prompt_tokens || 0
           const completionTokens = log.completion_tokens || 0
+          if (other?.seedance_usage_stage === 'enhancement') {
+            return <span className='text-muted-foreground text-xs'>—</span>
+          }
           if (promptTokens === 0 && completionTokens === 0) {
             return <span className='text-muted-foreground text-xs'>-</span>
           }

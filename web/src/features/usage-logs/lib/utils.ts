@@ -33,6 +33,7 @@ import {
   DISPLAYABLE_LOG_TYPES,
   TIMING_LOG_TYPES,
 } from '../constants'
+import type { UsageLog } from '../data/schema'
 import type {
   GetLogsParams,
   GetLogsResponse,
@@ -41,9 +42,9 @@ import type {
   GetTaskLogsParams,
 } from '../types'
 
-import type { UsageLog } from '../data/schema'
-
-export function loggedChargeQuota(log: Pick<UsageLog, 'quota' | 'type'>): number {
+export function loggedChargeQuota(
+  log: Pick<UsageLog, 'quota' | 'type'>
+): number {
   return log.type === LOG_TYPE_ENUM.REFUND ? -Math.abs(log.quota) : log.quota
 }
 
@@ -84,8 +85,10 @@ export function isPerCallBilling(modelPrice?: number): boolean {
 /**
  * Get default time range (today 00:00:00 to now + 1 hour)
  */
-export function getDefaultTimeRange(): { start: Date; end: Date } {
-  const now = new Date()
+export function getDefaultTimeRange(now = new Date()): {
+  start: Date
+  end: Date
+} {
   const start = new Date(now)
   start.setHours(0, 0, 0, 0)
   const end = new Date(now.getTime() + 3600 * 1000) // +1 hour
@@ -106,10 +109,13 @@ function timestampToSeconds(ms: number): number {
  */
 function buildTimeRangeParams(
   searchParams: Record<string, unknown>,
-  useMilliseconds: boolean
+  useMilliseconds: boolean,
+  asOf?: number
 ): { start_timestamp?: number; end_timestamp?: number } {
   const hasTimeParams = searchParams.startTime ?? searchParams.endTime
-  const defaultTimeRange = !hasTimeParams ? getDefaultTimeRange() : null
+  const defaultTimeRange = !hasTimeParams
+    ? getDefaultTimeRange(asOf ? new Date(asOf / 1000) : undefined)
+    : null
 
   const convertTimestamp = (timestamp: number) =>
     useMilliseconds ? timestamp : timestampToSeconds(timestamp)
@@ -162,6 +168,7 @@ export function buildBaseParams(config: {
  * Build API params from search params and column filters (for common logs)
  */
 export function buildApiParams(config: {
+  asOf?: number
   page: number
   pageSize: number
   searchParams: Record<string, unknown>
@@ -188,6 +195,7 @@ export function buildApiParams(config: {
 
   // Build base params from search params
   const params: GetLogsParams = {
+    ...(config.asOf !== undefined && { view: 'usage', as_of: config.asOf }),
     p: page,
     page_size: pageSize,
     ...(searchParams.type ? { type: processType(searchParams.type) } : {}),
@@ -206,7 +214,7 @@ export function buildApiParams(config: {
     ...(searchParams.upstreamRequestId
       ? { upstream_request_id: String(searchParams.upstreamRequestId) }
       : {}),
-    ...buildTimeRangeParams(searchParams, false),
+    ...buildTimeRangeParams(searchParams, false, config.asOf),
   }
 
   // Override with column filters if present
@@ -255,6 +263,7 @@ export async function fetchLogsByCategory(
 
   if (logCategory === 'common') {
     const params = buildApiParams({
+      asOf: config.asOf,
       page,
       pageSize,
       searchParams,

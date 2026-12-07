@@ -103,6 +103,11 @@ import {
 } from '../../lib/format'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
 import {
+  formatUsageRowQuota,
+  usageSplitReason,
+  usageStageLabel,
+} from '../../lib/seedance-usage'
+import {
   getLogTypeConfig,
   isPerCallBilling,
   isTimingLogType,
@@ -618,6 +623,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const formatSubscriptionQuota = formatQuota ?? formatLogQuota
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
+  const stageLabel = usageStageLabel(other)
 
   const isViolation = isViolationFeeLog(other)
   const isRefund = props.log.type === 6
@@ -777,6 +783,32 @@ export function DetailsDialog(props: DetailsDialogProps) {
         {billingSummary}
         {/* Overview section - key identifiers */}
         <div className='min-w-0 space-y-1'>
+          {stageLabel && (
+            <>
+              {other?.task_id && (
+                <DetailRow label={t('Task ID')} value={other.task_id} mono />
+              )}
+              {other?.seedance_usage_stage !== 'total' && (
+                <DetailRow
+                  label={t('Processing stage')}
+                  value={t(stageLabel)}
+                />
+              )}
+              {other?.seedance_base_model && (
+                <DetailRow
+                  label={t('Base model')}
+                  value={other.seedance_base_model}
+                  mono
+                />
+              )}
+              {other?.seedance_usage_stage === 'pending' && (
+                <DetailRow
+                  label={t('Reason')}
+                  value={t(usageSplitReason(other.seedance_split_reason))}
+                />
+              )}
+            </>
+          )}
           {props.log.request_id && (
             <DetailRow
               label={t('Request ID')}
@@ -1014,6 +1046,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
             taskId={other.task_id}
             open={props.open}
             isAdmin={Boolean(props.isAdmin)}
+            usageView={Boolean(stageLabel)}
+            listedSplitReason={other.seedance_split_reason}
             formatQuota={formatQuota}
             formatUSD={billingAmountFormat?.formatUSD}
           />
@@ -1314,13 +1348,17 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Billing breakdown (consume type) */}
-        {!billingSummary && isConsume && other && !isViolation && (
-          <BillingBreakdown
-            other={other}
-            isAdmin={props.isAdmin}
-            modelName={props.log.model_name}
-          />
-        )}
+        {!stageLabel &&
+          !billingSummary &&
+          isConsume &&
+          other &&
+          !isViolation && (
+            <BillingBreakdown
+              other={other}
+              isAdmin={props.isAdmin}
+              modelName={props.log.model_name}
+            />
+          )}
 
         {((isConsume && !billingSummary) || isRefund) && !isViolation && (
           <DetailSection label={t('Recorded consumption amount')}>
@@ -1329,6 +1367,12 @@ export function DetailsDialog(props: DetailsDialogProps) {
             ) : (
               <BillingDisplayAmount
                 quota={recordedQuota}
+                formatAmount={
+                  stageLabel
+                    ? (quota, locale) =>
+                        formatUsageRowQuota(quota, other, locale)
+                    : undefined
+                }
                 snapshot={other?.money_snapshot}
                 showAuditDetails
               />

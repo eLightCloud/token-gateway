@@ -317,6 +317,11 @@ export interface LogOtherData {
   matched_tier?: string
   request_rules?: RequestRuleTrace[]
   video_enhance?: boolean
+  seedance_usage_stage?: 'generation' | 'enhancement' | 'total' | 'pending'
+  seedance_base_model?: string
+  seedance_split_reason?: string
+  seedance_total_quota?: number
+  seedance_generation_quota?: number
   usage_facts?: Record<string, string | number>
   reasoning_effort?: string
   image?: boolean
@@ -519,6 +524,8 @@ export interface TaskArtifactsResponse {
 // ============================================================================
 
 export interface GetLogsParams {
+  view?: 'usage'
+  as_of?: number
   p?: number
   page_size?: number
   type?: number
@@ -545,6 +552,8 @@ export interface GetLogsResponse {
 }
 
 export interface GetLogStatsParams {
+  view?: 'usage'
+  as_of?: number
   type?: number
   username?: string
   token_name?: string
@@ -597,6 +606,7 @@ export interface GetTaskLogsParams {
  * Configuration for fetching logs by category
  */
 export interface FetchLogsConfig {
+  asOf?: number
   logCategory: LogCategory
   isAdmin: boolean
   page: number

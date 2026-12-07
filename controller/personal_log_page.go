@@ -35,7 +35,14 @@ func GetPersonalLogPage(c *gin.Context) {
 	}
 	defer release()
 	userID := c.GetInt("id")
-	page, err := model.ReadPersonalLogPage(ctx, userID, filter, common.GetPageQuery(c).GetPageSize(), maxRange, c.Query("cursor"))
+	size, cursor := common.GetPageQuery(c).GetPageSize(), c.Query("cursor")
+	var page model.PersonalLogPage
+	var err error
+	if c.Query("view") == "usage" {
+		page, err = model.ReadPersonalSeedanceUsagePage(ctx, seedanceUsageQuery(c, true, filter), size, maxRange, cursor)
+	} else {
+		page, err = model.ReadPersonalLogPage(ctx, userID, filter, size, maxRange, cursor)
+	}
 	if err != nil {
 		if _, ok := err.(*common.Message); !ok {
 			common.SysError(common.LogText("failed to search user logs: %s", err.Error()))

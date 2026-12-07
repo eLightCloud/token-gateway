@@ -94,6 +94,19 @@ describe('log cost display', () => {
     expect(screen.queryByText('Subscription')).not.toBeInTheDocument()
   })
 
+  test('shows the allocated generation amount for a subscription order', () => {
+    renderCost({
+      quota: 5,
+      other: {
+        seedance_usage_stage: 'generation',
+        billing_source: 'subscription',
+        subscription_consumed: 1000,
+      },
+    })
+    expect(screen.getByText('$0.00001')).toBeVisible()
+    expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
+  })
+
   test('hides the wallet icon when subscriptions are unavailable', () => {
     renderCost({
       quota: 5000,

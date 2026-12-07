@@ -20,8 +20,9 @@ import (
 )
 
 type enhanceSubmission struct {
-	State service.SeedanceEnhanceState
-	Facts map[string]any
+	State           service.SeedanceEnhanceState
+	Facts           map[string]any
+	GenerationPrice *model.SeedanceGenerationPrice
 }
 
 func (a *TaskAdaptor) buildSeedanceEnhanceSubmit(c *gin.Context, info *relaycommon.RelayInfo) (any, error) {
@@ -157,6 +158,7 @@ func (a *TaskAdaptor) buildSeedanceEnhanceSubmit(c *gin.Context, info *relaycomm
 		State: service.SeedanceEnhanceState{ConfigID: settings.Version, Target: target, VideoInput: videoInput, SourceModel: upstream, SourceState: map[string]any{"video_upstream": map[string]any{"protocol": protocol, "profile": profile}}},
 		Facts: map[string]any{"seconds": seconds, "output_resolution": target, "fps_tier": "le120", "video_input": videoInput},
 	}
+	a.enhance.GenerationPrice = a.seedanceGenerationPrice(c, info, ctx, base, upstream)
 	info.TaskRelayInfo.SeedanceEnhancement = true
 	return descriptor, nil
 }
@@ -192,8 +194,18 @@ func (a *TaskAdaptor) freezeSeedanceEnhanceResponse(parsed *pluginkit.SubmitResu
 			return err
 		}
 	}
-	state := map[string]any{"video_upstream": map[string]any{"protocol": "ark", "profile": "standard"}, "seedance_enhance": a.enhance.State}
+	privateState := struct {
+		service.SeedanceEnhanceState
+		GenerationPrice *model.SeedanceGenerationPrice `json:"generation_price,omitempty"`
+	}{a.enhance.State, a.enhance.GenerationPrice}
+	state := map[string]any{"video_upstream": map[string]any{"protocol": "ark", "profile": "standard"}, "seedance_enhance": privateState}
 	encoded, err := common.Marshal(state)
+	if a.enhance.GenerationPrice != nil && (err != nil || len(encoded) > maxTaskPluginPersistedJSONBytes) {
+		// Keep an otherwise valid generation retrievable even if the optional
+		// reporting quote exceeds the plugin state's storage budget.
+		state["seedance_enhance"] = a.enhance.State
+		encoded, err = common.Marshal(state)
+	}
 	if err != nil {
 		return err
 	}
@@ -250,7 +262,7 @@ func (a *TaskAdaptor) fetchSeedanceEnhancement(baseURL, key string, task *model.
 			return nil, err
 		}
 		result := &service.SeedanceSourceResult{Status: parsed.Status, URL: parsed.URL, State: state.SourceState}
-		result.Usage, _ = body["usage"].(map[string]any)
+		result.Usage = a.seedanceGenerationUsage(body, state.SourceModel, source.Properties.OriginModelName)
 		if result.Status == string(model.TaskStatusSuccess) && result.URL == "" {
 			// Authenticated source downloads use only the selected generation host.
 			descriptorValue, hookErr := a.plugin.Engine.Call(ctx, "buildContentRequest", map[string]any{"data": body, "state": state.SourceState, "artifactKey": "video", "apiKey": key, "baseUrl": baseURL, "clientRequest": map[string]any{"method": "GET"}})

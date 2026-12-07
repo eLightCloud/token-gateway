@@ -955,3 +955,85 @@ func TestEnhancedVideoBillingSummaryScopesOwnerAndAdministrativeFacts(t *testing
 		})
 	}
 }
+
+func TestSeedanceUsageLogAccessAndFinalCharge(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.User{}, &model.Channel{}, &model.Log{}, &model.SeedanceUsageRevision{}, &model.SeedanceUsageOperation{}, &model.SeedanceEnhanceExecution{}, &model.SeedanceEnhanceAttempt{}))
+	task := &model.Task{TaskID: "task_generic", UserId: 7, Status: model.TaskStatusSuccess}
+	task.Properties.OriginModelName = "doubao-seedance-2.0-byteplus-enhance"
+	task.Platform, task.PrivateData.PluginState = "doubao", []byte(`{"seedance_enhance":{}}`)
+	task.Quota = 120
+	task.InvoiceExpenseApplied, task.InvoiceExpenseQuota = true, new(int64(100))
+	now := time.Now().Unix() - 2
+	task.InvoiceExpenseConfirmedAt = now
+	require.NoError(t, model.DB.Save(task).Error)
+	anchor, delta := "settle:req-test", "task-recalculate:123"
+	for _, row := range []model.Log{
+		{CreatedAt: now, UserId: task.UserId, ModelName: task.Properties.OriginModelName, Type: model.LogTypeConsume, RequestId: "req-test", BillingOperationId: &anchor, Quota: 120, Other: `{"task_id":"task_generic","video_enhance":true}`},
+		{CreatedAt: now, UserId: task.UserId, ModelName: task.Properties.OriginModelName, Type: model.LogTypeRefund, BillingOperationId: &delta, Quota: 20, Other: `{"task_id":"task_generic","video_enhance":true}`},
+	} {
+		require.NoError(t, model.DB.Create(&row).Error)
+	}
+	revision := model.SeedanceUsageRevision{TaskID: task.TaskID, UserID: task.UserId, Revision: 1, PublishedAt: 1, Active: true, AnchorOperation: anchor, OriginAt: now, TotalQuota: 100, GenerationQuota: 32, Tokens: 500}
+	require.NoError(t, model.DB.Create(&revision).Error)
+	for _, op := range []string{anchor, delta} {
+		require.NoError(t, model.DB.Create(&model.SeedanceUsageOperation{TaskID: task.TaskID, UserID: task.UserId, Revision: 1, OperationID: op}).Error)
+	}
+	for _, tc := range []struct {
+		name, scope  string
+		viewer, role int
+		quotas       []int
+	}{
+		{"customer", "self", 7, common.RoleCommonUser, []int{100}},
+		{"administrator", "all", 8, common.RoleAdminUser, []int{100}},
+		{"root", "all", 8, common.RoleRootUser, []int{32, 68}},
+		{"root owner", "self", 7, common.RoleRootUser, []int{32, 68}},
+		{"other root self", "self", 8, common.RoleRootUser, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := "view=usage&role=100&scope=" + tc.scope
+			handler := GetUserLogs
+			if tc.scope == "all" {
+				handler = GetAllLogs
+			}
+			list := callLogHandler(t, handler, tc.viewer, tc.role, query)[0]
+			require.Equal(t, true, list["success"], "%v", list)
+			data := list["data"].(map[string]any)
+			require.EqualValues(t, len(tc.quotas), data["total"])
+			rows := data["items"].([]any)
+			require.Len(t, rows, len(tc.quotas))
+			for i, quota := range tc.quotas {
+				row := rows[i].(map[string]any)
+				assert.EqualValues(t, quota, row["quota"])
+				if tc.role != common.RoleRootUser {
+					assert.NotContains(t, row["other"], "seedance_generation_quota")
+				}
+			}
+			detail := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(detail)
+			c.Set("id", tc.viewer)
+			c.Set("role", tc.role)
+			c.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/log/task_billing/"+task.TaskID+"?"+query, nil)
+			GetSeedanceEnhanceBilling(c)
+			if tc.quotas == nil {
+				assert.Equal(t, http.StatusNotFound, detail.Code)
+				return
+			}
+			require.Equal(t, http.StatusOK, detail.Code)
+			var result struct {
+				Data map[string]any `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(detail.Body.Bytes(), &result))
+			assert.EqualValues(t, 100, result.Data["final_quota"])
+			assert.Len(t, result.Data["receipts"], 2)
+			assert.NotContains(t, detail.Body.String(), anchor)
+			if tc.role == common.RoleRootUser {
+				assert.Contains(t, detail.Body.String(), `"generation_quota":32`)
+			} else {
+				assert.NotContains(t, detail.Body.String(), "usage_split")
+			}
+		})
+	}
+}

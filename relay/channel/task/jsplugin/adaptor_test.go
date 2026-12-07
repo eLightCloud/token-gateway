@@ -3,6 +3,7 @@ package jsplugin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -24,12 +26,15 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pluginkit"
 	"github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -37,6 +42,132 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestSeedanceGenerationAllocationUsesSubmittedCustomerQuote(t *testing.T) {
+	const base, upstream = "doubao-seedance-2.0-byteplus", "Seedance-2-0"
+	const expression = `v2:u("resolution") == "720p" && u("video_input") == "none" ? tier("source", u("tokens") * cny_to_usd(7.0) / 100000) : tier("other", u("tokens") * 2 / 100000)`
+	const channelID = 168
+	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	previousSettings, previousDB, previousQuotaUnit := *settings, model.DB, common.QuotaPerUnit
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	t.Cleanup(func() {
+		*settings, model.DB, common.QuotaPerUnit = previousSettings, previousDB, previousQuotaUnit
+		common.SetDatabaseTypes(previousMain, previousLog)
+	})
+	key := billing_setting.PluginBillingExprKey("doubao", upstream)
+	*settings = billing_setting.BillingSetting{PluginBillingExpr: map[string]string{key: expression}}
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	common.QuotaPerUnit = 100000
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	model.DB = db
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.ResellerModelConfig{}, &model.ResellerConfigHead{}, &model.RealtimePricingState{}))
+	user := model.User{Username: "seedance-price-test", Group: "default"}
+	require.NoError(t, db.Create(&user).Error)
+	source, err := plugins.Source("doubao")
+	require.NoError(t, err)
+	plugin, err := pluginruntime.NewRegistry().RegisterFactory(source, pluginruntime.Options{Key: "doubao"})
+	require.NoError(t, err)
+	adaptor := New(plugin)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/doubao/api/v3/contents/generations/tasks", nil)
+	info := &relaycommon.RelayInfo{UserId: user.Id, UserGroup: "default", UsingGroup: "default", CNYExchangeRate: 7, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channelID}}
+	sourceContext := map[string]any{"upstreamModel": upstream, "model": base, "seedanceProfileModel": model.SeedanceVideoProfileModel(plugin, base, upstream), "requestBody": map[string]any{"metadata": map[string]any{"resolution": "720p", "generate_audio": true}, "seconds": 4}}
+	// Absence of private model pricing is a valid, ordinary retail customer.
+	standard := adaptor.seedanceGenerationPrice(c, info, sourceContext, base, upstream)
+	require.NotNil(t, standard)
+	assert.EqualValues(t, model.ResellerRatioScale, standard.CustomerRatio)
+
+	row := model.ResellerModelConfig{UserID: user.Id, ChannelID: channelID, Model: base, ModelKey: fmt.Sprintf("%x", sha256.Sum256([]byte(base))), Ratio: model.ResellerRatioScale * 3 / 2}
+	require.NoError(t, db.Create(&row).Error)
+	quote := adaptor.seedanceGenerationPrice(c, info, sourceContext, base, upstream)
+	require.NotNil(t, quote)
+	adaptor.enhance = &enhanceSubmission{State: service.SeedanceEnhanceState{ConfigID: 1, SourceModel: upstream, Target: "1080p"}, GenerationPrice: quote}
+	var result pluginkit.SubmitResult
+	require.NoError(t, adaptor.freezeSeedanceEnhanceResponse(&result))
+	task := &model.Task{ChannelId: channelID, Properties: model.Properties{OriginModelName: base + "-enhance"}, PrivateData: model.TaskPrivateData{PluginState: result.State, BillingContext: &model.TaskBillingContext{Discount: &model.TaskBillingDiscount{ChannelId: channelID, Ratio: 0.8}}}}
+	// Mutate prices and request-scoped conversion after acceptance. Only the
+	// original 720p quote (and an actual, trusted reported source tier) can apply.
+	settings.PluginBillingExpr[key] = `tier("changed", u("tokens") * 200)`
+	require.NoError(t, db.Model(&row).Update("ratio", model.ResellerRatioScale).Error)
+	info.CNYExchangeRate, common.QuotaPerUnit = 9, 500000
+	usage := adaptor.seedanceGenerationUsage(map[string]any{"usage": map[string]any{"completion_tokens": 101, "total_tokens": 999, "allocation_output_resolution": "1080p"}}, upstream, base)
+	encoded, err := common.Marshal(usage)
+	require.NoError(t, err)
+	for _, tc := range []struct{ total, want int }{{190, 122}, {122, 122}, {100, 100}, {0, 0}} {
+		quota, tokens, pending := model.SeedanceUsageAllocation(task, string(encoded), tc.total)
+		assert.Empty(t, pending)
+		assert.Equal(t, tc.want, quota)
+		assert.Equal(t, 101, tokens)
+	}
+	reported := adaptor.seedanceGenerationUsage(map[string]any{"content": map[string]any{"resolution": "480p"}, "usage": map[string]any{"completion_tokens": 101}}, upstream, base)
+	encoded, err = common.Marshal(reported)
+	require.NoError(t, err)
+	quota, tokens, pending := model.SeedanceUsageAllocation(task, string(encoded), 400)
+	assert.Equal(t, 243, quota) // 202 × .8 rounds to 162, then × 1.5 gives 243.
+	assert.Equal(t, 101, tokens)
+	assert.Empty(t, pending)
+
+	// A pricing clock condition is evaluated at the historical submission.
+	quote.Tiered.ExprString = `day("UTC") == 12 ? tier("quoted", u("tokens") / 100000) : tier("other", 0)`
+	quote.Tiered.ExprHash = billingexpr.ExprHashString(quote.Tiered.ExprString)
+	for _, tc := range []struct{ day, want int }{{12, 122}, {13, 0}} {
+		quote.EvaluatedAt = time.Date(2015, 5, tc.day, 12, 0, 0, 0, time.UTC).Unix()
+		result.State = nil
+		require.NoError(t, adaptor.freezeSeedanceEnhanceResponse(&result))
+		task.PrivateData.PluginState = result.State
+		quota, _, pending := model.SeedanceUsageAllocation(task, `{"total_tokens":"101"}`, 400)
+		assert.Equal(t, tc.want, quota)
+		assert.Empty(t, pending)
+	}
+}
+
+func TestSeedanceGenerationAllocationRequiresActualUsage(t *testing.T) {
+	for _, usage := range []string{`{}`, `{"completion_tokens":0,"total_tokens":4}`, `{"completion_tokens":null,"total_tokens":4}`, `{"completion_tokens":true}`, `{"completion_tokens":-1}`, `{"completion_tokens":2.1}`, `{"total_tokens":"1.5"}`, `{"completion_tokens":2147483648}`} {
+		quota, tokens, pending := model.SeedanceUsageAllocation(nil, usage, 100)
+		assert.Equal(t, "source_usage_unavailable", pending, usage)
+		assert.Zero(t, quota)
+		assert.Zero(t, tokens)
+	}
+	quota, tokens, pending := model.SeedanceUsageAllocation(nil, `{"total_tokens":"37"}`, 100)
+	assert.Equal(t, "source_price_unavailable", pending)
+	assert.Equal(t, 37, tokens)
+	assert.Zero(t, quota)
+}
+
+func TestSeedanceGenerationAllocationLegacyAndInvalidPrices(t *testing.T) {
+	const base = "overseas-seedance"
+	task := &model.Task{ChannelId: 168, Properties: model.Properties{OriginModelName: base + "-enhance"}}
+	fixed, free := 23, 0
+	for _, tc := range []struct {
+		name          string
+		perCall       *int
+		ratios        *model.SeedanceTokenRatios
+		channel, want int
+		pending       string
+	}{
+		{name: "per call", perCall: &fixed, channel: 168, want: 23},
+		{name: "free per call", perCall: &free, channel: 168},
+		{name: "legacy ratio truncates the product once", ratios: &model.SeedanceTokenRatios{Model: 1.1, Group: 1.5, Other: 0.25}, channel: 168, want: 4},
+		{name: "different channel", perCall: &fixed, channel: 167, pending: "source_price_invalid"},
+		{name: "invalid incomplete snapshot", channel: 168, pending: "source_price_invalid"},
+		{name: "saturated calculated charge", ratios: &model.SeedanceTokenRatios{Model: common.MaxQuota, Group: 1, Other: 1}, channel: 168, pending: "source_price_invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			price := &model.SeedanceGenerationPrice{Version: 1, BaseModel: base, ChannelID: tc.channel, CustomerRatio: model.ResellerRatioScale, PerCallQuota: tc.perCall, TokenRatios: tc.ratios}
+			state, err := common.Marshal(map[string]any{"seedance_enhance": map[string]any{"generation_price": price}})
+			require.NoError(t, err)
+			task.PrivateData.PluginState = state
+			quota, tokens, pending := model.SeedanceUsageAllocation(task, `{"completion_tokens":10}`, 80)
+			assert.Equal(t, tc.want, quota)
+			assert.Equal(t, 10, tokens)
+			assert.Equal(t, tc.pending, pending)
+		})
+	}
+}
 
 func TestSeedanceQueryCancellationCoversHeadersAndBody(t *testing.T) {
 	service.InitHttpClient()

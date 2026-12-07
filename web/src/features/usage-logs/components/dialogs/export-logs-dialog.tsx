@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { getRouteApi } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BillingExportButton } from '@/features/billing-export/report-export-button'
@@ -32,6 +32,7 @@ import {
   getLogCsvRow,
   toCsvLine,
 } from '../../lib/export'
+import { UsageLogSnapshot } from '../../lib/usage-log-snapshot'
 import { buildApiParams, getDefaultTimeRange } from '../../lib/utils'
 import { CompactDateTimeRangePicker } from '../compact-date-time-range-picker'
 import { useLogsViewScope } from '../usage-logs-provider'
@@ -41,6 +42,7 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const DEFAULT_MAX_RANGE_DAYS = 365
 
 export function ExportLogsDialog() {
+  const asOf = useContext(UsageLogSnapshot)
   const { t } = useTranslation()
   const searchParams = route.useSearch()
   const { canManageScope, isAdminView } = useLogsViewScope()
@@ -61,7 +63,9 @@ export function ExportLogsDialog() {
     }
   }
   const changeRange = () => {
-    const defaults = getDefaultTimeRange()
+    const defaults = getDefaultTimeRange(
+      asOf ? new Date(asOf / 1000) : undefined
+    )
     setRange({
       start: searchParams.startTime
         ? new Date(searchParams.startTime)
@@ -105,13 +109,14 @@ export function ExportLogsDialog() {
               t('Browser time zone'),
               Intl.DateTimeFormat().resolvedOptions().timeZone,
               t('Data as of'),
-              format(new Date()),
+              format(new Date(asOf ? asOf / 1000 : Date.now())),
             ]),
             toCsvLine(getLogCsvHeader(isAdminView, t)),
           ]
           await exportLogs(
             {
               ...buildApiParams({
+                asOf,
                 page: 1,
                 pageSize: 1,
                 searchParams,

@@ -18,9 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
+import { useContext } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
+import { formatBillQuota } from '@/lib/billing-amount'
 import { formatLogQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -28,6 +30,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
+import { UsageLogSnapshot } from '../lib/usage-log-snapshot'
 import { buildApiParams } from '../lib/utils'
 import { PersonalLogStatsAction } from './personal-log-stats-action'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
@@ -50,10 +53,15 @@ function StatBadge(props: {
   )
 }
 
-export function CommonLogsStats(props: { manual?: boolean }) {
+export function CommonLogsStats(props: {
+  manual?: boolean
+  personalCursor?: boolean
+}) {
   const { t } = useTranslation()
   const { isAdminView: isAdmin } = useLogsViewScope()
   const userId = useAuthStore((state) => state.auth.user?.id)
+  const role = useAuthStore((state) => state.auth.user?.role)
+  const asOf = useContext(UsageLogSnapshot)
   const searchParams = route.useSearch()
   const statSearch = props.manual
     ? {
@@ -62,23 +70,43 @@ export function CommonLogsStats(props: { manual?: boolean }) {
         model: searchParams.model,
         token: searchParams.token,
         group: searchParams.group,
+        type: searchParams.type,
+        requestId: searchParams.requestId,
+        upstreamRequestId: searchParams.upstreamRequestId,
       }
     : searchParams
   const { sensitiveVisible } = useUsageLogsContext()
 
   const query = useQuery({
     enabled: !props.manual,
-    queryKey: props.manual
-      ? ['usage-logs-stats', 'manual', userId, statSearch]
-      : ['usage-logs-stats', isAdmin, statSearch],
+    queryKey: [
+      'usage-logs-stats',
+      userId,
+      role,
+      isAdmin,
+      props.manual,
+      props.personalCursor,
+      statSearch,
+      asOf,
+    ],
     queryFn: async () => {
       const params = buildApiParams({
+        asOf,
         page: 1,
         pageSize: 1,
         searchParams: statSearch,
         columnFilters: [],
         isAdmin,
       })
+      if (
+        asOf &&
+        props.personalCursor &&
+        !statSearch.startTime &&
+        !statSearch.endTime
+      ) {
+        delete params.start_timestamp
+        delete params.end_timestamp
+      }
 
       const result = isAdmin
         ? requireServerSuccess(await getLogStats(params))
@@ -88,7 +116,6 @@ export function CommonLogsStats(props: { manual?: boolean }) {
         ? result.data || DEFAULT_LOG_STATS
         : DEFAULT_LOG_STATS
     },
-    placeholderData: props.manual ? undefined : (previousData) => previousData,
     ...(props.manual && { retry: false, meta: { errorToast: false } }),
   })
 
@@ -107,7 +134,11 @@ export function CommonLogsStats(props: { manual?: boolean }) {
     <div className='flex flex-wrap items-center gap-2'>
       <StatBadge
         label={t('Usage')}
-        value={sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••'}
+        value={
+          sensitiveVisible
+            ? (asOf ? formatBillQuota : formatLogQuota)(stats?.quota || 0)
+            : '••••'
+        }
         accent='bg-sky-500/70'
       />
       <StatBadge

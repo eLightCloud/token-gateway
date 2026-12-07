@@ -221,11 +221,20 @@ test('opens and refreshes the latest page without reading statistics until reque
   const calls = renderPersonalLogs()
   const user = userEvent.setup()
   await screen.findAllByText('cursor-result')
-  expect(calls).toEqual(['/api/log/self/page?page_size=100&cursor='])
+  expect(calls).toHaveLength(1)
+  const initial = new URL(calls[0], 'http://localhost')
+  expect(initial.pathname).toBe('/api/log/self/page')
+  expect(initial.searchParams.get('view')).toBe('usage')
+  expect(initial.searchParams.get('page_size')).toBe('100')
+  expect(initial.searchParams.get('cursor')).toBe('')
+  expect(initial.searchParams.get('as_of')).toMatch(/^\d{16}$/)
 
   await user.click(screen.getByRole('button', { name: 'Refresh latest' }))
   await waitFor(() => expect(calls).toHaveLength(2))
-  expect(calls[1]).toBe(calls[0])
+  const refreshed = new URL(calls[1], 'http://localhost').searchParams
+  expect(Number(refreshed.get('as_of'))).toBeGreaterThan(
+    Number(initial.searchParams.get('as_of'))
+  )
 
   await user.click(
     screen.getByRole('button', {
@@ -234,6 +243,9 @@ test('opens and refreshes the latest page without reading statistics until reque
   )
   await screen.findByText('RPM')
   expect(calls[2]).toMatch(/^\/api\/log\/self\/stat\?/)
+  const stats = new URL(calls[2], 'http://localhost').searchParams
+  expect(stats.get('as_of')).toBe(refreshed.get('as_of'))
+  expect(stats.get('view')).toBe('usage')
 })
 
 test('falls back at first load when the receiving node disables cursor paging', async () => {

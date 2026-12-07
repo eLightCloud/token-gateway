@@ -29,11 +29,11 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import dayjs from '@/lib/dayjs'
-import { formatBillQuota } from '@/lib/billing-amount'
 import { formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
 import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
+import { formatUsageRowQuota } from '../lib/seedance-usage'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -86,7 +86,7 @@ export function CommonLogMobileCard<TData>(props: {
     },
     cost: {
       label: t('Recorded consumption amount'),
-      value: formatBillQuota(loggedChargeQuota(log)),
+      value: formatUsageRowQuota(loggedChargeQuota(log), other),
       visible: displayable && props.cells.has('quota'),
     },
     time: {
@@ -137,6 +137,7 @@ export function CommonLogMobileCard<TData>(props: {
     0
   const showTokens =
     displayable &&
+    other?.seedance_usage_stage !== 'enhancement' &&
     props.cells.has('prompt_tokens') &&
     (log.prompt_tokens > 0 ||
       log.completion_tokens > 0 ||

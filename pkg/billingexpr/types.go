@@ -3,11 +3,15 @@ package billingexpr
 import (
 	"crypto/sha256"
 	"fmt"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 )
 
 type RequestInput struct {
+	// At pins clock-dependent rules when replaying a historical quote.
+	// The normal billing path evaluates them at the time of evaluation.
+	At              time.Time
 	CNYExchangeRate float64
 	Headers         map[string]string
 	Body            []byte

@@ -47,9 +47,11 @@ func TestSeedanceEnhanceStorage(c *gin.Context) {
 
 func GetSeedanceEnhanceBilling(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	query := model.DB.Where("task_id = ?", c.Param("task_id"))
+	ctx := c.Request.Context()
+	query := model.DB.WithContext(ctx).Where("task_id = ?", c.Param("task_id"))
 	admin := c.GetInt("role") >= common.RoleAdminUser
-	if !admin {
+	usage := c.Query("view") == "usage"
+	if !admin || (usage && c.Query("scope") == "self") {
 		query = query.Where("user_id = ?", c.GetInt("id"))
 	}
 	var task model.Task
@@ -57,5 +59,13 @@ func GetSeedanceEnhanceBilling(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "Task not found"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": service.SeedanceEnhanceBillingSummary(&task, admin, c.GetInt("role") == common.RoleRootUser)})
+	root := c.GetInt("role") == common.RoleRootUser
+	bill := service.SeedanceEnhanceBillingSummary(&task, admin, root)
+	if usage {
+		if err := addSeedanceUsageDetails(c, bill, &task, root); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": bill})
 }

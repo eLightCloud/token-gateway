@@ -114,7 +114,8 @@ function buildSearchSourceKey(values: {
 
 interface CommonLogsFilterBarProps<TData> {
   table: Table<TData>
-  onPersonalSearch?: () => void
+  personalCursor?: boolean
+  onRefreshSnapshot?: () => void
   manualStats?: boolean
 }
 
@@ -128,8 +129,8 @@ export function CommonLogsFilterBar<TData>(
   const searchParams = route.useSearch()
   const { isAdminView: isAdmin } = useLogsViewScope()
   const { sensitiveVisible, setSensitiveVisible } = useUsageLogsContext()
-  const onPersonalSearch = props.onPersonalSearch
-  const personalCursor = onPersonalSearch !== undefined
+  const refreshSnapshot = props.onRefreshSnapshot
+  const personalCursor = Boolean(props.personalCursor)
   const fetchingLogs = useIsFetching({
     queryKey: [personalCursor ? 'personal-log-page' : 'logs'],
   })
@@ -233,8 +234,8 @@ export function CommonLogsFilterBar<TData>(
           ...(personalCursor && { pageSize: searchParams.pageSize }),
         },
       })
-      if (onPersonalSearch) {
-        onPersonalSearch()
+      if (refreshSnapshot) {
+        refreshSnapshot()
         return
       }
       queryClient.invalidateQueries({ queryKey: ['logs'] })
@@ -245,7 +246,7 @@ export function CommonLogsFilterBar<TData>(
       logType,
       navigate,
       personalCursor,
-      onPersonalSearch,
+      refreshSnapshot,
       queryClient,
       searchParams.pageSize,
     ]
@@ -276,8 +277,8 @@ export function CommonLogsFilterBar<TData>(
         ...(personalCursor && { pageSize: searchParams.pageSize }),
       },
     })
-    if (onPersonalSearch) {
-      onPersonalSearch()
+    if (refreshSnapshot) {
+      refreshSnapshot()
       return
     }
     queryClient.invalidateQueries({ queryKey: ['logs'] })
@@ -285,7 +286,7 @@ export function CommonLogsFilterBar<TData>(
   }, [
     navigate,
     personalCursor,
-    onPersonalSearch,
+    refreshSnapshot,
     queryClient,
     searchParams.pageSize,
   ])
@@ -332,7 +333,12 @@ export function CommonLogsFilterBar<TData>(
     'Only used to find historical logs. New records are available in Audit Logs.'
   )
 
-  const statsBar = <CommonLogsStats manual={props.manualStats} />
+  const statsBar = (
+    <CommonLogsStats
+      manual={props.manualStats}
+      personalCursor={personalCursor}
+    />
+  )
   const sensitiveToggle = (
     <Tooltip>
       <TooltipTrigger

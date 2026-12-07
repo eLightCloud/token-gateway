@@ -39,6 +39,7 @@ import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { UsageLogSnapshot } from '../../lib/usage-log-snapshot'
 import { ExportLogsDialog } from '../dialogs/export-logs-dialog'
 import { UsageLogsProvider } from '../usage-logs-provider'
 
@@ -89,7 +90,9 @@ function renderExport(options: {
     component: () => (
       <UsageLogsProvider>
         <h1>Common Logs</h1>
-        <ExportLogsDialog />
+        <UsageLogSnapshot.Provider value={1770000000000000}>
+          <ExportLogsDialog />
+        </UsageLogSnapshot.Provider>
       </UsageLogsProvider>
     ),
     validateSearch: (search: Record<string, unknown>) => search,
@@ -210,6 +213,8 @@ it('downloads the streamed logs of the current filters as CSV', async () => {
   const params = new URL(String(url), 'http://localhost').searchParams
   expect(String(url)).toMatch(/^\/api\/log\/self\/export\?/)
   expect(params.get('model_name')).toBe('gpt-4o')
+  expect(params.get('view')).toBe('usage')
+  expect(params.get('as_of')).toBe('1770000000000000')
   expect(params.get('start_timestamp')).toBe(
     String(Math.floor(range.startTime / 1000))
   )

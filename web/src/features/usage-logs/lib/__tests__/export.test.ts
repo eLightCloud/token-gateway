@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { createInstance } from 'i18next'
 import { describe, expect, test } from 'vitest'
 
+import { useSystemConfigStore } from '@/stores/system-config-store'
+
 import type { UsageLog } from '../../data/schema'
 import { getLogCsvHeader, getLogCsvRow, toCsvLine } from '../export'
 
@@ -72,6 +74,63 @@ async function chineseTranslator() {
 }
 
 describe('usage log CSV export', () => {
+  test.each(['USD', 'CNY', 'CUSTOM', 'TOKENS'] as const)(
+    'stage rows sum to the visible net charge in %s and assign tokens to generation only',
+    (unit) => {
+      const config = useSystemConfigStore.getState().config
+      useSystemConfigStore.getState().setConfig({
+        currency: {
+          ...config.currency,
+          quotaDisplayType: unit,
+          quotaPerUnit: 3,
+          usdExchangeRate: 2,
+          customCurrencyExchangeRate: 7,
+        },
+      })
+      try {
+        const t = (s: string) => s
+        const header = getLogCsvHeader(true, t)
+        const project = (stage: string, quota: number) =>
+          getLogCsvRow(
+            {
+              ...consumeLog,
+              model_name: 'seedance-enhance',
+              quota,
+              other: JSON.stringify({
+                seedance_usage_stage: stage,
+                seedance_total_quota: 2,
+                seedance_generation_quota: 1,
+                seedance_base_model: 'seedance',
+                money_snapshot: { amount: '3.45' },
+              }),
+            },
+            true,
+            t
+          )
+        const generation = project('generation', 1)
+        const enhancement = project('enhancement', 1)
+        const total = project('total', 2)
+        const amount = header.indexOf('Recorded consumption amount')
+        const scale = (cell: string) => Math.round(Number(cell) * 1e8)
+        expect(scale(generation[amount]) + scale(enhancement[amount])).toBe(
+          scale(total[amount])
+        )
+        expect(generation[header.indexOf('Model')]).toBe('seedance')
+        expect(enhancement[header.indexOf('Model')]).toBe('seedance-enhance')
+        expect(generation[header.indexOf('Output Tokens')]).toBe('16')
+        expect(enhancement[header.indexOf('Output Tokens')]).toBe('')
+        expect(generation[header.indexOf('Details')]).toBe(
+          'Source video generation'
+        )
+        expect(enhancement[header.indexOf('Details')]).toBe('Video enhancement')
+        expect(enhancement[header.indexOf('Historical CNY amount')]).toBe(
+          '3.45'
+        )
+      } finally {
+        useSystemConfigStore.getState().setConfig(config)
+      }
+    }
+  )
   test('header in the user view has no user or channel column', async () => {
     const t = await chineseTranslator()
 

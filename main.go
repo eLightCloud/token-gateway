@@ -191,6 +191,7 @@ func main() {
 	controller.RegisterScheduledSystemTasks()
 	service.StartSystemTaskRunner()
 	service.StartChannelBillDiagnosticRecovery()
+	service.StartSeedanceUsagePublication()
 	service.StartOperationsNotifications()
 	service.StartWalletReminders()
 

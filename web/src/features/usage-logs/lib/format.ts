@@ -254,7 +254,10 @@ export function formatModelName(log: UsageLog): {
   )
 
   return {
-    name: log.model_name,
+    name:
+      other?.seedance_usage_stage === 'generation'
+        ? other.seedance_base_model || log.model_name
+        : log.model_name,
     isMapped,
     actualModel: isMapped ? other.upstream_model_name : undefined,
     responseModel: other?.response_model,

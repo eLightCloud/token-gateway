@@ -17,16 +17,27 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import { useContext } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { formatBillQuota } from '@/lib/billing-amount'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatNumber } from '@/lib/format'
+import {
+  formatLogQuota,
+  formatNumber,
+  formatTimestampToDate,
+} from '@/lib/format'
+import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
+import { LOG_TYPE_ENUM } from '../../constants'
+import { formatUsageRowQuota, usageSplitReason } from '../../lib/seedance-usage'
+import { UsageLogSnapshot } from '../../lib/usage-log-snapshot'
 import { DetailRow, DetailSection } from './log-detail-layout'
 
 type VideoBill = {
@@ -38,6 +49,8 @@ type VideoBill = {
     | 'refunding'
     | 'refunded'
   final_quota: number | null
+  confirmed_at?: number
+  receipts?: { time: number; type: number; quota: number }[]
   seconds?: number
   resolution?: string
   fps?: number
@@ -51,6 +64,12 @@ type VideoBill = {
     generation_usage?: Record<string, number>
   }
   root_info?: {
+    usage_split?: {
+      total_quota: number
+      generation_quota?: number
+      tokens: number
+      pending_reason?: string
+    }
     attempts: {
       number: number
       status: string
@@ -73,20 +92,40 @@ export function VideoEnhanceBilling(props: {
   taskId: string
   open: boolean
   isAdmin: boolean
+  usageView?: boolean
+  listedSplitReason?: string
   formatQuota?: (quota: number) => string
   formatUSD?: (amount: number) => string
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const userId = useAuthStore((s) => s.auth.user?.id)
+  const role = useAuthStore((s) => s.auth.user?.role)
+  const asOf = useContext(UsageLogSnapshot)
+  const scope = props.isAdmin ? 'all' : 'self'
+  const amount = props.usageView
+    ? formatBillQuota
+    : (props.formatQuota ?? formatLogQuota)
   const query = useQuery({
-    queryKey: ['video-enhance-task-bill', props.taskId],
+    queryKey: [
+      'video-enhance-task-bill',
+      userId,
+      role,
+      scope,
+      props.usageView,
+      asOf,
+      props.taskId,
+    ],
     enabled: props.open && Boolean(props.taskId),
     queryFn: async () => {
+      const params = new URLSearchParams({ view: 'usage', scope })
+      if (asOf) params.set('as_of', String(asOf))
+      const path = `/api/log/task_billing/${encodeURIComponent(props.taskId)}`
       const response = await api.get<{
         success: boolean
         message?: string
         data: VideoBill
-      }>(`/api/log/task_billing/${encodeURIComponent(props.taskId)}`)
+      }>(props.usageView ? `${path}?${params}` : path)
       return requireServerSuccess(response.data).data
     },
     refetchInterval: (query) => {
@@ -106,6 +145,10 @@ export function VideoEnhanceBilling(props: {
     )
   }
   const bill = query.data
+  const split =
+    props.usageView && role === ROLE.SUPER_ADMIN
+      ? bill.root_info?.usage_split
+      : undefined
   return (
     <DetailSection label={t('Final video billing')}>
       <DetailRow
@@ -142,9 +185,62 @@ export function VideoEnhanceBilling(props: {
       {bill.final_quota !== null && (
         <DetailRow
           label={t('Final net consumption')}
-          value={(props.formatQuota ?? formatLogQuota)(bill.final_quota)}
+          value={amount(bill.final_quota)}
         />
       )}
+      {split?.generation_quota != null && (
+        <>
+          <DetailRow
+            label={t('Source video generation')}
+            value={formatBillQuota(split.generation_quota, locale)}
+          />
+          <DetailRow
+            label={t('Video enhancement')}
+            value={formatUsageRowQuota(
+              split.total_quota - split.generation_quota,
+              {
+                seedance_usage_stage: 'enhancement',
+                seedance_total_quota: split.total_quota,
+                seedance_generation_quota: split.generation_quota,
+              },
+              locale
+            )}
+          />
+        </>
+      )}
+      {split && split.tokens > 0 && (
+        <DetailRow
+          label={t('Source video tokens')}
+          value={formatNumber(split.tokens, locale)}
+        />
+      )}
+      {split?.pending_reason &&
+        split.pending_reason !== props.listedSplitReason && (
+          <DetailRow
+            label={t('Charge split pending review')}
+            value={t(usageSplitReason(split.pending_reason))}
+          />
+        )}
+      {props.usageView && bill.confirmed_at != null && (
+        <DetailRow
+          label={t('Settlement time')}
+          value={formatTimestampToDate(bill.confirmed_at)}
+        />
+      )}
+      {props.usageView &&
+        bill.receipts?.map((receipt, index) => (
+          <DetailRow
+            // Identical receipts can share time, type and quota. These rows have no local state.
+            // oxlint-disable-next-line react/no-array-index-key
+            key={index}
+            label={`${t(receipt.type === LOG_TYPE_ENUM.REFUND ? 'Refund' : 'Consumption')} · ${formatTimestampToDate(receipt.time)}`}
+            value={amount(
+              receipt.type === LOG_TYPE_ENUM.REFUND
+                ? -Math.abs(receipt.quota)
+                : receipt.quota
+            )}
+          />
+        ))}
       <p className='text-muted-foreground text-xs'>
         {t(
           'Linked entries record reservations, adjustments or refunds for the same task. Each entry amount is not the final task total.'
@@ -170,7 +266,7 @@ export function VideoEnhanceBilling(props: {
         </>
       )}
       {props.isAdmin &&
-        bill.root_info?.attempts.map((attempt) => (
+        bill.root_info?.attempts?.map((attempt) => (
           <div key={attempt.number} className='space-y-1'>
             <DetailRow
               label={t('Enhancement attempt {{number}}', {

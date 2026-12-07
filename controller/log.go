@@ -62,6 +62,10 @@ func GetAllLogs(c *gin.Context) {
 	}
 	defer release()
 	pageInfo := common.GetPageQuery(c)
+	if c.Query("view") == "usage" {
+		respondSeedanceUsagePage(c, ctx, false, logFilterFromQuery(c, true), pageInfo)
+		return
+	}
 	logs, total, err := model.GetAllLogsWithContext(ctx, logFilterFromQuery(c, true), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
@@ -94,6 +98,10 @@ func GetUserLogs(c *gin.Context) {
 		return
 	}
 	defer release()
+	if c.Query("view") == "usage" {
+		respondSeedanceUsagePage(c, ctx, true, filter, pageInfo)
+		return
+	}
 	logs, total, err := model.GetUserLogsWithContext(ctx, c.GetInt("id"), filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		resellerResponse(c, nil, err)
@@ -198,7 +206,9 @@ func exportLogs(c *gin.Context, all bool) {
 		count++
 		return nil
 	}
-	if all {
+	if c.Query("view") == "usage" {
+		err = model.StreamSeedanceUsageLogs(ctx, seedanceUsageQuery(c, !all, filter), writeLog)
+	} else if all {
 		err = model.StreamAllLogs(ctx, filter, c.GetInt("role"), writeLog)
 	} else {
 		err = model.StreamUserLogs(ctx, userId, filter, writeLog)
@@ -270,6 +280,10 @@ func GetLogsStat(c *gin.Context) {
 		return
 	}
 	defer release()
+	if c.Query("view") == "usage" {
+		respondSeedanceUsageStats(c, ctx, false, startTimestamp)
+		return
+	}
 	stat, err := model.SumUsedQuotaWithContext(ctx, logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
 	if err != nil {
 		common.ApiError(c, err)
@@ -308,6 +322,10 @@ func GetLogsSelfStat(c *gin.Context) {
 		return
 	}
 	defer release()
+	if c.Query("view") == "usage" {
+		respondSeedanceUsageStats(c, ctx, true, startTimestamp)
+		return
+	}
 	channel, err := resellerVisibleStatChannel(ctx, c.GetInt("id"), channel)
 	if err != nil {
 		resellerResponse(c, nil, err)

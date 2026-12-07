@@ -243,7 +243,10 @@ func InitLogDB() (err error) {
 		common.SetLogDatabaseType(common.MainDatabaseType())
 		initCol()
 		if common.IsMasterNode {
-			return MigrateAuditLogs()
+			if err := MigrateAuditLogs(); err != nil {
+				return err
+			}
+			return migrateSeedanceUsageReadModel(LOG_DB)
 		}
 		return
 	}
@@ -394,6 +397,7 @@ func migrateDB() error {
 		&RelayOperation{},
 		&SeedanceEnhanceConfig{},
 		&SeedanceEnhanceExecution{},
+		&SeedanceUsagePublication{},
 		&SeedanceEnhanceAttempt{},
 		&UserQuotaAdjustment{},
 		&UserQuotaAdjustmentLegacyFact{},
@@ -493,6 +497,9 @@ func migrateLOGDB() error {
 		return err
 	}
 	if err := MigrateAuditLogs(); err != nil {
+		return err
+	}
+	if err := migrateSeedanceUsageReadModel(LOG_DB); err != nil {
 		return err
 	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {

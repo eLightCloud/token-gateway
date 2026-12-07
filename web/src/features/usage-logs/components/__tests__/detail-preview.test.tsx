@@ -132,6 +132,22 @@ function renderPreview(other: LogOtherData, isAdmin = true, type?: number) {
   return screen.getByRole('button', { name: /./ })
 }
 
+test('shows the reason in details when a historical charge cannot be split', async () => {
+  fireEvent.click(
+    renderPreview(
+      {
+        task_id: 'order-pending',
+        seedance_usage_stage: 'pending',
+        seedance_split_reason: 'source_price_unavailable',
+      },
+      false
+    )
+  )
+  expect(await screen.findByRole('dialog')).toBeVisible()
+  expect(screen.getByText('Original model price unavailable')).toBeVisible()
+  expect(screen.getByText('order-pending')).toBeVisible()
+})
+
 test('keeps log details open when the parent refreshes with unchanged data', async () => {
   const other = { model_price: 0.25 }
   const wrapper = ({ children }: { children: React.ReactNode }) => (

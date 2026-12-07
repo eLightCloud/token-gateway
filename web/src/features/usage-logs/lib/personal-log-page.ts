@@ -36,6 +36,8 @@ function isPersonalLogPageUnavailable(error: unknown): boolean {
 
 export function usePersonalLogPage(config: {
   enabled: boolean
+  asOf?: number
+  role?: number
   userId: number | undefined
   pageSize: number
   searchParams: Record<string, unknown>
@@ -50,7 +52,7 @@ export function usePersonalLogPage(config: {
   }
   delete params.p
   const search = buildQueryParams({ ...params })
-  const scope = `${session}:${config.userId}:${search}`
+  const scope = `${session}:${config.userId}:${config.role}:${search}`
   const [saved, setSaved] = useState<PersonalLogScroll>()
   const [moving, setMoving] = useState(false)
   const [unavailableFor, setUnavailableFor] = useState<number>()

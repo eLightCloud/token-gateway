@@ -23,6 +23,8 @@ import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { formatLogQuota } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
@@ -406,6 +408,73 @@ test('enhancement details show millisecond seconds and final task cost independe
     queryClient.clear()
   }
 })
+
+test.each([
+  { role: ROLE.SUPER_ADMIN, pending: false, showsSplit: true },
+  { role: ROLE.SUPER_ADMIN, pending: true, showsSplit: false },
+  { role: ROLE.ADMIN, pending: false, showsSplit: false },
+])(
+  'limits the order allocation to root even in the self view ($role, pending: $pending)',
+  async ({ role, pending, showsSplit }) => {
+    const previous = useAuthStore.getState()
+    useAuthStore.setState({
+      auth: { ...previous.auth, user: { id: 7, role, username: 'owner' } },
+    })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          task_id: 'test-allocation',
+          final_quota: 15000,
+          billing_status: 'settled',
+          root_info: {
+            usage_split: {
+              total_quota: 15000,
+              tokens: 22,
+              ...(pending
+                ? { pending_reason: 'source_price_unavailable' }
+                : { generation_quota: 10000 }),
+            },
+          },
+        },
+      },
+    })
+    const client = new QueryClient()
+    const view = render(
+      <QueryClientProvider client={client}>
+        <VideoEnhanceBilling
+          open
+          usageView
+          isAdmin={false}
+          taskId='test-allocation'
+        />
+      </QueryClientProvider>
+    )
+    try {
+      await screen.findByText('Final net consumption')
+      if (showsSplit) {
+        expect(
+          screen.getByText('Source video generation').nextElementSibling
+        ).toHaveTextContent('$0.02')
+        expect(
+          screen.getByText('Video enhancement').nextElementSibling
+        ).toHaveTextContent('$0.01')
+        expect(
+          screen.getByText('Source video tokens').nextElementSibling
+        ).toHaveTextContent('22')
+      } else {
+        expect(screen.queryByText('Video enhancement')).toBeNull()
+      }
+      expect(
+        Boolean(screen.queryByText('Original model price unavailable'))
+      ).toBe(pending)
+    } finally {
+      view.unmount()
+      client.clear()
+      useAuthStore.setState(previous)
+    }
+  }
+)
 
 test('administrators see processing diagnostics and root-only provider request IDs', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({

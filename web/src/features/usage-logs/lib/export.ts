@@ -16,13 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatBillQuota } from '@/lib/billing-amount'
 import { getCurrencyLabel } from '@/lib/currency'
 import { formatTimestampToDate } from '@/lib/format'
 
 import { LOG_TYPE_ENUM } from '../constants'
 import type { UsageLog } from '../data/schema'
-import { logTokenName, parseLogOther, renderLogContent } from './format'
+import {
+  formatModelName,
+  logTokenName,
+  parseLogOther,
+  renderLogContent,
+} from './format'
+import { formatUsageRowQuota, usageStageLabel } from './seedance-usage'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -71,6 +76,8 @@ export function getLogCsvRow(
   const unit = getCurrencyLabel()
   const amountUnit = unit === 'Tokens' ? t('Billing quota') : unit
   const usage = isDisplayableLogType(log.type)
+  const stage = usageStageLabel(other)
+  const showTokens = usage && other?.seedance_usage_stage !== 'enhancement'
   const withHistoricalAmount =
     log.type === LOG_TYPE_ENUM.CONSUME || log.type === LOG_TYPE_ENUM.REFUND
   const historicalAmount = other?.money_snapshot?.amount ?? ''
@@ -92,18 +99,20 @@ export function getLogCsvRow(
     ...(isAdmin ? [log.username ?? ''] : []),
     logTokenName(log, t),
     log.group ?? '',
-    log.model_name ?? '',
+    formatModelName(log).name ?? '',
     ...(isAdmin ? [channel] : []),
     usage ? t(log.is_stream ? 'Yes' : 'No') : '',
-    usage ? String(log.prompt_tokens ?? 0) : '',
-    usage ? String(log.completion_tokens ?? 0) : '',
-    usage ? String(other?.cache_tokens ?? 0) : '',
-    usage ? String(cacheWrite) : '',
+    showTokens ? String(log.prompt_tokens ?? 0) : '',
+    showTokens ? String(log.completion_tokens ?? 0) : '',
+    showTokens ? String(other?.cache_tokens ?? 0) : '',
+    showTokens ? String(cacheWrite) : '',
     usage
-      ? formatBillQuota(loggedChargeQuota(log), 'en-US', false).replaceAll(
-          ',',
-          ''
-        )
+      ? formatUsageRowQuota(
+          loggedChargeQuota(log),
+          other,
+          'en-US',
+          false
+        ).replaceAll(',', '')
       : '',
     usage ? amountUnit : '',
     isTimingLogType(log.type) ? `${log.use_time ?? 0}s` : '',
@@ -113,7 +122,7 @@ export function getLogCsvRow(
     withHistoricalAmount && !hasHistoricalAmount
       ? t('Historical exchange rate unavailable')
       : '',
-    renderLogContent(other, t) ?? log.content ?? '',
+    stage ? t(stage) : (renderLogContent(other, t) ?? log.content ?? ''),
   ]
 }
 

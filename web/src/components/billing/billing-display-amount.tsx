@@ -12,13 +12,14 @@ export function BillingDisplayAmount(props: {
   quota: number
   snapshot?: BillMoneySnapshot
   showAuditDetails?: boolean
+  formatAmount?: typeof formatBillQuota
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
     <>
       <span className='block tabular-nums'>
-        {formatBillQuota(props.quota, locale)}
+        {(props.formatAmount ?? formatBillQuota)(props.quota, locale)}
       </span>
       <span className='text-muted-foreground block text-xs'>
         {props.snapshot

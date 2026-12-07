@@ -97,6 +97,39 @@ function renderLogs(props: Parameters<typeof Fixture>[0] = {}) {
   )
 }
 
+it('shows both allocated charges for the same task on mobile, including in the self view', () => {
+  renderLogs({
+    admin: false,
+    logs: (['generation', 'enhancement'] as const).map((stage, index) => ({
+      ...log,
+      model_name: 'seedance-enhance',
+      quota: (index + 1) * 5000,
+      prompt_tokens: 0,
+      completion_tokens: index === 0 ? 98 : 0,
+      other: JSON.stringify({
+        task_id: 'order-1',
+        seedance_usage_stage: stage,
+        seedance_base_model: 'seedance',
+        seedance_total_quota: 15000,
+        seedance_generation_quota: 5000,
+      }),
+    })),
+  })
+  expect(
+    screen.getByRole('button', { name: 'Source video generation' })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Video enhancement' })
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Model: seedance' })).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Model: seedance-enhance' })
+  ).toBeVisible()
+  expect(screen.getByText('$0.01')).toBeVisible()
+  expect(screen.getByText('$0.02')).toBeVisible()
+  expect(screen.getByText('98')).toBeVisible()
+})
+
 it('shows model mismatch evidence when tapping the mobile model badge', async () => {
   const user = userEvent.setup()
   renderLogs({

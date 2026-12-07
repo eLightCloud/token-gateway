@@ -50,6 +50,10 @@ import { shouldShowBillingSource } from '../lib/billing-source'
 import { useColumnsByCategory } from '../lib/columns'
 import { parseLogOther } from '../lib/format'
 import { usePersonalLogPage } from '../lib/personal-log-page'
+import {
+  UsageLogSnapshot,
+  useUsageLogSnapshot,
+} from '../lib/usage-log-snapshot'
 import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
@@ -104,6 +108,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const isMobile = useMediaQuery('(max-width: 640px)')
   const searchParams = route.useSearch()
   const userId = useAuthStore((state) => state.auth.user?.id)
+  const role = useAuthStore((state) => state.auth.user?.role)
+  const snapshot = useUsageLogSnapshot(userId, role, viewAccess, searchParams)
+  const asOf = logCategory === 'common' ? snapshot.asOf : undefined
   const personalFirstPage =
     logCategory === 'common' && !isAdmin && (searchParams.page ?? 1) <= 1
   const { data: status, isLoading: statusLoading } = useQuery({
@@ -181,6 +188,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   })
 
   const personalPage = usePersonalLogPage({
+    asOf,
+    role,
     enabled: cursorAvailable,
     userId,
     pageSize: pagination.pageSize,
@@ -194,6 +203,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       'logs',
       logCategory,
       viewAccess,
+      userId,
+      role,
+      asOf,
       pagination.pageIndex + 1,
       pagination.pageSize,
       columnFilters,
@@ -202,6 +214,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     ],
     queryFn: async () => {
       const result = await fetchLogsByCategory({
+        asOf,
         logCategory,
         isAdmin,
         page: pagination.pageIndex + 1,
@@ -219,7 +232,10 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     placeholderData: (previousData, previousQuery) => {
       if (
         previousQuery?.queryKey[1] === logCategory &&
-        previousQuery.queryKey[2] === viewAccess
+        previousQuery.queryKey[2] === viewAccess &&
+        previousQuery.queryKey[3] === userId &&
+        previousQuery.queryKey[4] === role &&
+        previousQuery.queryKey[5] === asOf
       ) {
         return previousData
       }
@@ -258,7 +274,16 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     manualFiltering: true,
     totalCount: cursorMode ? undefined : legacyPage.data?.total || 0,
     ensurePageInRange: cursorMode ? undefined : ensurePageInRange,
-    getRowId: cursorMode ? (row) => String(row.record_key) : undefined,
+    getRowId:
+      logCategory === 'common'
+        ? (row, index) => {
+            const other = parseLogOther(row.other as string)
+            if (other?.task_id && other.seedance_usage_stage) {
+              return `${other.task_id}:${other.seedance_usage_stage}`
+            }
+            return String(row.record_key ?? index)
+          }
+        : undefined,
   })
 
   const isCommon = logCategory === 'common'
@@ -278,7 +303,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
         'No usage logs available. Logs will appear here once API calls are made.'
       )
 
-  return (
+  const page = (
     <DataTablePage
       table={table}
       compactPagination={isMobile && isCommon}
@@ -289,7 +314,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
             busy={isFetching}
             canGoBack={personalPage.canGoBack}
             canGoNext={personalPage.canGoNext}
-            onRefresh={personalPage.refresh}
+            onRefresh={snapshot.refresh}
             onPrevious={personalPage.previous}
             onNext={personalPage.next}
             onPageSizeChange={(size) => table.setPageSize(size)}
@@ -320,7 +345,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
         isCommon ? (
           <CommonLogsFilterBar
             table={table}
-            onPersonalSearch={cursorMode ? personalPage.startSearch : undefined}
+            personalCursor={cursorMode}
+            onRefreshSnapshot={snapshot.refresh}
             manualStats={manualStats}
           />
         ) : (
@@ -353,5 +379,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
         )
       }}
     />
+  )
+  return (
+    <UsageLogSnapshot.Provider value={asOf}>{page}</UsageLogSnapshot.Provider>
   )
 }

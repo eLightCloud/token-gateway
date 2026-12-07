@@ -32,9 +32,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { formatBillQuota } from '@/lib/billing-amount'
 
 import { hasToolSurcharge } from '../lib/format'
+import { formatUsageRowQuota } from '../lib/seedance-usage'
 import type { LogOtherData } from '../types'
 
 interface LogCostDisplayProps {
@@ -82,9 +82,10 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
   const { t } = useTranslation()
   const isSubscription = props.other?.billing_source === 'subscription'
   const showToolSurcharge = hasToolSurcharge(props.other)
-  const quota = isSubscription
-    ? (props.other?.subscription_consumed ?? props.quota)
-    : props.quota
+  const quota =
+    isSubscription && !props.other?.seedance_usage_stage
+      ? (props.other?.subscription_consumed ?? props.quota)
+      : props.quota
   let source: string | undefined
 
   // A log billed to a subscription always names its funding source: that
@@ -132,7 +133,9 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
               <TooltipContent>{source}</TooltipContent>
             </Tooltip>
           ) : null}
-          <span className='whitespace-nowrap'>{formatBillQuota(quota)}</span>
+          <span className='whitespace-nowrap'>
+            {formatUsageRowQuota(quota, props.other)}
+          </span>
         </StatusBadge>
         {showToolSurcharge ? <ToolSurchargeMarker /> : null}
       </div>
