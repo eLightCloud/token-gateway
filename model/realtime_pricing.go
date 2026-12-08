@@ -252,14 +252,6 @@ func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, in
 			if !prior[item.Model][channelID] && !allowed[item.Model][channelID] {
 				return nil, ErrResellerForbidden
 			}
-			var channel Channel
-			err := tx.Select("id", "models").First(&channel, channelID).Error
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, err
-			}
-			if (err != nil || !slices.Contains(strings.Split(channel.Models, ","), item.Model)) && !prior[item.Model][channelID] {
-				return nil, ErrResellerInvalid
-			}
 		}
 		encoded, err := common.Marshal(ids)
 		if err != nil {

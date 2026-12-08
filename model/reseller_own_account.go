@@ -72,13 +72,13 @@ func ReadResellerOwnAccount(userID int) (*ResellerOwnAccount, error) {
 		return result, nil
 	}
 	var channels []Channel
-	if err := DB.Select("id", "models").Where("id IN ?", channelIDs).Find(&channels).Error; err != nil {
+	if err := channelRoutingModelQuery(DB).Where("id IN ?", channelIDs).Find(&channels).Error; err != nil {
 		return nil, err
 	}
 	modelsByChannel := make(map[int]map[string]bool, len(channels))
 	for _, channel := range channels {
 		modelsByChannel[channel.Id] = make(map[string]bool)
-		for name := range strings.SplitSeq(channel.Models, ",") {
+		for _, name := range channel.GetRoutingModels() {
 			modelsByChannel[channel.Id][name] = true
 		}
 	}

@@ -126,11 +126,11 @@ func platformWalletRefundQuoteTx(tx *gorm.DB, input PlatformWalletRefundInput, a
 		price.CustomerRatio != fact.CustomerRatio || price.PricingVersion != fact.PricingVersion {
 		return nil, nil, ErrResellerConflict
 	}
-	previousAmount, previousClamp, err := RealtimeCustomerQuota(int(state.BaseQuota), price.CustomerRatio, price.PricingVersion)
+	previousAmount, previousClamp, err := walletRefundCustomerTarget(price, int(state.BaseQuota))
 	if err != nil || previousClamp != nil || int64(previousAmount) != *state.CustomerQuota {
 		return nil, nil, ErrResellerConflict
 	}
-	amount, clamp, err := RealtimeCustomerQuota(*input.RemainingBase, price.CustomerRatio, price.PricingVersion)
+	amount, clamp, err := walletRefundCustomerTarget(price, *input.RemainingBase)
 	if err != nil {
 		return nil, nil, err
 	}

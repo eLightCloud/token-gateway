@@ -23,32 +23,38 @@ func RealtimePricingCandidates(tx *gorm.DB, operator int) ([]RealtimePricingCand
 	if err := tx.First(&actor, operator).Error; err != nil {
 		return nil, err
 	}
-	var channels []RealtimePricingCandidate
-	if err := tx.Model(&Channel{}).Select("id", "name", "status", "models").Order("id").Find(&channels).Error; err != nil {
-		return nil, err
-	}
 	if actor.ResellerKind != "agent" {
-		return channels, nil
+		var channels []RealtimePricingCandidate
+		err := tx.Model(&Channel{}).Select("id", "name", "status", "models").Order("id").Find(&channels).Error
+		return channels, err
 	}
 	var grants []ResellerModelConfig
 	if err := tx.Where("user_id = ? AND authorized = ?", operator, true).Find(&grants).Error; err != nil {
 		return nil, err
 	}
-	byChannel := map[int][]string{}
+	byChannel := map[int]map[string]bool{}
+	var ids []int
 	for _, g := range grants {
-		byChannel[g.ChannelID] = append(byChannel[g.ChannelID], g.Model)
+		if byChannel[g.ChannelID] == nil {
+			ids = append(ids, g.ChannelID)
+			byChannel[g.ChannelID] = make(map[string]bool)
+		}
+		byChannel[g.ChannelID][g.Model] = true
+	}
+	var channels []Channel
+	if err := channelRoutingModelQuery(tx).Where("id IN ?", ids).Order("id").Find(&channels).Error; err != nil {
+		return nil, err
 	}
 	result := []RealtimePricingCandidate{}
 	for _, ch := range channels {
 		var models []string
-		for _, name := range strings.Split(ch.Models, ",") {
-			if slices.Contains(byChannel[ch.ID], name) {
+		for _, name := range ch.GetRoutingModels() {
+			if byChannel[ch.Id][name] {
 				models = append(models, name)
 			}
 		}
 		if len(models) > 0 {
-			ch.Models = strings.Join(models, ",")
-			result = append(result, ch)
+			result = append(result, RealtimePricingCandidate{ID: ch.Id, Name: ch.Name, Status: ch.Status, Models: strings.Join(models, ",")})
 		}
 	}
 	return result, nil

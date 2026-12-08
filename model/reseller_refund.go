@@ -44,20 +44,21 @@ func ApplyPersonalRefundToBase(requestID, operationID string, remainingBase int)
 		if err := common.UnmarshalJsonStr(state.Snapshot, &fact); err != nil {
 			return err
 		}
-		customer, customerClamp, err := RealtimeCustomerQuota(remainingBase, fact.CustomerRatio, fact.PricingVersion)
+		var customer, agent int
+		if original := fact.SeedanceOriginalTargets; original != nil {
+			customer, agent, err = seedanceRemainingTargets(*original, remainingBase)
+		} else {
+			var customerClamp, agentClamp *common.QuotaClamp
+			customer, customerClamp, err = RealtimeCustomerQuota(remainingBase, fact.CustomerRatio, fact.PricingVersion)
+			if err == nil && fact.AgentUserID > 0 {
+				agent, agentClamp, err = ResellerProcurementQuota(remainingBase, fact.AgentRatio)
+				fact.Saturated = agentClamp != nil
+			}
+			fact.Saturated = fact.Saturated || customerClamp != nil
+		}
 		if err != nil {
 			return err
 		}
-		agent := 0
-		if fact.AgentUserID > 0 {
-			value, clamp, err := ResellerProcurementQuota(remainingBase, fact.AgentRatio)
-			if err != nil {
-				return err
-			}
-			agent = value
-			fact.Saturated = clamp != nil
-		}
-		fact.Saturated = fact.Saturated || customerClamp != nil
 		fact.PlatformRefundAt = 0
 		fact.Kind, fact.OperationID, fact.ExpectedState = "refund", key, ""
 		fact.BaseQuota, fact.CustomerTarget, fact.AgentTarget = int64(remainingBase), int64(customer), int64(agent)

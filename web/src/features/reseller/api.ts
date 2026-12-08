@@ -55,6 +55,7 @@ export type ConfigItem = {
 }
 export type WorkspaceGrant = ConfigItem & {
   channel_name?: string
+  required_base_model?: string
   unavailable?: boolean
   outside_procurement_scope?: boolean
   effective_customer_ratio?: string

@@ -27,7 +27,7 @@ func personalTaskSnapshot(info *relaycommon.RelayInfo) *types.PersonalBillingFac
 	return fact
 }
 
-func settlePersonalTask(ctx context.Context, task *model.Task, base int, refund bool, reason string, entity string) bool {
+func settlePersonalTask(ctx context.Context, task *model.Task, base int, refund bool, reason string, entity string, charge *model.SeedanceDualCharge) bool {
 	original := task.PrivateData.BillingContext.PersonalPricing
 	fact := *original
 	operation := fmt.Sprintf("task-recalculate:%d", task.ID)
@@ -45,17 +45,15 @@ func settlePersonalTask(ctx context.Context, task *model.Task, base int, refund 
 	if refund {
 		operation = "task-refund:" + fact.OperationID
 	}
-	customer, customerClamp, err := model.RealtimeCustomerQuota(base, fact.CustomerRatio, fact.PricingVersion)
+	if !refund && task.PrivateData.BillingContext.SeedanceBillingVersion == model.SeedanceAdditiveBilling && charge == nil {
+		return false
+	}
+	customer, agent, customerClamp, agentClamp, err := personalChargeTargets(&fact, base, charge)
 	if err != nil {
 		return false
 	}
-	agent := 0
-	var agentClamp *common.QuotaClamp
-	if fact.AgentUserID > 0 {
-		agent, agentClamp, err = model.ResellerProcurementQuota(base, fact.AgentRatio)
-		if err != nil {
-			return false
-		}
+	if charge != nil {
+		fact.SeedanceOriginalTargets = &types.SeedanceStageCharge{Base: base, Customer: customer, Agent: agent}
 	}
 	fact.Saturated = customerClamp != nil || agentClamp != nil
 	fact.BaseQuota = int64(base)
@@ -125,6 +123,9 @@ func settlePersonalTask(ctx context.Context, task *model.Task, base int, refund 
 	journal := &model.TaskSettlementJournal{PersonalFact: string(encoded), RequestId: operation, Operation: model.TaskSettlementOperationRecalculate, EntityType: entity, EntityId: task.ID, EntityExpectedQuota: task.Quota, EntityFinalQuota: customer, ExpectedQuota: int(paid.CustomerTarget), FinalQuota: customer, UserId: task.UserId, ChannelId: task.ChannelId, TokenId: funding.TokenID, BillingSource: funding.BillingSource, SubscriptionId: funding.SubscriptionID, Delta: delta, UsageDelta: max(delta, 0), ApplyUsage: delta > 0, ApplyToken: funding.ApplyToken}
 	if refund {
 		journal.Operation = model.TaskSettlementOperationRefund
+	}
+	if task.PrivateData.BillingContext.SeedanceBillingVersion == model.SeedanceAdditiveBilling {
+		journal.UsageDelta, journal.ApplyUsage = delta, delta != 0
 	}
 	if err := applyTaskSettlementJournal(ctx, journal, &params); err != nil {
 		logger.LogWarn(ctx, "personal task settlement pending: "+err.Error())

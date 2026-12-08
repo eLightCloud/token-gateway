@@ -127,6 +127,70 @@ func TestSeedanceEnhanceModelLifecycleDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, mini, ch.Models)
 				})
 			}
+			t.Run("model management follows configured enhancement routes", func(t *testing.T) {
+				const alias = "launch-video"
+				const enhanced = alias + "-enhance"
+				const path = "/api/models/search?include_channel_models=true&keyword=" + enhanced + "&page_size=1"
+				mapping := `{"launch-video":"local-endpoint","local-endpoint":"doubao-seedance-2.5-byteplus"}`
+				enabled := `{"video_enhance":{"enabled":true,"supplier":"byteplus"}}`
+				disabled := `{"video_enhance":{"enabled":false,"supplier":"byteplus"}}`
+				active := model.Channel{Type: constant.ChannelTypeVolcEngine, Name: "Launch active", Models: alias, Group: "alpha,beta", Key: "fixture", Status: common.ChannelStatusEnabled, ModelMapping: &mapping, Setting: &enabled}
+				inactive := model.Channel{Type: active.Type, Name: "Launch disabled", Models: alias, Group: "closed", Key: "fixture", Status: common.ChannelStatusManuallyDisabled, ModelMapping: &mapping, Setting: &enabled}
+				require.NoError(t, active.Insert())
+				require.NoError(t, inactive.Insert())
+				t.Cleanup(func() {
+					ids := []int{active.Id, inactive.Id}
+					require.NoError(t, db.Where("channel_id IN ?", ids).Delete(&model.Ability{}).Error)
+					require.NoError(t, db.Where("id IN ?", ids).Delete(&model.Channel{}).Error)
+				})
+				type listing struct {
+					Success bool
+					Data    struct {
+						Total int
+						Items []model.Model
+					}
+				}
+				var initial listing
+				modelManagementRequest(t, SearchModelsMeta, "GET", path, nil, &initial)
+				require.True(t, initial.Success)
+				require.Equal(t, 1, initial.Data.Total)
+				require.Len(t, initial.Data.Items, 1)
+				row := initial.Data.Items[0]
+				assert.Equal(t, enhanced, row.ModelName)
+				assert.False(t, row.HasMetadata)
+				assert.Equal(t, 2, row.ConfiguredChannelCount)
+				assert.Equal(t, []model.BoundChannel{{Name: active.Name, Type: active.Type}}, row.BoundChannels)
+				assert.Equal(t, []string{"alpha", "beta"}, row.EnableGroups)
+
+				active.Setting = &disabled
+				require.NoError(t, active.Update())
+				var remaining listing
+				modelManagementRequest(t, SearchModelsMeta, "GET", path+"&square_state=unavailable", nil, &remaining)
+				require.True(t, remaining.Success)
+				require.Len(t, remaining.Data.Items, 1)
+				assert.Equal(t, 1, remaining.Data.Items[0].ConfiguredChannelCount)
+				assert.Empty(t, remaining.Data.Items[0].BoundChannels)
+				assert.Empty(t, remaining.Data.Items[0].EnableGroups)
+
+				record := model.Model{ModelName: enhanced, Status: 1}
+				require.NoError(t, record.Insert())
+				var withMetadata listing
+				modelManagementRequest(t, SearchModelsMeta, "GET", path, nil, &withMetadata)
+				require.True(t, withMetadata.Success)
+				assert.Equal(t, 1, withMetadata.Data.Total)
+				require.Len(t, withMetadata.Data.Items, 1)
+				assert.Equal(t, record.Id, withMetadata.Data.Items[0].Id)
+				assert.True(t, withMetadata.Data.Items[0].HasMetadata)
+
+				require.NoError(t, record.Delete())
+				inactive.Setting = &disabled
+				require.NoError(t, inactive.Update())
+				var removed listing
+				modelManagementRequest(t, SearchModelsMeta, "GET", path, nil, &removed)
+				require.True(t, removed.Success)
+				assert.Zero(t, removed.Data.Total)
+				assert.Empty(t, removed.Data.Items)
+			})
 			t.Run("overseas task pricing follows channel models", func(t *testing.T) {
 				const base = "doubao-seedance-2.0-byteplus"
 				const future = "doubao-seedance-2-6-future"

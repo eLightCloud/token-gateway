@@ -201,6 +201,7 @@ func TestSeedanceEnhancementDatabaseAndWorkflow(t *testing.T) {
 				rejected    bool
 			}{
 				{"first_success", 0, false, false, true, false},
+				{"additive_delayed_source_tokens", 0, false, false, true, false},
 				{"third_success", 2, false, false, true, false},
 				{"three_failures", 3, false, false, false, false},
 				{"unknown_submit_reuses_token", 0, true, false, true, false},
@@ -213,12 +214,19 @@ func TestSeedanceEnhancementDatabaseAndWorkflow(t *testing.T) {
 					encoded, err := common.Marshal(state)
 					require.NoError(t, err)
 					task := &model.Task{TaskID: "task-" + tc.name, Platform: constant.TaskPlatform("doubao"), Status: model.TaskStatusInProgress, Properties: model.Properties{OriginModelName: seedanceenhance.Models[0] + "-enhance", UpstreamModelName: seedanceenhance.Models[0] + "-enhance"}, PrivateData: model.TaskPrivateData{PluginState: encoded}}
+					delayedSource := tc.name == "additive_delayed_source_tokens"
+					if delayedSource {
+						task.PrivateData.BillingContext = &model.TaskBillingContext{SeedanceBillingVersion: model.SeedanceAdditiveBilling}
+					}
 					require.NoError(t, db.Create(task).Error)
 					backend := &enhanceTestBackend{failUntil: tc.failUntil, unknownFirst: tc.unknown, failedOutput: tc.uploadRetry, rejectSubmission: tc.rejected}
 					backend.expiredOutput = tc.name == "expired_output_refreshes_completed_attempt"
 					sourceQueries := 0
 					fetch := func(context.Context) (*SeedanceSourceResult, error) {
 						sourceQueries++
+						if delayedSource && sourceQueries == 1 {
+							return &SeedanceSourceResult{Status: string(model.TaskStatusSuccess), URL: "https://source.example/original.mp4", Usage: map[string]any{"completion_tokens": 0, "total_tokens": 100}}, nil
+						}
 						return &SeedanceSourceResult{Status: string(model.TaskStatusSuccess), URL: "https://source.example/original.mp4", Usage: map[string]any{"completion_tokens": 12345}}, nil
 					}
 					var snapshot map[string]any
@@ -242,6 +250,21 @@ func TestSeedanceEnhancementDatabaseAndWorkflow(t *testing.T) {
 					require.NoError(t, err)
 					assert.Equal(t, "sd/"+task.TaskID+"/source.mp4", execution.SourceKey)
 					assert.Equal(t, 1, sourceQueries, "source generation is never repeated")
+					if delayedSource {
+						reads := backend.outputQueries
+						for range 2 {
+							_, err = advanceSeedanceEnhancement(t.Context(), task, fetch, backend)
+							require.NoError(t, err)
+						}
+						execution, err = model.GetSeedanceEnhancement(task.TaskID)
+						require.NoError(t, err)
+						tokens, _, err := model.SeedanceSourceMeter(execution.SourceUsage)
+						require.NoError(t, err)
+						assert.Equal(t, 12345, tokens)
+						assert.Equal(t, 2, sourceQueries)
+						assert.Equal(t, reads, backend.outputQueries)
+						assert.Len(t, backend.submitted, 1)
+					}
 					for _, key := range backend.sourceKeys {
 						assert.Equal(t, execution.SourceKey, key, "all attempts use the same stored source")
 					}
@@ -890,6 +913,275 @@ func TestSeedanceEnhancementDeliveryReservation(t *testing.T) {
 						assert.False(t, expense.UsagePending)
 						assert.EqualValues(t, tc.token-105, getTokenRemainQuota(t, id))
 					}
+				})
+			}
+		})
+	}
+}
+
+func TestGenerationTimeoutScan(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db, _ := enhancementFixture(t, dialect)
+			const cutoff int64 = 20
+			const pageSize = 3
+			dual := model.TaskPrivateData{BillingContext: &model.TaskBillingContext{SeedanceBillingVersion: model.SeedanceAdditiveBilling}}
+			tasks := []model.Task{
+				{TaskID: "completed-one", SubmitTime: 10, PrivateData: dual},
+				{TaskID: "storing", SubmitTime: 10, PrivateData: dual},
+				{TaskID: "completed-two", SubmitTime: 10, PrivateData: dual},
+				{TaskID: "ordinary", SubmitTime: 10},
+				{TaskID: "legacy-enhanced", SubmitTime: 11},
+				{TaskID: "before-execution", SubmitTime: 12, PrivateData: dual},
+				{TaskID: "newly-due", SubmitTime: cutoff},
+			}
+			for i := range tasks {
+				tasks[i].Status = model.TaskStatusInProgress
+				tasks[i].Platform = "doubao"
+			}
+			require.NoError(t, db.Create(&tasks).Error)
+			storing := model.SeedanceEnhanceExecution{TaskID: "storing", Stage: "output_storing", LeaseUntil: time.Now().Add(time.Hour).Unix()}
+			executions := []model.SeedanceEnhanceExecution{
+				{TaskID: "completed-one", Stage: "succeeded"}, storing, {TaskID: "completed-two", Stage: "succeeded"},
+				{TaskID: "legacy-enhanced", Stage: "succeeded"},
+			}
+			require.NoError(t, db.Create(&executions).Error)
+			queries := 0
+			var executionReadErr error
+			const probe = "test:generation_timeout_queries"
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(probe, func(tx *gorm.DB) {
+				queries++
+				if _, isExecution := tx.Statement.Model.(*model.SeedanceEnhanceExecution); executionReadErr != nil && isExecution {
+					tx.AddError(executionReadErr)
+				}
+			}))
+			t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(probe)) })
+
+			expired, cursor, err := model.ScanTimedOutGenerationTasks(t.Context(), cutoff, pageSize, model.TaskTimeoutCursor{})
+			require.NoError(t, err)
+			assert.Empty(t, expired)
+			assert.LessOrEqual(t, queries, 2, "reading a protected page must not query each execution separately")
+			require.Equal(t, model.TaskTimeoutCursor{Cutoff: cutoff, SubmitTime: 10, ID: tasks[2].ID}, cursor)
+
+			// The first page stays behind the cursor until wraparound. The cutoff
+			// stays fixed even as more submissions age into the timeout window.
+			require.NoError(t, db.Model(&storing).Where("task_id = ?", storing.TaskID).Update("lease_until", 0).Error)
+			executionReadErr = errors.New("stage lookup unavailable")
+			unverified, retryCursor, err := model.ScanTimedOutGenerationTasks(t.Context(), cutoff+1, pageSize, cursor)
+			require.ErrorIs(t, err, executionReadErr)
+			assert.Empty(t, unverified)
+			assert.Equal(t, cursor, retryCursor)
+			executionReadErr = nil
+			expired, cursor, err = model.ScanTimedOutGenerationTasks(t.Context(), cutoff+1, pageSize, cursor)
+			require.NoError(t, err)
+			require.Len(t, expired, 3)
+			assert.Equal(t, []string{"ordinary", "legacy-enhanced", "before-execution"}, []string{expired[0].TaskID, expired[1].TaskID, expired[2].TaskID})
+			require.NoError(t, db.Model(&model.Task{}).Where("id IN ?", []int64{expired[0].ID, expired[1].ID, expired[2].ID}).Update("status", model.TaskStatusFailure).Error)
+			expired, cursor, err = model.ScanTimedOutGenerationTasks(t.Context(), cutoff+1, pageSize, cursor)
+			require.NoError(t, err)
+			assert.Empty(t, expired)
+			require.Zero(t, cursor)
+
+			expired, cursor, err = model.ScanTimedOutGenerationTasks(t.Context(), cutoff+1, pageSize, cursor)
+			require.NoError(t, err)
+			require.Len(t, expired, 1)
+			assert.Equal(t, "storing", expired[0].TaskID)
+			expired, cursor, err = model.ScanTimedOutGenerationTasks(t.Context(), cutoff+1, pageSize, cursor)
+			require.NoError(t, err)
+			require.Len(t, expired, 1)
+			assert.Equal(t, "newly-due", expired[0].TaskID)
+			assert.Zero(t, cursor)
+		})
+	}
+}
+
+func TestGenerationTimeoutScanCheckpoint(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db, _ := enhancementFixture(t, dialect)
+			require.NoError(t, db.Migrator().DropTable(&model.SystemTask{}))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			factory, timeout, pollLimit := GetTaskAdaptorFunc, constant.TaskTimeoutMinutes, constant.TaskQueryLimit
+			t.Cleanup(func() {
+				GetTaskAdaptorFunc, constant.TaskTimeoutMinutes, constant.TaskQueryLimit = factory, timeout, pollLimit
+			})
+			GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return nil }
+			constant.TaskTimeoutMinutes, constant.TaskQueryLimit = 1, 0
+
+			// One full protected page remains unfinished between scheduled runs.
+			const pageSize = 100
+			tasks := make([]model.Task, pageSize)
+			executions := make([]model.SeedanceEnhanceExecution, pageSize)
+			dual := model.TaskPrivateData{BillingContext: &model.TaskBillingContext{SeedanceBillingVersion: model.SeedanceAdditiveBilling}}
+			for i := range tasks {
+				name := fmt.Sprintf("awaiting-funding-%d", i)
+				tasks[i] = model.Task{TaskID: name, Platform: "doubao", Status: model.TaskStatusInProgress, PrivateData: dual}
+				executions[i] = model.SeedanceEnhanceExecution{TaskID: name, Stage: "succeeded"}
+			}
+			require.NoError(t, db.CreateInBatches(&tasks, 25).Error)
+			require.NoError(t, db.CreateInBatches(&executions, 25).Error)
+			tail := model.Task{TaskID: "unfinished-after-protected-page", Status: model.TaskStatusInProgress}
+			require.NoError(t, db.Create(&tail).Error)
+			legacy := model.SystemTask{TaskID: "previous-release", Type: model.SystemTaskTypeAsyncTaskPoll, Status: model.SystemTaskStatusSucceeded, Result: `{"unfinished_tasks":1}`}
+			require.NoError(t, db.Create(&legacy).Error)
+
+			first := RunTaskPollingOnce(t.Context(), nil)
+			require.NoError(t, first.TimeoutScanError)
+			require.Equal(t, tasks[pageSize-1].ID, first.TimeoutCursor.ID)
+			require.Positive(t, first.TimeoutCursor.Cutoff)
+			require.NoError(t, db.First(&tail, tail.ID).Error)
+			assert.Equal(t, model.TaskStatus(model.TaskStatusInProgress), tail.Status)
+			checkpoint, err := common.Marshal(first)
+			require.NoError(t, err)
+			runs := []model.SystemTask{
+				{TaskID: "saved-checkpoint", Type: model.SystemTaskTypeAsyncTaskPoll, Status: model.SystemTaskStatusSucceeded, Result: string(checkpoint)},
+				{TaskID: "later-failure", Type: model.SystemTaskTypeAsyncTaskPoll, Status: model.SystemTaskStatusFailed, Result: "{}"},
+				{TaskID: "other-job", Type: model.SystemTaskTypeLogCleanup, Status: model.SystemTaskStatusSucceeded, Result: "{}"},
+			}
+			require.NoError(t, db.Create(&runs).Error)
+			second := RunTaskPollingOnce(t.Context(), nil)
+			require.NoError(t, second.TimeoutScanError)
+			assert.Zero(t, second.TimeoutCursor)
+			require.NoError(t, db.First(&tail, tail.ID).Error)
+			assert.Equal(t, model.TaskStatus(model.TaskStatusFailure), tail.Status)
+			assert.Equal(t, "Task timed out", tail.FailReason)
+		})
+	}
+}
+
+func TestSeedanceAdditiveSettlement(t *testing.T) {
+	const final = 578633 // #168: 371831 source + 206802 enhancement.
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db, cfg := enhancementFixture(t, dialect)
+			for i, tc := range []struct {
+				name      string
+				reserved  int
+				available int
+				lateMeter bool
+			}{
+				{"refund", 700000, 1000000, false},
+				{"topup", 400000, 1000000, false},
+				{"exact", final, 1000000, false},
+				{"topup_after_recharge", 400000, 100, false},
+				{"missing_source_completed_later", 400000, 1000000, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					id := 320 + i
+					name := fmt.Sprintf("dual%d", id)
+					require.NoError(t, db.Create(&model.User{Id: id, Username: name, AffCode: name, Quota: int64(tc.available), UsedQuota: int64(tc.reserved), RequestCount: 1, Status: common.UserStatusEnabled}).Error)
+					seedToken(t, id, id, tc.name, 1000000)
+					require.NoError(t, db.Model(&model.Token{}).Where("id = ?", id).Update("used_quota", tc.reserved).Error)
+					seedChannel(t, id)
+					require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", id).Update("used_quota", tc.reserved).Error)
+					task := makeTask(id, id, tc.reserved, id, BillingSourceWallet, 0)
+					const base = "doubao-seedance-2.0-byteplus"
+					task.TaskID, task.Platform = "dual-"+tc.name, "doubao"
+					task.Properties.OriginModelName = base + "-enhance"
+					bc := task.PrivateData.BillingContext
+					bc.OriginModelName, bc.SeedanceBillingVersion = task.Properties.OriginModelName, model.SeedanceAdditiveBilling
+					sourceExpr := `tier("720p-video", u("tokens") * 4.2813 / 1000000)`
+					enhanceExpr := `tier("1080p-video", u("seconds") * 0.101747743471335)`
+					bc.TieredSnapshot = &billingexpr.BillingSnapshot{ModelName: bc.OriginModelName, ExprString: enhanceExpr, ExprHash: billingexpr.ExprHashString(enhanceExpr), GroupRatio: 1, QuotaPerUnit: 500000, TaskUsageBilling: true}
+					price := &model.SeedanceGenerationPrice{Version: 1, BaseModel: base, ChannelID: id, CustomerRatio: model.ResellerRatioScale, EvaluatedAt: 100,
+						Tiered: &billingexpr.BillingSnapshot{ModelName: base, ExprString: sourceExpr, ExprHash: billingexpr.ExprHashString(sourceExpr), GroupRatio: 1, QuotaPerUnit: 500000, TaskUsageBilling: true}}
+					var err error
+					task.PrivateData.PluginState, err = common.Marshal(map[string]any{"seedance_enhance": map[string]any{"generation_price": price}})
+					require.NoError(t, err)
+					require.NoError(t, db.Create(task).Error)
+					const goodUsage = `{"completion_tokens":173700,"allocation_output_resolution":"720p"}`
+					execution := &model.SeedanceEnhanceExecution{TaskID: task.TaskID, ConfigID: cfg.Version, Stage: "succeeded", DurationMS: 4065, FPS: 24, TargetResolution: "1080p", VideoInput: "video", SourceUsage: goodUsage}
+					if tc.lateMeter {
+						execution.SourceUsage = `{"completion_tokens":0,"total_tokens":173700}`
+					}
+					require.NoError(t, db.Create(execution).Error)
+					available := tc.available
+					if tc.lateMeter {
+						snapshot := bc.TieredSnapshot
+						bc.TieredSnapshot = nil
+						require.NoError(t, db.Model(task).Update("private_data", task.PrivateData).Error)
+						require.ErrorContains(t, ReserveSeedanceEnhanceDelivery(t.Context(), task), "billing snapshot")
+						assert.EqualValues(t, available, getUserQuota(t, id))
+						bc.TieredSnapshot = snapshot
+						require.NoError(t, db.Model(task).Update("private_data", task.PrivateData).Error)
+					}
+					if tc.available < final-tc.reserved {
+						require.NoError(t, db.Model(execution).Update("stage", "enhancing").Error)
+						candidates, cursor, err := model.ScanTimedOutGenerationTasks(t.Context(), common.GetTimestamp(), 1, model.TaskTimeoutCursor{})
+						require.NoError(t, err)
+						require.Len(t, candidates, 1)
+						candidate := candidates[0]
+						require.Equal(t, task.TaskID, candidate.TaskID)
+						candidate.Status = model.TaskStatusFailure
+						require.NoError(t, db.Model(execution).Update("stage", "succeeded").Error)
+						won, err := candidate.UpdateWithStatus(model.TaskStatusInProgress)
+						require.NoError(t, err)
+						require.False(t, won, "a completed execution cannot lose to a stale timeout candidate")
+						require.Error(t, ReserveSeedanceEnhanceDelivery(t.Context(), task))
+						assert.Equal(t, tc.reserved, getTaskQuota(t, task.ID))
+						assert.EqualValues(t, tc.available, getUserQuota(t, id))
+						unfinished := makeTask(id, id, 0, id, BillingSourceWallet, 0)
+						unfinished.TaskID = "timeout-control"
+						require.NoError(t, db.Create(unfinished).Error)
+						expired, _, err := model.ScanTimedOutGenerationTasks(t.Context(), common.GetTimestamp(), 1, cursor)
+						require.NoError(t, err)
+						require.Len(t, expired, 1)
+						assert.Equal(t, unfinished.ID, expired[0].ID)
+						available = 1000000
+						require.NoError(t, db.Model(&model.User{}).Where("id = ?", id).Update("quota", available).Error)
+					}
+					require.NoError(t, ReserveSeedanceEnhanceDelivery(t.Context(), task))
+					task.Status = model.TaskStatusSuccess
+					result := &relaycommon.TaskInfo{Status: string(model.TaskStatusSuccess), UsageFacts: map[string]any{UsagePendingFact: tc.lateMeter}}
+					StageTaskUsageReconciliation(task, result)
+					won, err := task.UpdateWithStatus(model.TaskStatusInProgress)
+					require.NoError(t, err)
+					require.True(t, won)
+					if tc.lateMeter {
+						require.False(t, settleReconciledTaskUsage(t.Context(), task))
+						assert.Equal(t, tc.reserved, getTaskQuota(t, task.ID))
+						assert.Nil(t, task.PrivateData.UsageReconciliation.SeedanceCharge)
+						require.NoError(t, db.Model(execution).Update("source_usage", goodUsage).Error)
+						require.NoError(t, ReserveSeedanceEnhanceDelivery(t.Context(), task))
+						task.PrivateData.UsageReconciliation.ReservedQuota = task.Quota
+						task.PrivateData.UsageReconciliation.Facts = map[string]any{UsagePendingFact: false}
+						require.NoError(t, model.PersistTaskUsage(task, false))
+						execution.SourceUsage = goodUsage
+						charge, facts, tier, err := seedanceFinalCharge(task, execution)
+						require.NoError(t, err)
+						state := task.PrivateData.UsageReconciliation
+						state.SeedanceCharge, state.Facts, state.SeedanceTier = charge, facts, tier
+						require.NoError(t, model.PersistTaskUsage(task, false))
+						task.PrivateData.BillingContext.TieredSnapshot = nil
+						require.NoError(t, db.Model(task).Update("private_data", task.PrivateData).Error)
+					}
+					require.True(t, settleReconciledTaskUsage(t.Context(), task))
+					var stored model.Task
+					require.NoError(t, db.First(&stored, task.ID).Error)
+					require.False(t, stored.UsagePending)
+					require.NotNil(t, stored.InvoiceExpenseQuota)
+					assert.EqualValues(t, final, *stored.InvoiceExpenseQuota)
+					assert.Equal(t, final, stored.Quota)
+					charge := stored.PrivateData.UsageReconciliation.SeedanceCharge
+					require.NotNil(t, charge)
+					assert.Equal(t, 173700, charge.Tokens)
+					assert.Equal(t, 371831, charge.Generation.Customer)
+					assert.Equal(t, 206802, charge.Enhancement.Customer)
+					require.True(t, settleReconciledTaskUsage(t.Context(), &stored))
+					if tc.name == "exact" {
+						require.NoError(t, db.Model(task).Update("invoice_expense_quota", final+1).Error)
+						require.Error(t, ReserveSeedanceEnhanceDelivery(t.Context(), task))
+						require.False(t, settleReconciledTaskUsage(t.Context(), &stored))
+					}
+					assert.EqualValues(t, available+tc.reserved-final, getUserQuota(t, id))
+					assert.EqualValues(t, 1000000+tc.reserved-final, getTokenRemainQuota(t, id))
+					var user model.User
+					require.NoError(t, db.First(&user, id).Error)
+					assert.EqualValues(t, final, user.UsedQuota)
+					assert.EqualValues(t, 1, user.RequestCount)
+					var channel model.Channel
+					require.NoError(t, db.First(&channel, id).Error)
+					assert.EqualValues(t, final, channel.UsedQuota)
 				})
 			}
 		})

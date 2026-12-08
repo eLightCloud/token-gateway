@@ -197,7 +197,7 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
 	_, filterStatus := parseModelStatusFilter(status)
 	_, filterSync := parseModelSyncFilter(syncOfficial)
 	if !filterStatus && !filterSync && (vendor == "" || vendor == "0") {
-		configured, err := GetConfiguredModelChannels()
+		configured, err := GetConfiguredRoutingModelChannels()
 		if err != nil {
 			return nil, 0, err
 		}

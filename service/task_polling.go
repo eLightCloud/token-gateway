@@ -94,17 +94,20 @@ func reportFailedTasks(tasks []*model.Task, reason string) {
 	}
 }
 
-// sweepTimedOutTasks 在主轮询之前独立清理超时任务。
-// 每次最多处理 100 条，剩余的下个周期继续处理。
-// 使用 per-task CAS (UpdateWithStatus) 防止覆盖被正常轮询已推进的任务。
-func sweepTimedOutTasks(ctx context.Context) {
+// sweepTimedOutTasks resumes one bounded page from the last completed poll.
+// Each terminal transition still competes with regular polling through CAS.
+func sweepTimedOutTasks(ctx context.Context) (model.TaskTimeoutCursor, error) {
 	if constant.TaskTimeoutMinutes <= 0 {
-		return
+		return model.TaskTimeoutCursor{}, nil
+	}
+	previous, err := lastTaskTimeoutCursor(ctx)
+	if err != nil {
+		return previous, err
 	}
 	cutoff := time.Now().Unix() - int64(constant.TaskTimeoutMinutes)*60
-	tasks := model.GetTimedOutUnfinishedTasks(cutoff, 100)
-	if len(tasks) == 0 {
-		return
+	tasks, next, err := model.ScanTimedOutGenerationTasks(ctx, cutoff, 100, previous)
+	if err != nil {
+		return previous, err
 	}
 
 	reason := "Task timed out"
@@ -113,6 +116,9 @@ func sweepTimedOutTasks(ctx context.Context) {
 	timedOutCount := 0
 
 	for _, task := range tasks {
+		if err := ctx.Err(); err != nil {
+			return previous, err
+		}
 		isLegacy := task.SubmitTime > 0 && task.SubmitTime < model.TaskRefundLegacyCutoff
 
 		oldStatus := task.Status
@@ -147,14 +153,20 @@ func sweepTimedOutTasks(ctx context.Context) {
 	if timedOutCount > 0 {
 		logger.LogInfo(ctx, common.LogText("sweepTimedOutTasks: timed out %d tasks", timedOutCount))
 	}
+	if err := ctx.Err(); err != nil {
+		return previous, err
+	}
+	return next, nil
 }
 
 // TaskPollSummary is the result recorded on an async_task_poll system task row,
 // summarizing one polling pass.
 type TaskPollSummary struct {
-	UnfinishedTasks  int `json:"unfinished_tasks"`
-	PlatformsScanned int `json:"platforms_scanned"`
-	NullTasksFailed  int `json:"null_tasks_failed"`
+	UnfinishedTasks  int                     `json:"unfinished_tasks"`
+	PlatformsScanned int                     `json:"platforms_scanned"`
+	NullTasksFailed  int                     `json:"null_tasks_failed"`
+	TimeoutCursor    model.TaskTimeoutCursor `json:"timeout_cursor"`
+	TimeoutScanError error                   `json:"-"`
 }
 
 // RunTaskPollingOnce performs one async-task (Suno/video) polling pass
@@ -172,7 +184,7 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 	}
 
 	common.SysLog(common.LogText("task progress polling started"))
-	sweepTimedOutTasks(ctx)
+	summary.TimeoutCursor, summary.TimeoutScanError = sweepTimedOutTasks(ctx)
 	allTasks := model.GetAllUnFinishSyncTasks(constant.TaskQueryLimit)
 	summary.UnfinishedTasks = len(allTasks)
 	platformTask := make(map[constant.TaskPlatform][]*model.Task)
@@ -591,6 +603,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	snap := task.Snapshot()
 	resp, err := adaptor.FetchTask(baseURL, key, task, proxy)
 	if err != nil {
+		if errors.Is(err, ErrSeedanceDeliveryReservation) {
+			return err
+		}
 		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassTransport, 0, err.Error())
 	}
 	defer resp.Body.Close()
@@ -793,6 +808,17 @@ func truncateBase64(s string) string {
 //
 // 表达式求值失败会保留预扣额度，因此也视为已接管，避免错误全退。
 func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) bool {
+	if usesSeedanceDualBilling(task) {
+		// Successful additive orders are finalized exclusively from the staged
+		// reconciliation receipt. The failure path releases the full reserve.
+		if task.Status == model.TaskStatusFailure {
+			return false
+		}
+		if task.UsagePending {
+			settleReconciledTaskUsage(ctx, task)
+		}
+		return true
+	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.TieredSnapshot != nil {
 		// 用量表达式结算只适用于成功任务；失败任务由调用方全额退款。
 		if task.Status == model.TaskStatusFailure {

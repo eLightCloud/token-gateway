@@ -91,6 +91,12 @@ func NormalizeSeedanceEnhanceChannel(ch *Channel) error {
 // upstream model list returned by GetModels. Abilities and the routing cache
 // consume this projection; upstream synchronization persists only GetModels.
 func (ch *Channel) GetRoutingModels() []string {
+	return ch.routingModels(nil)
+}
+
+// Authorization editors also need the same-channel base grant for each
+// enhanced model. Record that dependency only when the caller requests it.
+func (ch *Channel) routingModels(requiredBase map[string]string) []string {
 	models := ch.GetModels()
 	result := make([]string, 0, len(models)*2)
 	config, err := ch.SeedanceEnhanceConfig()
@@ -113,7 +119,11 @@ func (ch *Channel) GetRoutingModels() []string {
 		seen[name] = true
 		result = append(result, name)
 		if _, eligible := bases[name]; enabled && eligible {
-			result = append(result, name+seedanceenhance.Suffix)
+			enhanced := name + seedanceenhance.Suffix
+			result = append(result, enhanced)
+			if requiredBase != nil {
+				requiredBase[enhanced] = name
+			}
 		}
 	}
 	return result

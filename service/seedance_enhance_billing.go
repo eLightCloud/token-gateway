@@ -36,7 +36,11 @@ func SeedanceEnhanceBillingSummary(task *model.Task, admin, root bool) map[strin
 		snap := bc.TieredSnapshot
 		summary["group_ratio"] = bc.GroupRatio
 		summary["expr_b64"] = base64.StdEncoding.EncodeToString([]byte(snap.ExprString))
-		if execution != nil && execution.DurationMS > 0 {
+		if usesSeedanceDualBilling(task) {
+			if execution != nil && execution.DurationMS > 0 && snap.QuotaPerUnit > 0 && task.Status == model.TaskStatusSuccess && !task.UsagePending && task.InvoiceExpenseApplied && task.InvoiceExpenseQuota != nil {
+				summary["avg_unit_price_usd"] = float64(*task.InvoiceExpenseQuota) / snap.QuotaPerUnit / (float64(execution.DurationMS) / 1000)
+			}
+		} else if execution != nil && execution.DurationMS > 0 {
 			tier := "le30"
 			if execution.FPS > 60 {
 				tier = "le120"

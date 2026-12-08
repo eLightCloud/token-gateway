@@ -1229,6 +1229,9 @@ export function extractUsage(ctx) {
   const seconds = arkVideoBillableSeconds(req, profile);
   const resolution = videoResolution(ctx);
   const facts = { tokens: estimateTokens(seconds, resolution), resolution: resolution };
+  // Reserve the enhancement duration with the same Ark frame precedence
+  // and rounding as the source being sent.
+  if (ctx.seedanceEnhancementEstimate === true) facts.seconds = seconds;
   // Every model reports video_input, including those whose profile omits it:
   // expressions saved when all Seedance models declared the field then keep
   // matching their no-video tier.

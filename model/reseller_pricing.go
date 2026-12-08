@@ -19,34 +19,21 @@ var (
 	ErrResellerProcurementInsufficient = errors.New("reseller procurement quota is insufficient")
 )
 
-// LoadPersonalPricing reads only the requested subject/model, with no shared
-// private-price cache. A single transaction freezes the parent/child revision.
+// LoadPersonalPricing resolves the requested model and any source grant it
+// needs on the same channel, in one snapshot of the parent/child revisions.
 func LoadPersonalPricing(userID int, modelName string) (*types.PersonalPricingSnapshot, error) {
 	snapshots, err := loadPersonalPricings(userID, []string{modelName}, true)
 	return snapshots[modelName], err
 }
 
 // LoadPersonalDisplayPricings reads a complete display slice in one snapshot.
-// Admission and display share the same matrix validation and intersection.
+// Each model retains its own rates, including grants awaiting a source grant.
 func LoadPersonalDisplayPricings(userID int, modelNames []string) (map[string]*types.PersonalPricingSnapshot, error) {
 	return loadPersonalPricings(userID, modelNames, false)
 }
 
 func loadPersonalPricings(userID int, modelNames []string, admission bool) (map[string]*types.PersonalPricingSnapshot, error) {
 	snapshots := make(map[string]*types.PersonalPricingSnapshot, len(modelNames))
-	keys := make([]string, 0, len(modelNames))
-	models := make(map[string]string, len(modelNames))
-	for _, name := range modelNames {
-		key := fmt.Sprintf("%x", sha256.Sum256([]byte(name)))
-		if existing, ok := models[key]; ok {
-			if existing != name {
-				return nil, ErrResellerDataCorrupt
-			}
-			continue
-		}
-		models[key] = name
-		keys = append(keys, key)
-	}
 	options := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		options = &sql.TxOptions{Isolation: sql.LevelSerializable}
@@ -58,6 +45,30 @@ func loadPersonalPricings(userID int, modelNames []string, admission bool) (map[
 		}
 		if user.ResellerKind == "agent" {
 			return ErrResellerForbidden
+		}
+		var enhancementRoutes resellerEnhancementRoutes
+		if admission && user.ResellerKind == "agent_customer" {
+			var err error
+			enhancementRoutes, err = loadResellerEnhancementRoutes(tx, userID, modelNames[0])
+			if err != nil {
+				return err
+			}
+			if enhancementRoutes.baseModel != "" {
+				modelNames = []string{modelNames[0], enhancementRoutes.baseModel}
+			}
+		}
+		keys := make([]string, 0, len(modelNames))
+		models := make(map[string]string, len(modelNames))
+		for _, name := range modelNames {
+			key := fmt.Sprintf("%x", sha256.Sum256([]byte(name)))
+			if existing, ok := models[key]; ok {
+				if existing != name {
+					return ErrResellerDataCorrupt
+				}
+				continue
+			}
+			models[key] = name
+			keys = append(keys, key)
 		}
 		var head ResellerConfigHead
 		if err := tx.First(&head, "user_id = ?", userID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -162,6 +173,7 @@ func loadPersonalPricings(userID int, modelNames []string, admission bool) (map[
 				}
 			}
 		}
+		enhancementRoutes.restrictAdmission(snapshots)
 		return nil
 	}, options)
 	return snapshots, err

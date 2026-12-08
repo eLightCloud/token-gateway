@@ -205,6 +205,8 @@ type TaskBillingContext struct {
 	PerCallBilling  bool                           `json:"per_call_billing,omitempty"`  // 按次计费：跳过轮询阶段的差额结算
 	Discount        *TaskBillingDiscount           `json:"discount,omitempty"`          // 组织折扣快照（提交时事实）
 	TieredSnapshot  *billingexpr.BillingSnapshot   `json:"tiered_snapshot,omitempty"`
+
+	SeedanceBillingVersion int `json:"seedance_billing_version,omitempty"`
 }
 
 // TaskBillingDiscount 只持久化异步结算所需的组织折扣事实：
@@ -417,13 +419,12 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	return tasks
 }
 
-func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
-	var tasks []*Task
-	err := DB.Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
-		Where("submit_time < ?", cutoffUnix).
-		Order("submit_time").
-		Limit(limit).
-		Find(&tasks).Error
+func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int, after ...*Task) []*Task {
+	var cursor *TaskTimeoutCursor
+	if len(after) != 0 && after[0] != nil {
+		cursor = &TaskTimeoutCursor{SubmitTime: after[0].SubmitTime, ID: after[0].ID}
+	}
+	tasks, err := timedOutTaskPage(context.Background(), cutoffUnix, limit, cursor)
 	if err != nil {
 		return nil
 	}

@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -446,12 +447,18 @@ func TestDoubaoVideoUsageRejectsMalformedMeasuredCounts(t *testing.T) {
 }
 
 func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	previousDB := model.DB
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "enhance-contract.db")), &gorm.Config{})
 	require.NoError(t, err)
 	model.DB = db
 	t.Cleanup(func() { model.DB = previousDB; sqlDB, _ := db.DB(); sqlDB.Close() })
-	require.NoError(t, db.AutoMigrate(&model.SeedanceEnhanceConfig{}, &model.Option{}))
+	previousDialect := common.MainDatabaseType()
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() { common.SetMainDatabaseType(previousDialect) })
+	require.NoError(t, db.AutoMigrate(&model.SeedanceEnhanceConfig{}, &model.Option{}, &model.User{}, &model.ResellerConfigHead{}, &model.ResellerModelConfig{}, &model.RealtimePricingState{}))
+	customer := &model.User{Username: "seedance-southbound", Group: "default"}
+	require.NoError(t, db.Create(customer).Error)
 	t.Setenv("CRYPTO_SECRET", "seedance-contract-test-stable-key-32-bytes")
 	settings, err := model.SaveSeedanceEnhanceSettings(model.SeedanceEnhanceSettings{Enabled: true, MediaKitKey: "test-media-key", Region: "cn-hangzhou", Bucket: "test-enhance", AccessKeyID: "test-oss-id", AccessKeySecret: "test-oss-secret"})
 	require.NoError(t, err)
@@ -465,6 +472,14 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 	prices.BillingExpr = map[string]string{}
 	t.Cleanup(func() { prices.BillingMode, prices.BillingExpr = previousModes, previousExpr })
 	registry, plugin := newDoubaoPlugin(t)
+	customerAdaptor := func(info *relaycommon.RelayInfo) *taskplugin.TaskAdaptor {
+		info.UserId, info.ChannelId = customer.Id, 168
+		info.UserGroup, info.UsingGroup = customer.Group, customer.Group
+		adaptor := taskplugin.New(plugin)
+		adaptor.Init(info)
+		return adaptor
+	}
+	const sourcePrice = `tier("source", u("tokens") / 1000000)`
 	channelConfig := `{"video_enhance":{"enabled":true,"supplier":"volcengine"}}`
 	declaredChannel := model.Channel{Type: constant.ChannelTypeDoubaoVideo, Models: strings.Join(seedanceenhance.Models, ","), Setting: &channelConfig}
 	var routedEnhancements, declaredEnhancements []string
@@ -481,6 +496,7 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 	assert.ElementsMatch(t, routedEnhancements, declaredEnhancements, "published plugin models and channel capabilities must agree in both directions")
 	for _, base := range seedanceenhance.Models {
 		enhanced := base + seedanceenhance.Suffix
+		prices.BillingMode[base], prices.BillingExpr[base] = billing_setting.BillingModeTieredExpr, sourcePrice
 		prices.BillingMode[enhanced] = billing_setting.BillingModeTieredExpr
 		prices.BillingExpr[enhanced] = `tier("1080p", u("seconds") * 0.02)`
 		schema, _ := plugin.Meta.UsageForModel(enhanced)
@@ -490,8 +506,7 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 			t.Run(fmt.Sprintf("%s/type_%d", base, channelType), func(t *testing.T) {
 				setting := kitdto.ChannelSettings{VideoEnhance: &kitdto.VideoEnhanceSettings{Enabled: true, Supplier: "volcengine"}, TaskPluginKey: "doubao"}
 				info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: channelType, ChannelBaseUrl: "https://generation.example", ChannelSetting: setting, UpstreamModelName: enhanced}, OriginModelName: enhanced, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "public-enhance", Action: "text_to_video"}}
-				adaptor := taskplugin.New(plugin)
-				adaptor.Init(info)
+				adaptor := customerAdaptor(info)
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest(http.MethodPost, "/doubao/api/v3/contents/generations/tasks", nil)
 				c.Set("task_request", map[string]any{"model": enhanced, "prompt": "a cat", "seconds": 5, "metadata": map[string]any{"resolution": "2k"}})
@@ -535,6 +550,7 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 			supplier = "byteplus"
 		}
 		enhanced := base + seedanceenhance.Suffix
+		prices.BillingMode[base], prices.BillingExpr[base] = billing_setting.BillingModeTieredExpr, sourcePrice
 		prices.BillingMode[enhanced] = billing_setting.BillingModeTieredExpr
 		prices.BillingExpr[enhanced] = `tier("seconds", u("seconds") * 0.02)`
 		for _, tc := range []struct {
@@ -568,8 +584,7 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 					return
 				}
 				require.NoError(t, err)
-				adaptor := taskplugin.New(plugin)
-				adaptor.Init(info)
+				adaptor := customerAdaptor(info)
 				require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
 				reader, err := adaptor.BuildRequestBody(c, info)
 				require.NoError(t, err)
@@ -606,8 +621,7 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 			}
 			setting := kitdto.ChannelSettings{VideoEnhance: &kitdto.VideoEnhanceSettings{Enabled: true, Supplier: "volcengine"}}
 			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: 54, ChannelBaseUrl: "https://generation.example", ChannelSetting: setting, UpstreamModelName: enhanced}, OriginModelName: enhanced, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "public-rejected", Action: "text_to_video"}}
-			adaptor := taskplugin.New(plugin)
-			adaptor.Init(info)
+			adaptor := customerAdaptor(info)
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
 			tc.request["model"], tc.request["prompt"] = enhanced, "a cat"
@@ -660,8 +674,7 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 				require.NoError(t, err)
 				intent := hookObject(t, value)
 				info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: 54, ChannelBaseUrl: "https://generation.example", ChannelSetting: kitdto.ChannelSettings{VideoEnhance: &kitdto.VideoEnhanceSettings{Enabled: true, Supplier: "volcengine"}}, UpstreamModelName: enhanced}, OriginModelName: enhanced, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "public-" + entry.name, Action: "text_to_video"}}
-				adaptor := taskplugin.New(plugin)
-				adaptor.Init(info)
+				adaptor := customerAdaptor(info)
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
 				c.Set("task_request", intent["requestBody"])
@@ -699,8 +712,14 @@ func TestSeedanceEnhanceUsesIndependentSecondsContractAcrossChannelTypes(t *test
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
 		c.Set("model_mapping", `{"overseas-video":"regional","regional":"Provider-SeeDance-2.5"}`)
 		c.Set("task_request", map[string]any{"model": enhanced, "prompt": "a cat", "seconds": 5})
-		adaptor := taskplugin.New(plugin)
-		adaptor.Init(info)
+		// The seconds expression alone cannot authorize a paid source request.
+		prices.BillingMode["overseas-video"] = billing_setting.BillingModeTieredExpr
+		unpriced := customerAdaptor(info).ValidateRequestAndSetAction(c, info)
+		require.NotNil(t, unpriced)
+		assert.Contains(t, unpriced.Message, "overseas-video")
+		assert.Nil(t, info.SeedanceEstimate)
+		prices.BillingExpr["overseas-video"] = sourcePrice
+		adaptor := customerAdaptor(info)
 		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
 		reader, err := adaptor.BuildRequestBody(c, info)
 		require.NoError(t, err)

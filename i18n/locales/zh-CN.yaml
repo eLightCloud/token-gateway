@@ -295,3 +295,4 @@ asset.library_unavailable: "素材库暂不可用，请检查素材渠道配置�
 asset.upstream_error: "上游未能完成素材操作。"
 asset.body_too_large: "素材请求体过大。"
 asset.internal_error: "素材操作未能完成。"
+relay.seedance_pricing_invalid: "无法确认模型 {{.Model}} 的订单价格。请联系管理员检查该渠道的基础模型定价和超分定价。"

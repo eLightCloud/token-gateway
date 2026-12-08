@@ -1051,6 +1051,7 @@ type TaskRelayInfo struct {
 	// SeedanceEnhancement pins the no-retry decision before source generation,
 	// even if the channel or its alias is retired during the request.
 	SeedanceEnhancement bool
+	SeedanceEstimate    *hosttypes.SeedanceDualCharge
 
 	ConsumeQuota bool
 

@@ -189,7 +189,8 @@ func EnsureTaskSettlementJournalWithTask(journal *TaskSettlementJournal, task *T
 		stored, err = ensureTaskSettlementJournalTx(tx, journal)
 		return err
 	})
-	if err != nil && journal.PersonalFact != "" {
+	if err != nil && (journal.PersonalFact != "" || (task.PrivateData.BillingContext != nil && task.PrivateData.BillingContext.SeedanceBillingVersion == SeedanceAdditiveBilling)) {
+		// Create can assign an ID before a later journal insert rolls back.
 		task.ID = 0
 	}
 	return stored, err
@@ -457,7 +458,11 @@ func applyTaskSettlementUsageTx(tx *gorm.DB, journal *TaskSettlementJournal) err
 		return nil
 	}
 	updates := map[string]any{"used_quota": gorm.Expr("used_quota + ?", journal.UsageDelta)}
-	if journal.Operation != TaskSettlementOperationRefund || journal.EntityType != TaskSettlementEntityMidjourney {
+	countRequest, err := taskSettlementCountsRequest(tx, journal)
+	if err != nil {
+		return err
+	}
+	if countRequest {
 		updates["request_count"] = gorm.Expr("request_count + ?", 1)
 	}
 	if err := tx.Model(&User{}).Where("id = ?", journal.UserId).Updates(updates).Error; err != nil {

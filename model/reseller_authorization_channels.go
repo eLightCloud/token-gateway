@@ -4,17 +4,17 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
 
 type resellerAuthorizationChannel struct {
-	name     string
-	bindings []string
-	disabled bool
-	models   map[string]bool // Channel bindings, with their current routing availability.
+	name         string
+	bindings     []string
+	disabled     bool
+	models       map[string]bool // Channel bindings, with their current routing availability.
+	requiredBase map[string]string
 }
 
 // A nil list selects the platform catalog. A scoped read (including an empty
@@ -22,6 +22,9 @@ type resellerAuthorizationChannel struct {
 func loadResellerAuthorizationChannels(tx *gorm.DB, ids []int, authorization bool) (map[int]resellerAuthorizationChannel, error) {
 	result := make(map[int]resellerAuthorizationChannel)
 	query := tx.Model(&Channel{}).Select("id", "name", "status", "models")
+	if authorization {
+		query = channelRoutingModelQuery(tx)
+	}
 	if ids != nil {
 		if len(ids) == 0 {
 			return result, nil
@@ -52,7 +55,14 @@ func loadResellerAuthorizationChannels(tx *gorm.DB, ids []int, authorization boo
 			disabled: authorization && channel.Status != common.ChannelStatusEnabled,
 			models:   make(map[string]bool),
 		}
-		for name := range strings.SplitSeq(channel.Models, ",") {
+		var names []string
+		if authorization {
+			row.requiredBase = make(map[string]string)
+			names = channel.routingModels(row.requiredBase)
+		} else {
+			names = channel.GetModels()
+		}
+		for _, name := range names {
 			if _, listed := row.models[name]; listed || name == "" {
 				continue
 			}
@@ -67,6 +77,7 @@ func loadResellerAuthorizationChannels(tx *gorm.DB, ids []int, authorization boo
 func (ch resellerAuthorizationChannel) describe(item *ResellerConfigItem) {
 	available, bound := ch.models[item.Model]
 	item.ChannelName = ch.name
+	item.RequiredBaseModel = ch.requiredBase[item.Model]
 	item.Unavailable = ch.disabled || (bound && !available)
 }
 
@@ -118,7 +129,9 @@ func ResellerAuthorizationCandidates(tx *gorm.DB, agentID int, config *ResellerC
 		ch := channels[id]
 		for _, name := range ch.bindings {
 			if ch.models[name] {
-				result = append(result, ResellerConfigItem{Model: name, ChannelID: id, ChannelName: ch.name, Ratio: "1"})
+				item := ResellerConfigItem{Model: name, ChannelID: id, Ratio: "1"}
+				ch.describe(&item)
+				result = append(result, item)
 			}
 		}
 	}

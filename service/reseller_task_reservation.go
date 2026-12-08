@@ -12,27 +12,27 @@ import (
 // original delivery meter has produced its common base. The ordinary delivery
 // engine, measurements and success/failure decisions remain authoritative.
 func ReservePersonalTaskDelivery(ctx context.Context, task, current *model.Task, base int, facts map[string]any, tier string) error {
+	return reservePersonalTaskDelivery(ctx, task, current, base, facts, tier, nil)
+}
+
+func reservePersonalTaskDelivery(ctx context.Context, task, current *model.Task, base int, facts map[string]any, tier string, charge *model.SeedanceDualCharge) error {
 	bc := current.PrivateData.BillingContext
 	fact := *bc.PersonalPricing
-	customer, clamp, err := model.RealtimeCustomerQuota(base, fact.CustomerRatio, fact.PricingVersion)
+	customer, agent, clamp, agentClamp, err := personalChargeTargets(&fact, base, charge)
 	if err != nil {
 		return err
 	}
 	if clamp != nil {
 		return clamp
 	}
-	agent := 0
-	if fact.AgentUserID > 0 {
-		agent, clamp, err = model.ResellerProcurementQuota(base, fact.AgentRatio)
-		if err != nil {
-			return err
-		}
-		if clamp != nil {
-			return rejectResellerProcurementReservation(fact.RequestID, clamp)
-		}
+	if agentClamp != nil {
+		return rejectResellerProcurementReservation(fact.RequestID, agentClamp)
 	}
 	customer = max(customer, current.Quota)
 	operation := fmt.Sprintf("task-reserve:%d:%d", task.ID, base)
+	if charge != nil {
+		operation = fmt.Sprintf("%s:%d:%d", operation, customer, agent)
+	}
 	fact.OperationID = model.PersonalOperationID(fact.RequestID, operation)
 	fact.Kind = "pending"
 	fact.BaseQuota = int64(base)

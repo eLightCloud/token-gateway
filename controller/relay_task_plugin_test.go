@@ -564,7 +564,7 @@ func TestImmediateTaskSettlementDatabase(t *testing.T) {
 		dialect = common.DatabaseTypeSQLite
 	}
 	db, _ := newAuditTestDatabase(t, string(dialect), os.Getenv("TEST_"+strings.ToUpper(string(dialect))+"_DSN"))
-	require.NoError(t, db.AutoMigrate(&model.RealtimePricingHead{}, &model.RealtimePricingRule{}, &model.RealtimePricingHistory{}, &model.RealtimePricingState{}, &model.ResellerConfigHead{}, &model.ResellerModelConfig{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationDiscountSnapshot{}, &model.User{}, &model.Channel{}, &model.Task{}, &model.Log{}, &model.TaskSettlementJournal{}, &model.WalletMovement{}, &model.WalletReminder{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	require.NoError(t, db.AutoMigrate(&model.RealtimePricingHead{}, &model.RealtimePricingRule{}, &model.RealtimePricingHistory{}, &model.RealtimePricingState{}, &model.ResellerConfigHead{}, &model.ResellerModelConfig{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationDiscountSnapshot{}, &model.User{}, &model.Channel{}, &model.Ability{}, &model.Task{}, &model.Log{}, &model.TaskSettlementJournal{}, &model.WalletMovement{}, &model.WalletReminder{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	oldDB, oldLogDB := model.DB, model.LOG_DB
 	oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
 	oldRedis, oldMemory, oldBatch, oldConsume, oldExport := common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled
@@ -576,6 +576,7 @@ func TestImmediateTaskSettlementDatabase(t *testing.T) {
 		common.SetDatabaseTypes(oldMain, oldLog)
 		common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled = oldRedis, oldMemory, oldBatch, oldConsume, oldExport
 	})
+	t.Run("seedance_handoff", func(t *testing.T) { testSeedanceSubmissionHandoff(t, db) })
 
 	const expression = `u("units") == 7 ? tier("missing", u("missing") * 1.0) : u("units") == 8 ? tier("invalid", -1.0) : u("units") > 3 ? tier("bulk", u("units") * 0.01) : tier("small", u("units") * 0.01)`
 	withTieredBillingConfig(t, map[string]string{"document-model": "tiered_expr"}, map[string]string{"document-model": expression})
@@ -623,6 +624,7 @@ export function buildQueryRequest(){throw new Error("completed submissions must 
 			agentID := 0
 			if strings.HasPrefix(tc.name, "personal") {
 				require.NoError(t, db.Model(&ch).Updates(map[string]any{"status": common.ChannelStatusEnabled, "models": "document-model", "group": "default"}).Error)
+				require.NoError(t, ch.AddAbilities(db))
 				agentID = seedPersonalRelayAccount(t, &responsesWSBillingTest{user: &user, channel: &ch}, "0.9", int64(initial), "document-model")
 			}
 			if tc.discountScaled > 0 {
@@ -695,6 +697,86 @@ export function buildQueryRequest(){throw new Error("completed submissions must 
 			info.Billing.Refund(c)
 			require.NoError(t, db.First(&updated, user.Id).Error)
 			assert.EqualValues(t, initial-charged, updated.Quota, "terminal settlement is idempotent")
+		})
+	}
+}
+
+func testSeedanceSubmissionHandoff(t *testing.T, db *gorm.DB) {
+	for _, tc := range []struct {
+		name, providerID, failTable, wantCode string
+		wantQuota                             int
+	}{
+		{"accepted", "provider-1", "", "", 7},
+		{"no acceptance", "", "", "request_cancelled", 0},
+		{"journal rollback", "provider-2", "TaskSettlementJournal", "task_insert_failed", 0},
+		{"consume log offline", "provider-3", "Log", "task_billing_settlement_failed", 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := common.NewRequestId()
+			user := model.User{Username: "sd-" + id[len(id)-12:], AffCode: id[len(id)-12:], Quota: 100}
+			require.NoError(t, db.Create(&user).Error)
+			ch := model.Channel{Name: "seedance-provider", Type: constant.ChannelTypeTaskPlugin}
+			require.NoError(t, db.Create(&ch).Error)
+			c := taskSubmissionTestContext()
+			clientContext, cancel := context.WithCancel(c.Request.Context())
+			defer cancel()
+			c.Request = c.Request.WithContext(clientContext)
+			info := taskSubmissionRelayInfo(nil)
+			info.OriginModelName = "doubao-seedance-2.0-byteplus-enhance"
+			info.UserSetting.BillingPreference = "wallet_only"
+			info.UserId, info.IsPlayground, info.ForcePreConsume = user.Id, true, true
+			info.ChannelId, info.LockedChannel = ch.Id, &ch
+			info.PublicTaskID, info.RequestId = model.GenerateTaskID(), id
+			info.SeedanceEstimate = &types.SeedanceDualCharge{Generation: types.SeedanceStageCharge{Base: 5, Customer: 5}, Enhancement: types.SeedanceStageCharge{Base: 2, Customer: 2}}
+			require.Nil(t, service.PreConsumeBilling(c, 7, info))
+			injectFailure := tc.failTable != ""
+			if injectFailure {
+				callback := db.Callback().Create()
+				require.NoError(t, callback.Before("gorm:create").Register("test:seedance-submit", func(tx *gorm.DB) {
+					if injectFailure && tx.Statement.Schema.Name == tc.failTable {
+						if journal, ok := tx.Statement.Dest.(*model.TaskSettlementJournal); ok && journal.Operation == model.TaskSettlementOperationRefund {
+							return
+						}
+						tx.AddError(errors.New("test submission failure"))
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, callback.Remove("test:seedance-submit")) })
+			}
+			_, taskErr := executeTaskSubmissionTestWith(c, info, func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+				cancel()
+				return &relay.TaskSubmitResult{UpstreamTaskID: tc.providerID, Platform: "doubao", Quota: 7, PluginState: []byte(`{"seedance_enhance":{}}`)}, nil
+			})
+			if tc.wantCode == "" {
+				require.Nil(t, taskErr)
+			} else {
+				require.NotNil(t, taskErr)
+				assert.Equal(t, tc.wantCode, taskErr.Code)
+			}
+			require.ErrorIs(t, c.Request.Context().Err(), context.Canceled)
+			injectFailure = false
+			var stored model.Task
+			read := db.Where("task_id = ?", info.PublicTaskID).Find(&stored)
+			require.NoError(t, read.Error)
+			if tc.wantQuota == 0 {
+				assert.Zero(t, read.RowsAffected)
+			} else {
+				require.EqualValues(t, 1, read.RowsAffected)
+				assert.Equal(t, tc.providerID, stored.PrivateData.UpstreamTaskID)
+				assert.Equal(t, tc.wantQuota, stored.Quota)
+			}
+			if tc.failTable == "Log" {
+				require.False(t, info.Billing.NeedsRefund())
+				var journal model.TaskSettlementJournal
+				require.NoError(t, db.Where("request_id = ?", "settle:"+id).First(&journal).Error)
+				assert.True(t, journal.Applied)
+				assert.False(t, journal.LogDone)
+				service.SweepPendingTaskSettlements(t.Context())
+				var count int64
+				require.NoError(t, db.Model(&model.Log{}).Where("billing_operation_id = ?", "settle:"+id).Count(&count).Error)
+				assert.EqualValues(t, 1, count)
+			}
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.EqualValues(t, 100-tc.wantQuota, user.Quota)
 		})
 	}
 }

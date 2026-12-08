@@ -294,3 +294,4 @@ asset.library_unavailable: "The asset library is unavailable. Check its channel 
 asset.upstream_error: "The asset provider could not complete the operation."
 asset.body_too_large: "The asset request body is too large."
 asset.internal_error: "The asset operation could not be completed."
+relay.seedance_pricing_invalid: "Could not confirm the order price for {{.Model}}. Please ask the administrator to check the base and enhancement pricing on this channel."

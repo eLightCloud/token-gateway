@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -635,6 +636,7 @@ func executeTaskSubmissionWith(
 	var result *relay.TaskSubmitResult
 	var taskErr *taskdto.TaskError
 	durable := false
+	acceptedDualCharge := false
 	stage := "start"
 	defer func() {
 		// The client of a relayed event stream already holds the vendor's
@@ -741,6 +743,15 @@ func executeTaskSubmissionWith(
 
 		stage = "submit"
 		result, taskErr = submit(c, relayInfo)
+		acceptedDualCharge = taskErr == nil && result != nil && strings.TrimSpace(result.UpstreamTaskID) != "" &&
+			relayInfo.TaskRelayInfo != nil && relayInfo.TaskRelayInfo.SeedanceEstimate != nil
+		if acceptedDualCharge {
+			// The provider has accepted billable work. Finish the local task and
+			// recovery journal even if the client disconnects during the handoff.
+			clientRequest := c.Request
+			c.Request = clientRequest.WithContext(context.WithoutCancel(clientRequest.Context()))
+			defer func() { c.Request = clientRequest }()
+		}
 		if requestErr := c.Request.Context().Err(); requestErr != nil {
 			diagnostics.cancelled("after_submit", retryParam.GetRetry()+1)
 			taskErr = service.TaskErrorWrapperLocal(requestErr, "request_cancelled", http.StatusRequestTimeout)
@@ -870,7 +881,7 @@ func executeTaskSubmissionWith(
 	if !enhanceDurable && insertErr == nil {
 		enhanceDurable, insertErr = service.PersistPersonalTaskSubmission(c, relayInfo, task, result.Quota, result.ExpenseConfirmed, insertOmits...)
 	}
-	durable = relayInfo.PersonalPricing != nil && enhanceDurable && task.ID > 0
+	durable = (acceptedDualCharge || relayInfo.PersonalPricing != nil) && enhanceDurable && task.ID > 0
 	if !enhanceDurable && insertErr == nil {
 		insertErr = task.InsertWithContext(c.Request.Context(), insertOmits...)
 	}

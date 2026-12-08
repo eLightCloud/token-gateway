@@ -10,6 +10,8 @@ import (
 	"net/url"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/seedanceenhance"
 	"github.com/QuantumNous/new-api/pluginkit"
@@ -23,6 +25,7 @@ type enhanceSubmission struct {
 	State           service.SeedanceEnhanceState
 	Facts           map[string]any
 	GenerationPrice *model.SeedanceGenerationPrice
+	frozenState     []byte
 }
 
 func (a *TaskAdaptor) buildSeedanceEnhanceSubmit(c *gin.Context, info *relaycommon.RelayInfo) (any, error) {
@@ -66,14 +69,17 @@ func (a *TaskAdaptor) buildSeedanceEnhanceSubmit(c *gin.Context, info *relaycomm
 		return nil, errors.New("enhanced video requires its own complete per-second price expression")
 	}
 	ctx := a.submitContext(c, info)
-	request, ok := ctx["requestBody"].(map[string]any)
+	original, ok := ctx["requestBody"].(map[string]any)
 	if !ok {
 		return nil, errors.New("invalid enhancement request")
 	}
-	raw, err := common.Marshal(request)
+	raw, err := common.Marshal(original)
 	if err != nil {
 		return nil, err
 	}
+	// Unmarshaling into a non-nil map reuses its storage. Keep the customer's
+	// original target intact for a subsequent channel attempt.
+	var request map[string]any
 	if err = common.Unmarshal(raw, &request); err != nil {
 		return nil, err
 	}
@@ -158,8 +164,30 @@ func (a *TaskAdaptor) buildSeedanceEnhanceSubmit(c *gin.Context, info *relaycomm
 		State: service.SeedanceEnhanceState{ConfigID: settings.Version, Target: target, VideoInput: videoInput, SourceModel: upstream, SourceState: map[string]any{"video_upstream": map[string]any{"protocol": protocol, "profile": profile}}},
 		Facts: map[string]any{"seconds": seconds, "output_resolution": target, "fps_tier": "le120", "video_input": videoInput},
 	}
-	a.enhance.GenerationPrice = a.seedanceGenerationPrice(c, info, ctx, base, upstream)
+	price, tokens, billableSeconds := a.seedanceGenerationPrice(c, info, ctx, base, upstream)
+	if price == nil {
+		return nil, errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": base, "Plugin": a.plugin.Meta.Key}))
+	}
+	generation, err := price.Charge(tokens, "", 1)
+	if err != nil {
+		var clamp *common.QuotaClamp
+		if errors.As(err, &clamp) {
+			info.QuotaClamp = clamp
+		}
+		logger.LogWarn(c, "Seedance source pricing failed for %s: %v", base, err)
+		return nil, errors.New(i18n.T(c, i18n.MsgSeedancePricingInvalid, map[string]any{"Model": info.OriginModelName}))
+	}
+	a.enhance.GenerationPrice = price
+	a.enhance.Facts["seconds"] = billableSeconds
+	// The V3 query only needs the pinned protocol/profile. Keep a full,
+	// validated fallback including the quote before any paid work is issued.
+	a.enhance.frozenState, err = a.enhance.pluginState()
+	if err != nil {
+		logger.LogWarn(c, "Could not freeze Seedance pricing for %s: %v", info.OriginModelName, err)
+		return nil, errors.New(i18n.T(c, i18n.MsgSeedancePricingInvalid, map[string]any{"Model": info.OriginModelName}))
+	}
 	info.TaskRelayInfo.SeedanceEnhancement = true
+	info.TaskRelayInfo.SeedanceEstimate = &model.SeedanceDualCharge{Generation: generation, Tokens: tokens}
 	return descriptor, nil
 }
 
@@ -194,24 +222,32 @@ func (a *TaskAdaptor) freezeSeedanceEnhanceResponse(parsed *pluginkit.SubmitResu
 			return err
 		}
 	}
-	privateState := struct {
-		service.SeedanceEnhanceState
-		GenerationPrice *model.SeedanceGenerationPrice `json:"generation_price,omitempty"`
-	}{a.enhance.State, a.enhance.GenerationPrice}
-	state := map[string]any{"video_upstream": map[string]any{"protocol": "ark", "profile": "standard"}, "seedance_enhance": privateState}
-	encoded, err := common.Marshal(state)
-	if a.enhance.GenerationPrice != nil && (err != nil || len(encoded) > maxTaskPluginPersistedJSONBytes) {
-		// Keep an otherwise valid generation retrievable even if the optional
-		// reporting quote exceeds the plugin state's storage budget.
-		state["seedance_enhance"] = a.enhance.State
-		encoded, err = common.Marshal(state)
-	}
+	encoded, err := a.enhance.pluginState()
 	if err != nil {
-		return err
+		if len(a.enhance.frozenState) == 0 {
+			return err
+		}
+		encoded = a.enhance.frozenState
 	}
 	parsed.State = encoded
 	parsed.TaskData = map[string]any{"status": "running"}
 	return nil
+}
+
+func (submission *enhanceSubmission) pluginState() ([]byte, error) {
+	privateState := struct {
+		service.SeedanceEnhanceState
+		GenerationPrice *model.SeedanceGenerationPrice `json:"generation_price,omitempty"`
+	}{submission.State, submission.GenerationPrice}
+	state := map[string]any{"video_upstream": map[string]any{"protocol": "ark", "profile": "standard"}, "seedance_enhance": privateState}
+	encoded, err := common.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	if len(encoded) > maxTaskPluginPersistedJSONBytes {
+		return nil, errors.New("enhanced video pricing snapshot exceeds the task storage limit")
+	}
+	return encoded, nil
 }
 
 func (a *TaskAdaptor) fetchSeedanceEnhancement(baseURL, key string, task *model.Task, proxy string) (*http.Response, error) {
@@ -237,6 +273,9 @@ func (a *TaskAdaptor) fetchSeedanceEnhancement(baseURL, key string, task *model.
 		descriptor, err := a.plugin.CallRequestDescriptor(ctx, "buildQueryRequest", hookContext)
 		if err != nil {
 			return nil, err
+		}
+		if descriptor.Method != http.MethodGet {
+			return nil, errors.New("enhanced video source polling requires GET")
 		}
 		response, err := a.doFetchDescriptor(ctx, baseURL, key, proxy, descriptor)
 		if err != nil {
@@ -289,6 +328,9 @@ func (a *TaskAdaptor) fetchSeedanceEnhancement(baseURL, key string, task *model.
 	}
 	if snapshot["status"] == "succeeded" {
 		if err := service.ReserveSeedanceEnhanceDelivery(context.Background(), task); err != nil {
+			if bc := task.PrivateData.BillingContext; bc != nil && bc.SeedanceBillingVersion == model.SeedanceAdditiveBilling {
+				return nil, service.ErrSeedanceDeliveryReservation
+			}
 			return nil, errors.New("video_delivery_reservation_unavailable")
 		}
 	}
@@ -342,5 +384,13 @@ func (a *TaskAdaptor) parseSeedanceEnhancement(task *model.Task, body []byte) (*
 	}
 	result.Status, result.Progress, result.Url = string(model.TaskStatusSuccess), "100%", data.Content.URL
 	result.UsageFacts = map[string]any{"seconds": float64(ms) / 1000, "output_resolution": data.Resolution, "fps_tier": tier, "video_input": state.VideoInput, service.UsagePendingFact: false}
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.SeedanceBillingVersion == model.SeedanceAdditiveBilling {
+		execution, loadErr := model.GetSeedanceEnhancement(task.TaskID)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		_, _, meterErr := model.SeedanceSourceMeter(execution.SourceUsage)
+		result.UsageFacts[service.UsagePendingFact] = meterErr != nil
+	}
 	return result, nil
 }

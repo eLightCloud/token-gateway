@@ -33,6 +33,9 @@ func ReserveSeedanceEnhanceDelivery(ctx context.Context, task *model.Task) error
 	if pending {
 		return errors.New("video submission billing is still pending")
 	}
+	if usesSeedanceDualBilling(&current) {
+		return reserveSeedanceDualDelivery(ctx, task, &current, execution)
+	}
 	if execution.DurationMS <= 0 || execution.FPS <= 0 {
 		return nil // Missing measurements retain the existing usage-pending contract.
 	}
@@ -74,12 +77,17 @@ func ReserveSeedanceEnhanceDelivery(ctx context.Context, task *model.Task) error
 	if TaskHasPersonalPricing(task) {
 		return ReservePersonalTaskDelivery(ctx, task, &current, quota, actualFacts, result.MatchedTier)
 	}
+	return reserveSeedanceCustomerDelivery(ctx, task, &current, quota, actualFacts, result.MatchedTier)
+}
+
+func reserveSeedanceCustomerDelivery(ctx context.Context, task, current *model.Task, quota int, actualFacts map[string]any, tier string) error {
 	if quota <= current.Quota {
 		return nil
 	}
+	bc := current.PrivateData.BillingContext
 	billing := *bc
 	snapshot := *bc.TieredSnapshot
-	snapshot.UsageFacts, snapshot.EstimatedTier = actualFacts, result.MatchedTier
+	snapshot.UsageFacts, snapshot.EstimatedTier = actualFacts, tier
 	billing.TieredSnapshot = &snapshot
 	task.PrivateData.BillingContext = &billing
 	other := taskBillingOther(task)

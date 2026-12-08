@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"mime"
 	"mime/multipart"
@@ -77,13 +78,20 @@ func TestSeedanceGenerationAllocationUsesSubmittedCustomerQuote(t *testing.T) {
 	info := &relaycommon.RelayInfo{UserId: user.Id, UserGroup: "default", UsingGroup: "default", CNYExchangeRate: 7, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channelID}}
 	sourceContext := map[string]any{"upstreamModel": upstream, "model": base, "seedanceProfileModel": model.SeedanceVideoProfileModel(plugin, base, upstream), "requestBody": map[string]any{"metadata": map[string]any{"resolution": "720p", "generate_audio": true}, "seconds": 4}}
 	// Absence of private model pricing is a valid, ordinary retail customer.
-	standard := adaptor.seedanceGenerationPrice(c, info, sourceContext, base, upstream)
+	standard, estimate, seconds := adaptor.seedanceGenerationPrice(c, info, sourceContext, base, upstream)
 	require.NotNil(t, standard)
+	assert.Equal(t, 86400, estimate)
+	assert.Equal(t, float64(4), seconds)
+	requestCopy := maps.Clone(sourceContext)
+	requestCopy["requestBody"] = map[string]any{"vendorBody": map[string]any{"resolution": "720p", "duration": 4, "frames": "121"}}
+	_, nativeEstimate, nativeSeconds := adaptor.seedanceGenerationPrice(c, info, requestCopy, base, upstream)
+	assert.Equal(t, 129600, nativeEstimate)
+	assert.Equal(t, float64(6), nativeSeconds)
 	assert.EqualValues(t, model.ResellerRatioScale, standard.CustomerRatio)
 
 	row := model.ResellerModelConfig{UserID: user.Id, ChannelID: channelID, Model: base, ModelKey: fmt.Sprintf("%x", sha256.Sum256([]byte(base))), Ratio: model.ResellerRatioScale * 3 / 2}
 	require.NoError(t, db.Create(&row).Error)
-	quote := adaptor.seedanceGenerationPrice(c, info, sourceContext, base, upstream)
+	quote, _, _ := adaptor.seedanceGenerationPrice(c, info, sourceContext, base, upstream)
 	require.NotNil(t, quote)
 	adaptor.enhance = &enhanceSubmission{State: service.SeedanceEnhanceState{ConfigID: 1, SourceModel: upstream, Target: "1080p"}, GenerationPrice: quote}
 	var result pluginkit.SubmitResult

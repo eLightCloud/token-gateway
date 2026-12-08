@@ -2723,7 +2723,66 @@ func TestPersonalFundingCorrectness(t *testing.T) {
 	})
 }
 
+func TestSeedanceDualPersonalFunding(t *testing.T) {
+	t.Run("zero priced wallet order", func(t *testing.T) {
+		const userID = 950009
+		require.NoError(t, model.DB.Create(&model.User{Id: userID, Username: "dual-zero-wallet", AffCode: "dual-zero-wallet", Status: common.UserStatusEnabled}).Error)
+		t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(&model.User{}, userID).Error) })
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		info := &relaycommon.RelayInfo{
+			TaskRelayInfo: &relaycommon.TaskRelayInfo{SeedanceEstimate: &model.SeedanceDualCharge{}},
+			UserId:        userID, RequestId: "seedance-zero-wallet", IsPlayground: true, ForcePreConsume: true,
+			UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+		}
+		require.Nil(t, PreConsumeBilling(ctx, 0, info))
+		assert.Zero(t, info.Billing.GetPreConsumedQuota())
+		assert.Zero(t, getUserQuota(t, userID))
+	})
+	estimate := &model.SeedanceDualCharge{
+		Generation:  model.SeedanceStageCharge{Base: 70, Customer: 140, Agent: 35},
+		Enhancement: model.SeedanceStageCharge{Base: 30, Customer: 27, Agent: 24},
+	}
+	ctx, info := personalFundingFixtureWithEstimate(t, estimate)
+	assert.EqualValues(t, 833, getUserQuota(t, info.UserId))
+	task := &model.Task{TaskID: "funding-seedance", UserId: info.UserId, ChannelId: info.ChannelId, Status: model.TaskStatusSubmitted, Quota: 100, PrivateData: model.TaskPrivateData{BillingSource: BillingSourceWallet, TokenId: info.TokenId, BillingContext: SnapshotTaskBillingContext(info)}}
+	require.NoError(t, model.DB.Create(task).Error)
+	require.NoError(t, SettleOrganizationInvoiceTaskSubmission(ctx, info, task, 100, false))
+	assert.Equal(t, 167, task.Quota)
+	actual := &model.SeedanceDualCharge{
+		Generation:  model.SeedanceStageCharge{Base: 100, Customer: 200, Agent: 50},
+		Enhancement: model.SeedanceStageCharge{Base: 50, Customer: 45, Agent: 40},
+		Tokens:      1000,
+	}
+	task.PrivateData.BillingContext.TieredSnapshot = &billingexpr.BillingSnapshot{}
+	require.NoError(t, model.DB.Save(task).Error)
+	for range 2 {
+		var current model.Task
+		require.NoError(t, model.DB.First(&current, task.ID).Error)
+		require.NoError(t, reservePersonalTaskDelivery(ctx, task, &current, 150, nil, "delivery", actual))
+	}
+	for range 2 {
+		require.True(t, settlePersonalTask(ctx, task, 150, false, "completion", model.TaskSettlementEntityTask, actual))
+	}
+	assert.EqualValues(t, 755, getUserQuota(t, info.UserId))
+	assert.EqualValues(t, 755, getTokenRemainQuota(t, info.TokenId))
+	var state model.ResellerRequest
+	require.NoError(t, model.DB.First(&state, "id = ?", info.RequestId).Error)
+	require.NotNil(t, state.AgentQuota)
+	assert.EqualValues(t, 90, *state.AgentQuota)
+	require.NoError(t, RefundPersonalRequestToBase(ctx, info.RequestId, "funding-half", 75))
+	require.NoError(t, RefundPersonalRequestToBase(ctx, info.RequestId, "funding-half", 75))
+	assert.EqualValues(t, 877, getUserQuota(t, info.UserId))
+	require.NoError(t, RefundPersonalRequestToBase(ctx, info.RequestId, "funding-full", 0))
+	assert.EqualValues(t, 1000, getUserQuota(t, info.UserId))
+}
+
 func personalFundingFixture(t *testing.T) (*gin.Context, *relaycommon.RelayInfo) {
+	t.Helper()
+	return personalFundingFixtureWithEstimate(t, nil)
+}
+
+func personalFundingFixtureWithEstimate(t *testing.T, estimate *model.SeedanceDualCharge) (*gin.Context, *relaycommon.RelayInfo) {
 	t.Helper()
 	db := model.DB
 	t.Cleanup(func() {
@@ -2758,6 +2817,7 @@ func personalFundingFixture(t *testing.T) (*gin.Context, *relaycommon.RelayInfo)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
 	info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{Action: "generate"}, RequestId: "funding-request", UserId: 950003, TokenId: 950005, OriginModelName: "funding-model", PersonalPricing: snapshot, PriceData: types.PriceData{Quota: 100, QuotaToPreConsume: 100}, UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 950004}}
+	info.SeedanceEstimate = estimate
 	require.Nil(t, PreConsumeBilling(ctx, 100, info))
 	return ctx, info
 }

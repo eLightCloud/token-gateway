@@ -99,7 +99,12 @@ func advanceSeedanceEnhancement(ctx context.Context, task *model.Task, fetch See
 	}
 	defer model.ReleaseSeedanceEnhancement(execution.ID, owner)
 	defer func() { recordSeedanceProcessingFailure(ctx, execution, owner, err) }()
-	if execution.Stage == "failed" || (execution.Stage == "succeeded" && execution.DurationMS > 0 && execution.FPS > 0) {
+	recoverSource := false
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.SeedanceBillingVersion == model.SeedanceAdditiveBilling && execution.Stage == "succeeded" {
+		_, _, meterErr := model.SeedanceSourceMeter(execution.SourceUsage)
+		recoverSource = meterErr != nil
+	}
+	if execution.Stage == "failed" || (execution.Stage == "succeeded" && execution.DurationMS > 0 && execution.FPS > 0 && !recoverSource) {
 		snapshot, err = seedancePublicSnapshot(task, execution)
 		if err == nil && execution.Stage == "succeeded" && execution.ErrorCode != "" {
 			execution.ErrorCode = ""
@@ -159,6 +164,20 @@ func advanceSeedanceEnhancement(ctx context.Context, task *model.Task, fetch See
 	case "succeeded":
 		// Missing metering is reconciled with GET only after delivery. Never
 		// create another paid enhancement to recover usage from a completed job.
+		if recoverSource {
+			source, fetchErr := fetch(operationCtx)
+			if fetchErr == nil && source != nil && source.Status == string(model.TaskStatusSuccess) {
+				usage, marshalErr := common.Marshal(source.Usage)
+				if marshalErr == nil {
+					if _, _, meterErr := model.SeedanceSourceMeter(string(usage)); meterErr == nil {
+						execution.SourceUsage = string(usage)
+					}
+				}
+			}
+		}
+		if execution.DurationMS > 0 && execution.FPS > 0 {
+			break
+		}
 		var attempt model.SeedanceEnhanceAttempt
 		if err = model.DB.Where("task_id = ? AND number = ?", task.TaskID, execution.Attempt).First(&attempt).Error; err != nil {
 			return nil, err

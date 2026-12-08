@@ -55,6 +55,7 @@ type VideoBill = {
   resolution?: string
   fps?: number
   unit_price_usd?: number
+  avg_unit_price_usd?: number
   group_ratio?: number
   organization_discount?: number
   admin_info?: {
@@ -145,6 +146,7 @@ export function VideoEnhanceBilling(props: {
     )
   }
   const bill = query.data
+  const unitPrice = bill.avg_unit_price_usd ?? bill.unit_price_usd
   const split =
     props.usageView && role === ROLE.SUPER_ADMIN
       ? bill.root_info?.usage_split
@@ -164,10 +166,14 @@ export function VideoEnhanceBilling(props: {
       {bill.resolution && (
         <DetailRow label={t('Output resolution')} value={bill.resolution} />
       )}
-      {bill.unit_price_usd !== undefined && (
+      {unitPrice !== undefined && (
         <DetailRow
-          label={t('Video unit price')}
-          value={`${props.formatUSD?.(bill.unit_price_usd) ?? formatBillingCurrencyFromUSD(bill.unit_price_usd, { digitsLarge: 6, digitsSmall: 8 })} / ${t('second')}`}
+          label={
+            bill.avg_unit_price_usd !== undefined
+              ? t('Average order price per second')
+              : t('Video unit price')
+          }
+          value={`${props.formatUSD?.(unitPrice) ?? formatBillingCurrencyFromUSD(unitPrice, { digitsLarge: 6, digitsSmall: 8 })} / ${t('second')}`}
         />
       )}
       {bill.group_ratio !== undefined && (

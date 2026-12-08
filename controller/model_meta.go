@@ -249,7 +249,7 @@ func enrichModels(models []*model.Model) error {
 	if len(models) == 0 {
 		return nil
 	}
-	configured, err := model.GetConfiguredModelChannels()
+	configured, err := model.GetConfiguredRoutingModelChannels()
 	if err != nil {
 		return err
 	}

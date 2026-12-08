@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -58,6 +59,9 @@ func settleReconciledTaskUsage(ctx context.Context, task *model.Task) bool {
 	bc := task.PrivateData.BillingContext
 	if pending {
 		if err := model.PersistTaskUsage(task, false); err != nil {
+			if errors.Is(err, model.ErrSeedanceUsageAlreadySettled) {
+				return true
+			}
 			logger.LogError(ctx, fmt.Sprintf("persist pending usage task=%s: %v", task.TaskID, err))
 		}
 		return false
@@ -65,7 +69,15 @@ func settleReconciledTaskUsage(ctx context.Context, task *model.Task) bool {
 	// Preserve the reservation across a crash after journal commit but before
 	// queue acknowledgement. Every retry must use the same expected/final quota.
 	task.Quota = state.ReservedQuota
-	if state.ActualQuota != nil {
+	if usesSeedanceDualBilling(task) {
+		if !settleSeedanceDualUsage(ctx, task) {
+			_ = model.PersistTaskUsage(task, false)
+			return false
+		}
+		if !task.UsagePending {
+			return true
+		}
+	} else if state.ActualQuota != nil {
 		if !RecalculateTaskQuota(ctx, task, *state.ActualQuota, common.NewMessage("adaptor计费调整")) {
 			_ = model.PersistTaskUsage(task, false)
 			return false

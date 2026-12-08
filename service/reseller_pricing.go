@@ -98,38 +98,42 @@ func personalBillingFact(info *relaycommon.RelayInfo, base int, kind, operation 
 		}
 		price = types.PersonalChannelPrice{CustomerRatio: model.ResellerRatioScale, AgentRatio: model.ResellerRatioScale}
 	}
-	saturated := false
 	version := personalPricingVersion(price, snapshot)
-	customer, clamp, err := model.RealtimeCustomerQuota(base, price.CustomerRatio, version)
+	fact := &types.PersonalBillingFact{
+		Kind: kind, UserID: info.UserId, AgentUserID: snapshot.AgentUserID,
+		Model: snapshot.Model, ChannelID: info.ChannelId, Revision: snapshot.Revision, AgentRevision: snapshot.AgentRevision,
+		CustomerRatio: price.CustomerRatio, AgentRatio: price.AgentRatio, BaseQuota: int64(base),
+		PricingVersion: version, PricingSource: personalPricingSource(price, snapshot),
+		PricingRevision: price.Revision, OrganizationID: personalPricingOrganization(snapshot),
+	}
+	estimate := seedanceSubmissionEstimate(info)
+	if kind == "refund" {
+		estimate = nil
+	}
+	customer, agent, clamp, agentClamp, err := personalChargeTargets(fact, base, estimate)
 	if err != nil {
 		return nil, err
 	}
 	if clamp != nil {
 		info.QuotaClamp = clamp
-		saturated = true
+		fact.Saturated = true
 		if kind == "reserve" || kind == "pending" {
 			return nil, clamp
 		}
 	}
-	agent := 0
-	if snapshot.AgentUserID > 0 {
-		var clamp *common.QuotaClamp
-		agent, clamp, err = model.ResellerProcurementQuota(base, price.AgentRatio)
-		if err != nil {
-			return nil, err
+	if agentClamp != nil {
+		if kind == "reserve" || kind == "pending" {
+			return nil, rejectResellerProcurementReservation(info.RequestId, agentClamp)
 		}
-		if clamp != nil {
-			if kind == "reserve" || kind == "pending" {
-				return nil, rejectResellerProcurementReservation(info.RequestId, clamp)
-			}
-			info.QuotaClamp = clamp
-			saturated = true
-		}
+		info.QuotaClamp = agentClamp
+		fact.Saturated = true
 	}
 	if info.RequestId == "" {
 		info.RequestId = common.NewRequestId()
 	}
-	return &types.PersonalBillingFact{Saturated: saturated, RequestID: info.RequestId, OperationID: model.PersonalOperationID(info.RequestId, operation), Kind: kind, UserID: info.UserId, AgentUserID: snapshot.AgentUserID, Model: snapshot.Model, ChannelID: info.ChannelId, Revision: snapshot.Revision, AgentRevision: snapshot.AgentRevision, CustomerRatio: price.CustomerRatio, AgentRatio: price.AgentRatio, BaseQuota: int64(base), CustomerTarget: int64(customer), AgentTarget: int64(agent), PricingVersion: version, PricingSource: personalPricingSource(price, snapshot), PricingRevision: price.Revision, OrganizationID: personalPricingOrganization(snapshot)}, nil
+	fact.RequestID, fact.OperationID = info.RequestId, model.PersonalOperationID(info.RequestId, operation)
+	fact.CustomerTarget, fact.AgentTarget = int64(customer), int64(agent)
+	return fact, nil
 }
 
 func (s *BillingSession) reservePersonal(base int) error {
@@ -291,7 +295,8 @@ func validateWalletQuota(info *relaycommon.RelayInfo, preConsumedQuota int, user
 		}
 		requiredQuota = int(fact.CustomerTarget)
 	}
-	if userQuota <= 0 && !(userQuota == 0 && requiredQuota == 0 && info.PersonalPricing != nil) {
+	zeroQuoteAllowed := requiredQuota == 0 && (info.PersonalPricing != nil || seedanceSubmissionEstimate(info) != nil)
+	if userQuota < 0 || userQuota == 0 && !zeroQuoteAllowed {
 		return relaytypes.NewErrorWithStatusCode(
 			fmt.Errorf("用户额度不足, 剩余额度: %s", logger.FormatQuota(userQuota)),
 			relaytypes.ErrorCodeInsufficientUserQuota, http.StatusForbidden,

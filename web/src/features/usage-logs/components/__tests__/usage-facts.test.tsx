@@ -355,59 +355,69 @@ describe('usage facts billing details', () => {
   })
 })
 
-test('enhancement details show millisecond seconds and final task cost independently of ledger entries', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: {
-      success: true,
+test.each([
+  { price: { unit_price_usd: 0.02 }, label: 'Video unit price' },
+  {
+    price: { avg_unit_price_usd: 0.28 },
+    label: 'Average order price per second',
+  },
+])(
+  'enhancement details show $label and final task cost independently of ledger entries',
+  async ({ price, label }) => {
+    vi.spyOn(api, 'get').mockResolvedValue({
       data: {
-        task_id: 'enhance-bill',
-        billing_status: 'settled',
-        final_quota: 1234,
-        seconds: 10.234,
-        resolution: '2k',
-        unit_price_usd: 0.02,
-        admin_info: {
-          stage: 'succeeded',
-          attempts: 3,
-          error_code: 'private-diagnostic',
-        },
-        root_info: {
-          attempts: [
-            {
-              number: 1,
-              status: 'failed',
-              error_code: 'private-attempt',
-              request_id: 'private-request',
-            },
-          ],
+        success: true,
+        data: {
+          task_id: 'enhance-bill',
+          billing_status: 'settled',
+          final_quota: 1234,
+          seconds: 10.234,
+          resolution: '2k',
+          ...price,
+          admin_info: {
+            stage: 'succeeded',
+            attempts: 3,
+            error_code: 'private-diagnostic',
+          },
+          root_info: {
+            attempts: [
+              {
+                number: 1,
+                status: 'failed',
+                error_code: 'private-attempt',
+                request_id: 'private-request',
+              },
+            ],
+          },
         },
       },
-    },
-  })
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  try {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <VideoEnhanceBilling taskId='enhance-bill' open isAdmin={false} />
-      </QueryClientProvider>
-    )
-    await screen.findByText('Final net consumption')
-    expect(
-      screen.getByText('Billable video duration').nextElementSibling
-    ).toHaveTextContent('10.234 seconds')
-    expect(
-      screen.getByText('Final net consumption').nextElementSibling
-    ).toHaveTextContent(formatLogQuota(1234))
-    expect(screen.queryByText('Enhancement attempts')).toBeNull()
-    expect(screen.queryByText('private-diagnostic')).toBeNull()
-    expect(screen.queryByText('private-attempt')).toBeNull()
-    expect(screen.queryByText('private-request')).toBeNull()
-  } finally {
-    queryClient.clear()
+    })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <VideoEnhanceBilling taskId='enhance-bill' open isAdmin={false} />
+        </QueryClientProvider>
+      )
+      await screen.findByText('Final net consumption')
+      expect(screen.getByText(label)).toBeInTheDocument()
+      expect(
+        screen.getByText('Billable video duration').nextElementSibling
+      ).toHaveTextContent('10.234 seconds')
+      expect(
+        screen.getByText('Final net consumption').nextElementSibling
+      ).toHaveTextContent(formatLogQuota(1234))
+      expect(screen.queryByText('Enhancement attempts')).toBeNull()
+      expect(screen.queryByText('private-diagnostic')).toBeNull()
+      expect(screen.queryByText('private-attempt')).toBeNull()
+      expect(screen.queryByText('private-request')).toBeNull()
+    } finally {
+      queryClient.clear()
+    }
   }
-})
+)
 
 test.each([
   { role: ROLE.SUPER_ADMIN, pending: false, showsSplit: true },

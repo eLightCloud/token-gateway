@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -18,6 +19,51 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+func TestSeedanceAdditiveBillingTargets(t *testing.T) {
+	base := "doubao-seedance-2.0-byteplus"
+	expr := `u("resolution") == "720p" && u("video_input") == "video" ? tier("source", u("tokens") * 4.2813 / 1000000) : tier("other", 0)`
+	price := SeedanceGenerationPrice{
+		Version: 1, BaseModel: base, ChannelID: 168, CustomerRatio: ResellerRatioScale, EvaluatedAt: 1,
+		Tiered: &billingexpr.BillingSnapshot{ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), ExprVersion: billingexpr.ExprVersion(expr), ModelName: base,
+			TaskUsageBilling: true, GroupRatio: 1, QuotaPerUnit: 500000, UsageFacts: map[string]any{"resolution": "480p", "video_input": "video"}},
+	}
+	tokens, resolution, err := SeedanceSourceMeter(`{"completion_tokens":173700,"total_tokens":190000,"allocation_output_resolution":"720p"}`)
+	require.NoError(t, err)
+	g, err := price.Charge(tokens, resolution, 1)
+	require.NoError(t, err)
+	assert.Equal(t, SeedanceStageCharge{Base: 371831, Customer: 371831}, g)
+	enhanceExpr := `tier("1080p", u("seconds") * 0.101747743471335)`
+	eSnap := &billingexpr.BillingSnapshot{ExprString: enhanceExpr, ExprHash: billingexpr.ExprHashString(enhanceExpr), TaskUsageBilling: true, QuotaPerUnit: 500000, GroupRatio: 1}
+	result, err := billingexpr.ComputeTieredQuotaWithRequest(eSnap, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: map[string]any{"seconds": 4.065}})
+	require.NoError(t, err)
+	require.Nil(t, result.Clamp)
+	e, err := SeedanceChargeForBase(result.ActualQuotaAfterGroup, ResellerRatioScale, 0, 0)
+	require.NoError(t, err)
+	assert.Equal(t, SeedanceStageCharge{Base: 206802, Customer: 206802}, e)
+	charge := SeedanceDualCharge{Tokens: tokens, Generation: g, Enhancement: e}
+	totals, err := charge.Totals()
+	require.NoError(t, err)
+	assert.Equal(t, SeedanceStageCharge{Base: 578633, Customer: 578633}, totals)
+
+	// Stage-specific retail and procurement prices round separately.
+	price.CustomerRatio, price.AgentRatio = 500000, 400000
+	charge.Generation, err = price.Charge(tokens, resolution, 1)
+	require.NoError(t, err)
+	charge.Enhancement, err = SeedanceChargeForBase(e.Base, 1200000, RealtimePricingVersion, 750000)
+	require.NoError(t, err)
+	totals, err = charge.Totals()
+	require.NoError(t, err)
+	assert.Equal(t, SeedanceStageCharge{Base: 578633, Customer: 185916 + 248162, Agent: 148732 + 155102}, totals)
+
+	charge.Enhancement.Base = common.MaxQuota
+	_, err = charge.Totals()
+	var clamp *common.QuotaClamp
+	require.ErrorAs(t, err, &clamp)
+	charge.Enhancement.Base = -1
+	_, err = charge.Totals()
+	require.Error(t, err)
+}
 
 func TestSeedanceUsageLogProjection(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres", "clickhouse"} {
@@ -287,13 +333,15 @@ func testSeedanceUsagePublication(t *testing.T, primary, logs *gorm.DB) {
 		initCol()
 	})
 	ctx := t.Context()
-	require.NoError(t, primary.AutoMigrate(&Task{}, &ResellerRequest{}, &SeedanceEnhanceExecution{}, &SeedanceUsagePublication{}))
+	require.NoError(t, primary.AutoMigrate(&User{}, &Channel{}, &Task{}, &ResellerRequest{}, &SeedanceEnhanceExecution{}, &SeedanceUsagePublication{}))
 	id := common.NewRequestId()
 	model := "seedance-publication-enhance"
 	now := time.Now().Unix() - 3
 	total := int64(100)
+	viewer := User{Username: "sd-" + id[len(id)-12:], AffCode: id[len(id)-12:]}
+	require.NoError(t, primary.Create(&viewer).Error)
 	task := Task{
-		TaskID: "task_" + id, UserId: 77, ChannelId: 168, Platform: "doubao", Properties: Properties{OriginModelName: model}, Status: TaskStatusSuccess,
+		TaskID: "task_" + id, UserId: viewer.Id, ChannelId: 168, Platform: "doubao", Properties: Properties{OriginModelName: model}, Status: TaskStatusSuccess,
 		PrivateData:        TaskPrivateData{PluginState: []byte(`{"seedance_enhance":{"generation_price":{"version":1,"base_model":"seedance-publication","channel_id":168,"customer_ratio":1000000,"per_call_quota":30}}}`)},
 		TaskInvoiceExpense: TaskInvoiceExpense{InvoiceOriginAt: now, InvoiceExpenseQuota: &total, InvoiceExpenseApplied: true, InvoiceExpenseConfirmedAt: now},
 	}
@@ -303,7 +351,7 @@ func testSeedanceUsagePublication(t *testing.T, primary, logs *gorm.DB) {
 	execution := SeedanceEnhanceExecution{TaskID: task.TaskID, SourceUsage: `{"completion_tokens":345}`}
 	require.NoError(t, primary.Create(&execution).Error)
 	op := "settle:" + id
-	source := Log{Type: LogTypeConsume, CreatedAt: now, UserId: task.UserId, RequestId: id, ModelName: model, Quota: int(total), BillingOperationId: &op, Other: fmt.Sprintf(`{"task_id":%q,"video_enhance":true}`, task.TaskID)}
+	source := Log{Type: LogTypeConsume, CreatedAt: now, UserId: task.UserId, RequestId: id, TokenName: id, ModelName: model, Quota: int(total), BillingOperationId: &op, Other: fmt.Sprintf(`{"task_id":%q,"video_enhance":true}`, task.TaskID)}
 	require.NoError(t, logs.Create(&source).Error)
 
 	// Fail after the operation rows reach the real log store but before the
@@ -407,8 +455,77 @@ func testSeedanceUsagePublication(t *testing.T, primary, logs *gorm.DB) {
 	require.NoError(t, err)
 	assert.True(t, exact.Active)
 
-	// A real refund creates an explicit withdrawal and leaves both original
-	// records available. The earlier immutable read version stays usable.
+	// The settled source and enhancement retain their own targets even though
+	// the historical reporting snapshot for this sample would produce 30/70.
+	task.PrivateData.BillingContext.SeedanceBillingVersion = SeedanceAdditiveBilling
+	charge := &SeedanceDualCharge{Tokens: 432, Generation: SeedanceStageCharge{Customer: 61}, Enhancement: SeedanceStageCharge{Customer: 39}}
+	task.PrivateData.UsageReconciliation = &TaskUsageReconciliation{SeedanceCharge: charge}
+	task.Quota = 100
+	require.NoError(t, primary.Model(&task).Updates(map[string]any{"private_data": task.PrivateData, "quota": task.Quota}).Error)
+	reserveOp := fmt.Sprintf("task-reserve:%d:120", task.ID)
+	reserve := source
+	reserve.Id, reserve.Quota, reserve.CreatedAt, reserve.BillingOperationId = 0, 20, now+1, &reserveOp
+	reserve.RequestId = ""
+	require.NoError(t, logs.Create(&reserve).Error)
+	adjustment := reserve
+	adjustment.Id, adjustment.Type, adjustment.CreatedAt, adjustment.BillingOperationId = 0, LogTypeRefund, now+2, &task.InvoiceExpenseSource
+	adjustment.RequestId = id
+	require.NoError(t, logs.Create(&adjustment).Error)
+	history, err = SeedanceUsageReceipts(ctx, &task, 0)
+	require.NoError(t, err)
+	assert.Equal(t, []SeedanceUsageReceipt{
+		{Time: now, Type: LogTypeConsume, Quota: 100},
+		{Time: now + 1, Type: LogTypeConsume, Quota: 20},
+		{Time: now + 2, Type: LogTypeRefund, Quota: 20},
+	}, history)
+	require.NoError(t, syncSeedanceUsage(ctx, execution.ID))
+	// The account's token filter includes the delivery reservation, which has
+	// no client request ID.
+	accountView := query
+	accountView.Filter = LogFilter{TokenName: id}
+	rows, n, err = ListSeedanceUsageLogs(ctx, accountView, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.EqualValues(t, 2, n)
+	assert.Equal(t, []int{61, 39}, []int{rows[0].Quota, rows[1].Quota})
+	assert.Equal(t, 432, rows[0].CompletionTokens)
+	assert.Zero(t, rows[1].CompletionTokens)
+	stats, err := SumSeedanceUsageLogs(ctx, accountView)
+	require.NoError(t, err)
+	assert.Equal(t, Stat{Quota: 100, Rpm: 1, Tpm: 432}, stats)
+	for _, principal := range []struct {
+		role int
+		kind string
+	}{{common.RoleCommonUser, ""}, {common.RoleCommonUser, "agent"}, {common.RoleCommonUser, "agent_customer"}, {common.RoleAdminUser, ""}} {
+		require.NoError(t, primary.Model(&viewer).Update("reseller_kind", principal.kind).Error)
+		view := accountView
+		view.Role = principal.role
+		visible, count, err := ListSeedanceUsageLogs(ctx, view, 0, 10)
+		require.NoError(t, err)
+		require.Len(t, visible, 1)
+		assert.EqualValues(t, 1, count)
+		assert.Equal(t, 100, visible[0].Quota)
+		assert.Equal(t, LogTypeConsume, visible[0].Type)
+		assert.Contains(t, visible[0].Other, `"seedance_usage_stage":"total"`)
+		assert.NotContains(t, visible[0].Other, "seedance_generation_quota")
+		stats, err = SumSeedanceUsageLogs(ctx, view)
+		require.NoError(t, err)
+		assert.Equal(t, Stat{Quota: 100, Rpm: 1, Tpm: 432}, stats)
+		view.Filter.Type = LogTypeRefund
+		visible, count, err = ListSeedanceUsageLogs(ctx, view, 0, 10)
+		require.NoError(t, err)
+		assert.Empty(t, visible)
+		assert.Zero(t, count)
+	}
+	charge.Enhancement.Customer = 40
+	require.NoError(t, primary.Model(&task).Update("private_data", task.PrivateData).Error)
+	require.NoError(t, syncSeedanceUsage(ctx, execution.ID))
+	badTotal, err := SeedancePublishedUsage(ctx, &task, time.Now().UnixMicro())
+	require.NoError(t, err)
+	assert.False(t, badTotal.Active)
+
+	// A full refund withdraws the projection, exposing both the adjustment
+	// refund and the full refund. The earlier read version stays usable.
 	refundOp := fmt.Sprintf("task-refund:%d", task.ID)
 	require.NoError(t, primary.Model(&task).Updates(map[string]any{"invoice_expense_source": refundOp, "invoice_expense_quota": int64(0)}).Error)
 	refund := source
@@ -423,9 +540,9 @@ func testSeedanceUsagePublication(t *testing.T, primary, logs *gorm.DB) {
 	query.Filter.Type = LogTypeRefund
 	rows, n, err = ListSeedanceUsageLogs(ctx, query, 0, 10)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, n)
-	require.Len(t, rows, 1)
-	assert.Equal(t, 100, rows[0].Quota)
+	require.EqualValues(t, 2, n)
+	require.Len(t, rows, 2)
+	assert.ElementsMatch(t, []int{20, 100}, []int{rows[0].Quota, rows[1].Quota})
 	query.AsOf, query.Filter.Type = prev.PublishedAt, LogTypeConsume
 	rows, _, err = ListSeedanceUsageLogs(ctx, query, 0, 10)
 	require.NoError(t, err)

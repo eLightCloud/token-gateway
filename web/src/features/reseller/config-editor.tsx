@@ -42,6 +42,7 @@ import {
   type ConfigItem,
   type WorkspaceGrant,
 } from './api'
+import { configItemKey, useAuthorizationStatus } from './authorization-status'
 import { ResellerConfigError } from './config-error'
 import { ResellerRatioField } from './config-ratio-field'
 import { CustomerPromotionHelp } from './customer-promotion'
@@ -61,8 +62,6 @@ import {
   normalizeProcurementItem,
   procurementGrantKey,
 } from './lib/procurement-grant'
-
-const configItemKey = (item: ConfigItem) => `${item.model}:${item.channel_id}`
 
 function isValidResellerRatio(value: string, maxRatio: number): boolean {
   return (
@@ -188,11 +187,6 @@ export function ResellerConfigEditor({
   const grantsChanged =
     originalGrants.size !== currentGrants.size ||
     [...originalGrants].some((key) => !currentGrants.has(key))
-  const scopedProcurementModels = new Set(
-    procurement
-      ? items.filter(hasProcurementRatio).map((item) => item.model)
-      : []
-  )
   const available = new Map(
     candidates.map((item) => [configItemKey(item), item])
   )
@@ -225,6 +219,15 @@ export function ResellerConfigEditor({
           }
       ),
   ]
+  const grantStatus = useAuthorizationStatus({
+    admin,
+    procurement,
+    realtime: !!realtimePricing,
+    drafts,
+    offers: available,
+    invalidItems,
+    rules: rulesByModel,
+  })
   function update(row: ConfigItem, changed: Partial<ConfigItem>) {
     setSaved(false)
     if (realtimePricing && changed.authorized === false) {
@@ -307,6 +310,7 @@ export function ResellerConfigEditor({
                     model: row.model,
                     channel: row.channel_id,
                   })}
+                  aria-describedby={grantStatus.warningID(row)}
                   checked={row.authorized}
                   disabled={
                     busy ||
@@ -387,42 +391,7 @@ export function ResellerConfigEditor({
           {
             id: 'effective',
             header: t('Effective status'),
-            cell: (row) => {
-              if (!authorization) return '—'
-              if (!available.has(configItemKey(row))) {
-                if (admin) {
-                  return t(
-                    'Model removed from channel. Configuration retained.'
-                  )
-                }
-                return t('Parent authorization revoked; configuration retained')
-              }
-              if (
-                !realtimePricing &&
-                !isValidResellerRatio(row.ratio, maxRatio)
-              ) {
-                return '—'
-              }
-              if (
-                row.authorized &&
-                (available.get(configItemKey(row))?.outside_procurement_scope ||
-                  (scopedProcurementModels.has(row.model) &&
-                    !hasProcurementRatio(row)))
-              ) {
-                return t('Outside procurement channel scope')
-              }
-              const rule = rulesByModel.get(row.model)
-              if (
-                row.authorized &&
-                rule &&
-                rule.ratio &&
-                !rule.disabled &&
-                !rule.channel_ids.includes(row.channel_id)
-              ) {
-                return t('Outside pricing rule')
-              }
-              return row.authorized ? t('Effective') : t('Not authorized')
-            },
+            cell: (row) => (authorization ? grantStatus.cell(row) : '—'),
           },
         ]}
       />

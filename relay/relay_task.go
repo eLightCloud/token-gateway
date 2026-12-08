@@ -204,6 +204,11 @@ func ApplyOriginTaskAffinity(c *gin.Context, info *relaycommon.RelayInfo) *dto.T
 // 共享控制器编排负责未落库退款、最终额度预留、落库和结算。
 func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitResult, *dto.TaskError) {
 	info.InitChannelMeta(c)
+	if info.TaskRelayInfo != nil {
+		// Validation derives the workflow and base price from this attempt's channel.
+		info.SeedanceEnhancement = false
+		info.SeedanceEstimate = nil
+	}
 
 	// The attempt's late request plugins see the client body before it is
 	// validated and priced; a changed body is decoded again.
@@ -312,6 +317,11 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if rateErr != nil {
 			return nil, service.TaskErrorWrapper(rateErr, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
+		if info.TaskRelayInfo != nil && info.SeedanceEstimate != nil {
+			// The source may be the only CNY-priced leg. The order and wallet
+			// snapshots still use the exchange rate frozen while quoting it.
+			rate = info.CNYExchangeRate
+		}
 		cost, trace, runErr := billingexpr.RunExprWithRequest(exprStr, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: facts, CNYExchangeRate: rate})
 		if runErr != nil || cost < 0 {
 			if runErr == nil {
@@ -365,6 +375,14 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		noteTaskQuotaClamp(info, clamp)
 	}
 
+	if info.TaskRelayInfo != nil && info.SeedanceEstimate != nil {
+		if err := prepareSeedanceEnhanceEstimate(c, info); err != nil {
+			logger.LogWarn(c, "Seedance order pricing failed for %s: %v", info.OriginModelName, err)
+			taskErr := service.TaskErrorWrapperLocal(err, "model_price_error", http.StatusBadRequest)
+			taskErr.Message = i18n.T(c, i18n.MsgSeedancePricingInvalid, map[string]any{"Model": info.OriginModelName})
+			return nil, taskErr
+		}
+	}
 	info.PriceData.QuotaToPreConsume = info.PriceData.Quota
 	if apiErr := service.PrepareTaskBillingForAttempt(c, info); apiErr != nil {
 		return nil, service.TaskErrorFromAPIError(apiErr)

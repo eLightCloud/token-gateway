@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -693,6 +694,120 @@ func TestRealtimePricing(t *testing.T) {
 		require.ErrorIs(t, err, ErrResellerInvalid)
 		_, err = ReadPersonalRatioHistory(user.Id, 0, "bad-cursor")
 		require.ErrorIs(t, err, ErrResellerInvalid)
+	})
+	t.Run("derived Seedance grants and rates follow the published channel model", func(t *testing.T) {
+		const base = "regional-video"
+		const enhanced = base + "-enhance"
+		channel := Channel{
+			Name: "Overseas video", Type: constant.ChannelTypeDoubaoVideo, Models: base + ",literal-enhance",
+			Group: "default,vip", Status: common.ChannelStatusEnabled,
+			Setting:      common.GetPointer(`{"video_enhance":{"enabled":true,"supplier":"byteplus"}}`),
+			ModelMapping: common.GetPointer(`{"regional-video":"vendor-seedance-2.5"}`),
+		}
+		require.NoError(t, db.Create(&channel).Error)
+		require.NoError(t, channel.AddAbilities(db))
+		owner, customer := createPricingTestCustomer(t, db, "derived")
+		candidates, err := ResellerAuthorizationCandidates(db, 0, &ResellerConfigView{}, true)
+		require.NoError(t, err)
+		var bindings []string
+		for _, row := range candidates {
+			if row.ChannelID != channel.Id {
+				continue
+			}
+			bindings = append(bindings, row.Model)
+			if row.Model == enhanced {
+				assert.Equal(t, base, row.RequiredBaseModel)
+			} else {
+				assert.Empty(t, row.RequiredBaseModel)
+			}
+		}
+		require.ElementsMatch(t, []string{base, enhanced, "literal-enhance"}, bindings)
+
+		grant := ResellerConfigItem{Model: enhanced, ChannelID: channel.Id, Authorized: true, Ratio: "0.9", RequiredBaseModel: "client-value"}
+		parent, err := SaveResellerConfig(root.Id, owner.Id, true, ResellerConfigInput{Items: []ResellerConfigItem{grant}})
+		require.NoError(t, err)
+		assert.Empty(t, parent.Items[0].RequiredBaseModel)
+		var revision ResellerConfigRevision
+		require.NoError(t, db.First(&revision, "user_id = ? AND revision = ?", owner.Id, parent.Revision).Error)
+		assert.NotContains(t, revision.Snapshot, "required_base_model")
+		account, err := ReadResellerOwnAccount(owner.Id)
+		require.NoError(t, err)
+		require.Len(t, account.ProcurementRatios, 1)
+		assert.Equal(t, enhanced, account.ProcurementRatios[0].Model)
+		candidates, err = ResellerAuthorizationCandidates(db, owner.Id, &ResellerConfigView{}, true)
+		require.NoError(t, err)
+		require.Len(t, candidates, 1)
+		assert.Equal(t, base, candidates[0].RequiredBaseModel)
+		assert.Equal(t, enhanced, candidates[0].Model)
+
+		grant.Ratio = ""
+		rate := RealtimePricingItem{Model: enhanced, Ratio: "0.85", ChannelIDs: []int{channel.Id}}
+		child, err := SaveResellerConfig(owner.Id, customer.Id, false, ResellerConfigInput{
+			Items: []ResellerConfigItem{grant}, RealtimePricing: &RealtimePricingInput{Items: []RealtimePricingItem{rate}},
+		})
+		require.NoError(t, err)
+		_, err = ResellerAuthorizationCandidates(db, owner.Id, child, true)
+		require.NoError(t, err)
+		assert.Equal(t, base, child.Items[0].RequiredBaseModel)
+		pricing, err := LoadPersonalDisplayPricings(customer.Id, []string{enhanced})
+		require.NoError(t, err)
+		assert.EqualValues(t, 900000, pricing[enhanced].Channels[channel.Id].AgentRatio)
+		assert.EqualValues(t, 850000, pricing[enhanced].Channels[channel.Id].CustomerRatio)
+		request, err := LoadPersonalPricing(customer.Id, enhanced)
+		require.NoError(t, err)
+		assert.True(t, request.RestrictsChannels())
+		assert.Empty(t, request.Channels, "an enhanced grant alone does not supply the source generation")
+		preview, err := PreviewRealtimePricing(owner.Id, "user", customer.Id, []RealtimePricingItem{rate}, nil)
+		require.NoError(t, err)
+		require.Len(t, preview.Rows, 1)
+		assert.Equal(t, enhanced, preview.Rows[0].Model)
+		assert.Equal(t, "0.85", preview.Rows[0].Ratio)
+		assert.False(t, preview.Rows[0].Unavailable)
+
+		backup := Channel{Name: "Other video", Type: channel.Type, Models: base, Group: "default", Status: common.ChannelStatusEnabled, Setting: channel.Setting, ModelMapping: channel.ModelMapping}
+		require.NoError(t, db.Create(&backup).Error)
+		require.NoError(t, backup.AddAbilities(db))
+		source := ResellerConfigItem{Model: base, ChannelID: channel.Id, Authorized: true}
+		backupGrant := ResellerConfigItem{Model: enhanced, ChannelID: backup.Id, Authorized: true}
+		literal := ResellerConfigItem{Model: "literal-enhance", ChannelID: channel.Id, Authorized: true}
+		_, err = SaveResellerConfig(root.Id, owner.Id, true, ResellerConfigInput{ExpectedRevision: parent.Revision, Items: []ResellerConfigItem{source, grant, backupGrant, literal}})
+		require.NoError(t, err)
+		rate.Ratio = "1"
+		rate.ChannelIDs = []int{channel.Id, backup.Id}
+		child, err = SaveResellerConfig(owner.Id, customer.Id, false, ResellerConfigInput{
+			ExpectedRevision: child.Revision, Items: []ResellerConfigItem{grant, source, backupGrant, literal},
+			RealtimePricing: &RealtimePricingInput{ExpectedRevision: child.RealtimePricing.Revision, Items: []RealtimePricingItem{rate}},
+		})
+		require.NoError(t, err)
+		pricing, err = LoadPersonalDisplayPricings(customer.Id, []string{enhanced})
+		require.NoError(t, err)
+		assert.Len(t, pricing[enhanced].Channels, 2)
+		request, err = LoadPersonalPricing(customer.Id, enhanced)
+		require.NoError(t, err)
+		require.Len(t, request.Channels, 1)
+		assert.Contains(t, request.Channels, channel.Id)
+		ordinary, err := LoadPersonalPricing(customer.Id, literal.Model)
+		require.NoError(t, err)
+		assert.Contains(t, ordinary.Channels, channel.Id, "a literal upstream model with the suffix needs only its own grant")
+
+		channel.Setting = nil
+		require.NoError(t, db.Model(&channel).Update("setting", nil).Error)
+		require.NoError(t, channel.UpdateAbilities(db))
+		candidates, err = ResellerAuthorizationCandidates(db, owner.Id, child, true)
+		require.NoError(t, err)
+		for _, row := range candidates {
+			assert.False(t, row.Model == enhanced && row.ChannelID == channel.Id)
+		}
+		assert.Empty(t, child.Items[0].RequiredBaseModel)
+		request, err = LoadPersonalPricing(customer.Id, enhanced)
+		require.NoError(t, err)
+		assert.Empty(t, request.Channels, "a retired enhancement cannot be selected using its saved grant")
+		grant.Authorized = false
+		_, err = SaveResellerConfig(owner.Id, customer.Id, false, ResellerConfigInput{ExpectedRevision: child.Revision, Items: []ResellerConfigItem{grant}})
+		require.NoError(t, err)
+		grant.Authorized = true
+		_, err = SaveResellerConfig(owner.Id, customer.Id, false, ResellerConfigInput{ExpectedRevision: child.Revision + 1, Items: []ResellerConfigItem{grant}})
+		assert.ErrorIs(t, err, ErrResellerInvalid)
 	})
 	// Conflicts leave the global switch frozen and create no partial new rules.
 	require.NoError(t, db.Model(&RealtimePricingState{}).Where("id = ?", 1).Update("phase", "frozen").Error)

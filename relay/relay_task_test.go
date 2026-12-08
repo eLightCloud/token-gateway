@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/plugins"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
@@ -232,6 +235,177 @@ func newTaskSubmitContext(t *testing.T, originalModel, mapping string) (*gin.Con
 	}
 	c.Set("task_request", map[string]any{"prompt": "p"})
 	return c, &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+}
+
+func TestRelayTaskSubmitReservesSeedanceSourceAndEnhancement(t *testing.T) {
+	const base = "doubao-seedance-2.0-byteplus"
+	const enhanced = base + "-enhance"
+	t.Setenv("CRYPTO_SECRET", strings.Repeat("s", 32))
+	saveBillingConfig(t)
+	previousUnit, previousFX, previousRedis := common.QuotaPerUnit, operation_setting.USDExchangeRate, common.RedisEnabled
+	common.QuotaPerUnit, operation_setting.USDExchangeRate = 1000, 7
+	common.RedisEnabled = false
+	t.Cleanup(func() {
+		common.QuotaPerUnit, operation_setting.USDExchangeRate, common.RedisEnabled = previousUnit, previousFX, previousRedis
+	})
+	expressions, err := common.Marshal(map[string]string{
+		"doubao::" + base:     `v2:tier("source", u("tokens") * cny_to_usd(7) / 1000000)`,
+		"doubao::" + enhanced: `tier("enhancement", u("seconds") * 0.02)`,
+	})
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		billing_setting.PluginBillingExprOption: string(expressions),
+		"group_ratio_setting.group_ratio":       `{"default":1}`,
+	}))
+	db := setupRelayChannelDB(t)
+	require.NoError(t, db.AutoMigrate(
+		&model.Option{}, &model.SeedanceEnhanceConfig{}, &model.User{}, &model.Token{}, &model.WalletMovement{},
+		&model.ResellerConfigHead{}, &model.ResellerModelConfig{}, &model.RealtimePricingState{},
+	))
+	_, err = model.SaveSeedanceEnhanceSettings(model.SeedanceEnhanceSettings{
+		Enabled: true, Region: "cn-beijing", Bucket: "test-bucket", MediaKitKey: "test",
+		AccessKeyID: "test", AccessKeySecret: "test",
+	})
+	require.NoError(t, err)
+	source, err := plugins.Source("doubao")
+	require.NoError(t, err)
+	registry := pluginruntime.NewRegistry()
+	plugin, err := registry.RegisterFactory(source, pluginruntime.Options{Key: "doubao"})
+	require.NoError(t, err)
+	newRequest := func(t *testing.T, userID, tokenID int) (*gin.Context, *relaycommon.RelayInfo) {
+		t.Helper()
+		c, info := newTaskSubmitContext(t, enhanced, `{"doubao-seedance-2.0-byteplus":"Seedance-2-0"}`)
+		info.UserId, info.TokenId, info.OriginModelName = userID, tokenID, enhanced
+		info.UserGroup, info.UsingGroup, info.UserSetting.BillingPreference = "default", "default", "wallet_only"
+		c.Set("group", "default")
+		c.Set("task_request", map[string]any{"prompt": "test", "seconds": 4, "metadata": map[string]any{"generate_audio": true}})
+		c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: registry.Generation(), Plugin: plugin})
+		common.SetContextKey(c, constant.ContextKeyChannelId, 168)
+		common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeDoubaoVideo)
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, kitdto.ChannelSettings{
+			VideoUpstreamProtocol: "ark", VideoEnhance: &kitdto.VideoEnhanceSettings{Enabled: true, Supplier: "byteplus"},
+		})
+		return c, info
+	}
+	for _, tc := range []struct {
+		name                string
+		wallet, token, held int
+		expectedError       string
+	}{
+		{"wallet only covers the legs separately", 190, 250, 0, "insufficient_user_quota"},
+		{"token only covers the legs separately", 250, 190, 0, "pre_consume_token_quota_failed"},
+		{"combined amount fits", 220, 225, 209, "do_request_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := model.User{Username: "seedance-" + strconv.Itoa(tc.wallet), AffCode: "test-" + strconv.Itoa(tc.wallet), Group: "default", Quota: int64(tc.wallet)}
+			require.NoError(t, db.Create(&user).Error)
+			require.NoError(t, db.Create(&model.ResellerModelConfig{
+				UserID: user.Id, ChannelID: 168, Model: base, ModelKey: fmt.Sprintf("%x", sha256.Sum256([]byte(base))),
+				Ratio: model.ResellerRatioScale * 3 / 2,
+			}).Error)
+			token := model.Token{UserId: user.Id, Name: "test-token", Key: "test-key-" + strconv.Itoa(tc.wallet), RemainQuota: int64(tc.token), Status: common.TokenStatusEnabled}
+			require.NoError(t, db.Create(&token).Error)
+			c, info := newRequest(t, user.Id, token.Id)
+			// No persisted channel in the fixture. After a successful hold the
+			// dispatch preflight stops locally, before it can contact OSS or Ark.
+			_, taskErr := RelayTaskSubmit(c, info)
+			require.NotNil(t, taskErr)
+			require.Equal(t, tc.expectedError, taskErr.Code, "%+v", taskErr)
+			if tc.held > 0 {
+				require.ErrorContains(t, taskErr.Error, "video enhancement channel is not ready")
+			}
+			require.NotNil(t, info.SeedanceEstimate)
+			assert.Equal(t, 86, info.SeedanceEstimate.Generation.Base)
+			assert.Equal(t, 129, info.SeedanceEstimate.Generation.Customer)
+			assert.Equal(t, 80, info.SeedanceEstimate.Enhancement.Customer)
+			assert.Equal(t, 209, info.PriceData.QuotaToPreConsume)
+			assert.Equal(t, 7.0, info.TieredBillingSnapshot.CNYExchangeRate, "the USD enhancement inherits the source's frozen CNY rate")
+			assert.Equal(t, tc.held, info.FinalPreConsumedQuota)
+			require.NoError(t, db.First(&user, user.Id).Error)
+			require.NoError(t, db.First(&token, token.Id).Error)
+			assert.EqualValues(t, tc.wallet-tc.held, user.Quota)
+			assert.EqualValues(t, tc.token-tc.held, token.RemainQuota)
+		})
+	}
+	t.Run("reseller customer", func(t *testing.T) {
+		require.NoError(t, db.AutoMigrate(
+			&model.ResellerIdentity{}, &model.ResellerAccount{}, &model.ResellerRequest{}, &model.ResellerBillingReceipt{},
+			&model.ResellerEvent{}, &model.ResellerFundingSnapshot{},
+		))
+		agent := model.User{Username: "video-agent", AffCode: "video-agent", ResellerKind: "agent", Status: common.UserStatusEnabled}
+		require.NoError(t, db.Create(&agent).Error)
+		require.NoError(t, db.Create(&model.ResellerAccount{UserID: agent.Id, Enabled: true, Balance: 10000}).Error)
+		setting := `{"video_upstream_protocol":"ark","video_enhance":{"enabled":true,"supplier":"byteplus"}}`
+		selected := model.Channel{Id: 168, Name: "video-selected", Type: constant.ChannelTypeDoubaoVideo, Models: base, Group: "default", Status: common.ChannelStatusEnabled, Setting: &setting}
+		require.NoError(t, db.Create(&selected).Error)
+		other := selected
+		other.Id, other.Name = 169, "video-other"
+		require.NoError(t, db.Create(&other).Error)
+		for _, tc := range []struct {
+			name                        string
+			baseChannel, enhanceChannel int
+			wantCustomerHold            int
+		}{
+			{"base only", 168, 0, 0},
+			{"enhancement only", 0, 168, 0},
+			{"different channels", 169, 168, 0},
+			{"same channel independent rates", 168, 168, 289},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				customer := model.User{Username: tc.name, AffCode: fmt.Sprintf("video-%d-%d", tc.baseChannel, tc.enhanceChannel), ResellerKind: "agent_customer", Group: "default", Status: common.UserStatusEnabled, Quota: 1000}
+				require.NoError(t, db.Create(&customer).Error)
+				require.NoError(t, db.Create(&model.ResellerIdentity{UserID: customer.Id, Kind: "agent_customer", AgentUserID: agent.Id, Activation: "active"}).Error)
+				token := model.Token{UserId: customer.Id, Key: customer.AffCode, Name: "video token", Status: common.TokenStatusEnabled, RemainQuota: 1000}
+				require.NoError(t, db.Create(&token).Error)
+				for _, grant := range []struct {
+					name                    string
+					channelID               int
+					agentRate, customerRate int64
+				}{{base, tc.baseChannel, 500000, 1500000}, {enhanced, tc.enhanceChannel, 750000, 2000000}} {
+					if grant.channelID == 0 {
+						continue
+					}
+					row := model.ResellerModelConfig{UserID: agent.Id, Model: grant.name, ModelKey: fmt.Sprintf("%x", sha256.Sum256([]byte(grant.name))), ChannelID: grant.channelID, Authorized: true, Ratio: grant.agentRate}
+					require.NoError(t, db.Create(&row).Error)
+					row.ID, row.UserID, row.Ratio = 0, customer.Id, grant.customerRate
+					require.NoError(t, db.Create(&row).Error)
+				}
+				t.Cleanup(func() {
+					require.NoError(t, db.Where("user_id = ?", agent.Id).Delete(&model.ResellerModelConfig{}).Error)
+				})
+				c, info := newRequest(t, customer.Id, token.Id)
+				admissionError := service.PreparePersonalRequestPricing(c, info)
+				if tc.wantCustomerHold > 0 {
+					require.Nil(t, admissionError)
+					// Simulate a channel disappearing after admission so dispatch
+					// ends at the local preflight, before any OSS or Ark request.
+					require.NoError(t, db.Delete(&selected).Error)
+					t.Cleanup(func() { require.NoError(t, db.Create(&selected).Error) })
+					_, submissionError := RelayTaskSubmit(c, info)
+					require.NotNil(t, submissionError)
+					require.Equal(t, "do_request_failed", submissionError.Code, "%+v", submissionError)
+					require.ErrorContains(t, submissionError.Error, "video enhancement channel is not ready")
+					require.NotNil(t, info.SeedanceEstimate)
+					assert.Equal(t, model.SeedanceStageCharge{Base: 86, Customer: 129, Agent: 43}, info.SeedanceEstimate.Generation)
+					assert.Equal(t, model.SeedanceStageCharge{Base: 80, Customer: 160, Agent: 60}, info.SeedanceEstimate.Enhancement)
+					var state model.ResellerRequest
+					require.NoError(t, db.First(&state, "customer_user_id = ?", customer.Id).Error)
+					assert.EqualValues(t, 103, state.ReservedQuota)
+				} else {
+					require.NotNil(t, admissionError)
+					assert.Equal(t, service.PricingChannelUnavailableCode, admissionError.GetErrorCode())
+					var requests int64
+					require.NoError(t, db.Model(&model.ResellerRequest{}).Where("customer_user_id = ?", customer.Id).Count(&requests).Error)
+					assert.Zero(t, requests)
+				}
+				assert.Equal(t, tc.wantCustomerHold, info.FinalPreConsumedQuota)
+				require.NoError(t, db.First(&customer, customer.Id).Error)
+				require.NoError(t, db.First(&token, token.Id).Error)
+				assert.EqualValues(t, 1000-tc.wantCustomerHold, customer.Quota)
+				assert.EqualValues(t, 1000-tc.wantCustomerHold, token.RemainQuota)
+			})
+		}
+	})
 }
 
 func TestRelayTaskSubmitMapsBeforeValidateWhenOriginSet(t *testing.T) {
@@ -876,6 +1050,10 @@ export function extractUsage() { return {seconds:2}; }
 				if attempt == "a" {
 					require.NotNil(t, taskErr)
 					require.Equal(t, http.StatusInternalServerError, taskErr.StatusCode, "the first attempt fails upstream and is retried")
+					// An earlier driver may have prepared a source leg. A subsequent
+					// ordinary driver must only charge its own selected expression.
+					info.SeedanceEstimate = &model.SeedanceDualCharge{Generation: model.SeedanceStageCharge{Base: 1000, Customer: 1000}}
+					info.SeedanceEnhancement = true
 					if tc.exchangeRateAfterAttempt > 0 {
 						operation_setting.USDExchangeRate = tc.exchangeRateAfterAttempt
 					}
@@ -883,6 +1061,8 @@ export function extractUsage() { return {seconds:2}; }
 			}
 
 			require.Equal(t, tc.wantSubmitted, submitted)
+			assert.Nil(t, info.SeedanceEstimate)
+			assert.False(t, info.SeedanceEnhancement)
 			if tc.wantCode != "" {
 				require.NotNil(t, taskErr)
 				assert.Equal(t, tc.wantCode, taskErr.Code)

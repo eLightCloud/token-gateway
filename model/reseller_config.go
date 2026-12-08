@@ -44,6 +44,7 @@ type ResellerConfigItem struct {
 	Model                   string `json:"model"`
 	ChannelID               int    `json:"channel_id"`
 	ChannelName             string `json:"channel_name,omitempty"`
+	RequiredBaseModel       string `json:"required_base_model,omitempty"`
 	Unavailable             bool   `json:"unavailable,omitempty"`
 	OutsideProcurementScope bool   `json:"outside_procurement_scope,omitempty"`
 	EffectiveCustomerRatio  string `json:"effective_customer_ratio,omitempty"`
@@ -197,6 +198,7 @@ func SaveResellerConfig(operatorID, userID int, admin bool, input ResellerConfig
 		normalized := make([]ResellerConfigItem, 0, len(input.Items))
 		for _, item := range input.Items {
 			item.ChannelName, item.EffectiveCustomerRatio, item.Unavailable = "", "", false
+			item.RequiredBaseModel = ""
 			item.OutsideProcurementScope = false
 			value := item.Ratio
 			if value == "" {

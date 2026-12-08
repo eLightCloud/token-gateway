@@ -1590,6 +1590,117 @@ it('hides disabled customer models and retains their saved settings when another
   })
 })
 
+it.each(['procurement', 'customer-legacy', 'customer-realtime'])(
+  'checks the base grant on the same channel while keeping enhanced authorization independent (%s)',
+  async (scope) => {
+    const admin = scope === 'procurement'
+    const realtime = scope === 'customer-realtime'
+    const user = userEvent.setup()
+    const base = {
+      model: 'regional-video',
+      channel_id: 168,
+      authorized: true,
+      ratio: '1',
+    }
+    const other = {
+      ...base,
+      channel_id: 140,
+      ratio: '0.8',
+      ratio_configured: true,
+    }
+    const enhanced = {
+      ...base,
+      model: 'regional-video-enhance',
+      required_base_model: base.model,
+    }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { affected_customers: 0 } },
+    })
+    render(
+      <ResellerConfigEditor
+        userID={3}
+        admin={admin}
+        procurement={admin}
+        config={{ revision: 7, items: [other] }}
+        candidates={[base, other, enhanced]}
+        realtimePricing={
+          realtime
+            ? {
+                revision: 1,
+                items: [
+                  { model: base.model, channel_ids: [140], ratio: '1.2' },
+                ],
+              }
+            : undefined
+        }
+        onSuccess={() => undefined}
+        onReload={async () => undefined}
+      />,
+      { wrapper: provider() }
+    )
+    const source = screen.getByRole('checkbox', {
+      name: 'Authorize regional-video channel 168',
+    })
+    const product = screen.getByRole('checkbox', {
+      name: 'Authorize regional-video-enhance channel 168',
+    })
+    const warning =
+      'Enhanced calls require an effective grant for regional-video on this channel.'
+    await user.click(product)
+    expect(source).not.toBeChecked()
+    expect(product).toHaveAccessibleDescription(warning)
+    await user.click(source)
+    expect(product).toHaveAccessibleDescription(warning)
+    if (!realtime) {
+      await user.type(
+        screen.getByLabelText('Ratio for regional-video channel 168'),
+        '1'
+      )
+    } else {
+      await user.click(
+        screen.getByRole('button', { name: 'Include in pricing rule' })
+      )
+    }
+    const search = screen.getByRole('textbox', { name: 'Search models' })
+    await user.type(search, 'enhance')
+    expect(screen.queryByText(warning)).not.toBeInTheDocument()
+    expect(screen.getByText('Effective')).toBeVisible()
+    await user.clear(search)
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: 'Authorize regional-video channel 168',
+      })
+    )
+    expect(product).toBeChecked()
+    expect(product).toHaveAccessibleDescription(warning)
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    if (admin) {
+      await user.click(await screen.findByRole('button', { name: 'Continue' }))
+    }
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    const saved = put.mock.calls[0][1] as {
+      items: { model: string; channel_id: number; authorized: boolean }[]
+    }
+    expect(saved.items).toContainEqual({
+      model: enhanced.model,
+      channel_id: 168,
+      authorized: true,
+      ratio: '1',
+      ratio_configured: false,
+    })
+    expect(saved.items).toContainEqual(
+      expect.objectContaining({
+        model: base.model,
+        channel_id: 168,
+        authorized: false,
+      })
+    )
+  }
+)
+
 it('supports keyboard radio selection and freezes controls during a quota submission', async () => {
   const user = userEvent.setup()
   const post = vi

@@ -97,7 +97,7 @@ func refundPersonalMidjourney(ctx context.Context, task *model.Midjourney, reaso
 	proxy := &model.Task{ID: int64(task.Id), TaskID: task.MjId, UserId: task.UserId, ChannelId: task.GetBillingChannelId(), Quota: task.Quota, PrivateData: task.PrivateData}
 	proxy.PrivateData.TokenId = task.TokenId
 	proxy.PrivateData.BillingSource = BillingSourceWallet
-	ok := settlePersonalTask(ctx, proxy, 0, true, reason, model.TaskSettlementEntityMidjourney)
+	ok := settlePersonalTask(ctx, proxy, 0, true, reason, model.TaskSettlementEntityMidjourney, nil)
 	if ok {
 		task.Quota = 0
 	}

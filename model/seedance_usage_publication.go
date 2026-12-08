@@ -198,13 +198,26 @@ func prepareSeedanceUsageDelivery(ctx context.Context, task *Task, execution *Se
 	if len(slices.Compact(d.Operations)) != len(d.Operations) {
 		return d, nil
 	}
-	d.Summary.Active = true
 	d.Summary.TotalQuota = int(*total)
 	if task.InvoiceOriginAt > 0 {
 		d.Summary.OriginAt = task.InvoiceOriginAt
 	}
 	d.Summary.BaseModel, _ = seedanceenhance.SplitEnhanced(task.Properties.OriginModelName)
-	d.Summary.GenerationQuota, d.Summary.Tokens, d.Summary.PendingReason = SeedanceUsageAllocation(task, execution.SourceUsage, int(*total))
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.SeedanceBillingVersion != 0 {
+		state := task.PrivateData.UsageReconciliation
+		if bc.SeedanceBillingVersion != SeedanceAdditiveBilling || state == nil || state.SeedanceCharge == nil {
+			return d, nil
+		}
+		charge := state.SeedanceCharge
+		totals, err := charge.Totals()
+		if err != nil || charge.Tokens <= 0 || charge.Tokens > common.MaxQuota || task.Quota != totals.Customer || int64(totals.Customer) != *total {
+			return d, nil
+		}
+		d.Summary.GenerationQuota, d.Summary.Tokens = charge.Generation.Customer, charge.Tokens
+	} else {
+		d.Summary.GenerationQuota, d.Summary.Tokens, d.Summary.PendingReason = SeedanceUsageAllocation(task, execution.SourceUsage, int(*total))
+	}
+	d.Summary.Active = true
 	return d, nil
 }
 

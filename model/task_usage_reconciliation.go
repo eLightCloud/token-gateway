@@ -8,11 +8,13 @@ import (
 // TaskUsageReconciliation separates completed generation from unfinished billing.
 // Reservation and normalized facts survive restart; no credential is stored here.
 type TaskUsageReconciliation struct {
-	ActualQuota   *int           `json:"actual_quota,omitempty"`
-	ReservedQuota int            `json:"reserved_quota"`
-	Facts         map[string]any `json:"facts"`
-	NextAttemptAt int64          `json:"next_attempt_at"`
-	SettledAt     int64          `json:"settled_at,omitempty"`
+	SeedanceCharge *SeedanceDualCharge `json:"seedance_charge,omitempty"`
+	SeedanceTier   string              `json:"seedance_tier,omitempty"`
+	ActualQuota    *int                `json:"actual_quota,omitempty"`
+	ReservedQuota  int                 `json:"reserved_quota"`
+	Facts          map[string]any      `json:"facts"`
+	NextAttemptAt  int64               `json:"next_attempt_at"`
+	SettledAt      int64               `json:"settled_at,omitempty"`
 }
 
 func HasPendingTaskUsage() bool {
@@ -34,6 +36,11 @@ func PersistTaskUsage(task *Task, settled bool) error {
 		var current Task
 		if err := lockForUpdate(tx).First(&current, task.ID).Error; err != nil {
 			return err
+		}
+		if current.PrivateData.BillingContext != nil && current.PrivateData.BillingContext.SeedanceBillingVersion == SeedanceAdditiveBilling {
+			if err := mergeSeedanceSettlementReceipt(task, &current, settled); err != nil {
+				return err
+			}
 		}
 		if !current.UsagePending || current.Status != TaskStatusSuccess {
 			return nil

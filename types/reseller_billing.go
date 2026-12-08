@@ -27,4 +27,7 @@ type PersonalBillingFact struct {
 	BaseQuota        int64              `json:"base_quota"`
 	CustomerTarget   int64              `json:"customer_target"`
 	AgentTarget      int64              `json:"agent_target"`
+
+	// A remaining-base refund uses the actual totals of the original dual-stage order.
+	SeedanceOriginalTargets *SeedanceStageCharge `json:"seedance_original_targets,omitempty"`
 }

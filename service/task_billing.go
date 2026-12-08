@@ -84,7 +84,7 @@ func SnapshotTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingC
 	if info == nil {
 		return nil
 	}
-	return &model.TaskBillingContext{
+	billing := &model.TaskBillingContext{
 		PersonalPricing: personalTaskSnapshot(info),
 		ModelPrice:      info.PriceData.ModelPrice,
 		GroupRatio:      info.PriceData.GroupRatioInfo.GroupRatio,
@@ -94,6 +94,10 @@ func SnapshotTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingC
 		TieredSnapshot:  info.TieredBillingSnapshot,
 		PerCallBilling:  common.StringsContains(constant.TaskPricePatches, info.OriginModelName) || info.PriceData.UsePrice,
 	}
+	if seedanceSubmissionEstimate(info) != nil {
+		billing.SeedanceBillingVersion = model.SeedanceAdditiveBilling
+	}
+	return billing
 }
 
 // appendTaskBillingContextInfo appends the immutable asynchronous billing
@@ -201,7 +205,7 @@ func taskModelName(task *model.Task) string {
 // 退款导致 quota=0 但余额未恢复的窗口。
 func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool {
 	if TaskHasPersonalPricing(task) {
-		return settlePersonalTask(ctx, task, 0, true, reason, model.TaskSettlementEntityTask)
+		return settlePersonalTask(ctx, task, 0, true, reason, model.TaskSettlementEntityTask, nil)
 	}
 	quota := task.Quota
 	if quota == 0 {
@@ -238,6 +242,9 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 		Delta:               -quota,
 		ApplyToken:          task.PrivateData.TokenId > 0,
 	}
+	if usesSeedanceDualBilling(task) {
+		journal.ChannelId, journal.UsageDelta, journal.ApplyUsage = task.ChannelId, -quota, true
+	}
 	if err := applyTaskSettlementJournal(ctx, journal, &logParams); err != nil {
 		logger.LogWarn(ctx, fmt.Sprintf("任务退款待恢复 task %s: %s", task.TaskID, err.Error()))
 		return false
@@ -253,7 +260,7 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, message *common.Message, clamps ...*common.QuotaClamp) bool {
 	reason := message.Error()
 	if TaskHasPersonalPricing(task) {
-		return settlePersonalTask(ctx, task, actualQuota, false, reason, model.TaskSettlementEntityTask)
+		return settlePersonalTask(ctx, task, actualQuota, false, reason, model.TaskSettlementEntityTask, nil)
 	}
 	// actualQuota == 0 表示零用量成功：全额退还预扣额度（仅拒绝负数，防止负计费）。
 	if actualQuota < 0 {
@@ -322,6 +329,9 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		UsageDelta:          max(quotaDelta, 0),
 		ApplyUsage:          quotaDelta > 0,
 		ApplyToken:          task.PrivateData.TokenId > 0,
+	}
+	if usesSeedanceDualBilling(task) {
+		journal.UsageDelta, journal.ApplyUsage = quotaDelta, true
 	}
 	err := applyTaskSettlementJournal(ctx, journal, &logParams)
 	if err != nil {

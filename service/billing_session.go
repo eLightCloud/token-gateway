@@ -149,6 +149,11 @@ func (s *BillingSession) settleTaskSubmission(ctx context.Context, actualQuota i
 		return err
 	}
 	if err := applyTaskSettlementJournalWithTask(ctx, journal, task, logParams); err != nil {
+		if task.ID > 0 && task.PrivateData.BillingContext != nil && task.PrivateData.BillingContext.SeedanceBillingVersion == model.SeedanceAdditiveBilling {
+			// The task and its journal committed. Only recovery may finish
+			// this reservation if applying money or delivering its log failed.
+			s.fundingSettled = true
+		}
 		return err
 	}
 	task.Quota = journal.FinalQuota
@@ -503,7 +508,12 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			},
 		}
 		// 订阅至少预扣 1，保证能选定并固定本次订阅来源。
-		if apiErr := session.preConsume(c, int(subConsume)); apiErr != nil {
+		subscriptionBase := int(subConsume)
+		if seedanceSubmissionEstimate(relayInfo) != nil && relayInfo.PersonalPricing != nil {
+			// Apply the subscription selection minimum after pricing the two components.
+			subscriptionBase = preConsumedQuota
+		}
+		if apiErr := session.preConsume(c, subscriptionBase); apiErr != nil {
 			return nil, apiErr
 		}
 		return session, nil
