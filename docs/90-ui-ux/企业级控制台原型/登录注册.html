@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Lighting 企业级 AI API 平台登录与注册高保真原型。">
+  <title>登录 · Lighting</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./public-pages.css">
+  <script src="./public-pages.js" defer></script>
+</head>
+<body>
+  <svg class="public-sr-only" aria-hidden="true">
+    <symbol id="icon-lightning" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-13h-8l1-7Z"/></symbol>
+    <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5m6 6-6-6 6-6"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></symbol>
+    <symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-7 9.5-7 9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="icon-eye-off" viewBox="0 0 24 24"><path d="m3 3 18 18M10.6 5.1A11 11 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-2.1 3M6.2 6.2A18 18 0 0 0 2.5 12s3.5 7 9.5 7a10 10 0 0 0 4.1-.9M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="icon-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></symbol>
+    <symbol id="icon-building" viewBox="0 0 24 24"><path d="M4 21V5l8-3v19M12 8h8v13M2 21h20M7 7h2M7 11h2M7 15h2M15 12h2M15 16h2"/></symbol>
+    <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></symbol>
+  </svg>
+  <a class="public-skip-link" href="#auth-main">跳到认证表单</a>
+  <main class="auth-page" id="auth-main">
+    <a class="auth-home-link" href="./默认主页.html"><svg class="public-icon" aria-hidden="true"><use href="#icon-arrow-left"/></svg>返回默认主页</a>
+    <a class="public-button auth-console-link" href="./控制台总览.html#/overview">控制台原型</a>
+
+    <section class="auth-card" aria-labelledby="auth-title">
+      <a class="public-brand auth-brand" href="./默认主页.html" aria-label="Lighting 默认主页">
+        <span class="public-brand-mark"><svg class="public-icon" aria-hidden="true"><use href="#icon-lightning"/></svg></span>
+        <span><span class="public-brand-name">Lighting</span><span class="public-brand-caption">Enterprise AI Access</span></span>
+      </a>
+      <div class="auth-heading"><h1 id="auth-title">欢迎回来</h1><p id="auth-subtitle">登录以管理模型、渠道与企业用量</p></div>
+      <div class="auth-prototype-note"><svg class="public-icon" aria-hidden="true"><use href="#icon-info"/></svg><span>这是静态交互原型。表单只在浏览器本地校验，不验证账号、不创建会话，也不会发送或保存输入内容。</span></div>
+      <nav class="auth-tabs" aria-label="登录或注册">
+        <a class="auth-tab" id="login-tab" href="#/login" aria-current="page">账号登录</a>
+        <a class="auth-tab" id="register-tab" href="#/register">创建账号</a>
+      </nav>
+
+      <div class="auth-alternative" aria-label="其他登录方式">
+        <button class="public-button" type="button" data-auth-method="passkey"><svg class="public-icon" aria-hidden="true"><use href="#icon-key"/></svg>使用 Passkey</button>
+        <button class="public-button" type="button" data-auth-method="oidc"><svg class="public-icon" aria-hidden="true"><use href="#icon-building"/></svg>企业 OIDC 登录</button>
+      </div>
+      <div class="auth-divider">或使用账号密码</div>
+
+      <form class="auth-form" id="login-form" novalidate>
+        <div class="auth-field">
+          <label for="login-identifier">用户名或邮箱</label>
+          <input class="auth-input" id="login-identifier" name="identifier" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="请输入用户名或邮箱" required>
+        </div>
+        <div class="auth-field">
+          <div class="auth-label-row"><label for="login-password">密码</label><button type="button" data-open-recovery>忘记密码？</button></div>
+          <div class="auth-password"><input class="auth-input" id="login-password" name="password" type="password" autocomplete="current-password" maxlength="128" placeholder="请输入密码" required><button class="auth-password-toggle" type="button" aria-label="显示密码" aria-pressed="false" data-password-toggle="login-password"><svg class="public-icon" aria-hidden="true"><use href="#icon-eye"/></svg></button></div>
+        </div>
+        <label class="auth-consent" id="login-consent-field" hidden><input id="login-consent" name="loginConsent" type="checkbox"><span>我已阅读并同意<button type="button" data-legal="terms">《用户协议》</button>与<button type="button" data-legal="privacy">《隐私政策》</button></span></label>
+        <button class="public-button public-button-primary auth-submit" type="submit">登录<svg class="public-icon" aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+        <div class="auth-result" id="login-result" role="status" hidden><strong>本地表单校验通过</strong><span>原型不会验证凭据或创建会话。你可以单独打开控制台，继续查看管理界面。</span><a class="public-button" href="./控制台总览.html#/overview">打开控制台原型</a></div>
+      </form>
+
+      <form class="auth-form" id="register-form" novalidate hidden>
+        <div class="auth-field"><label for="register-username">用户名</label><input class="auth-input" id="register-username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="64" pattern="[A-Za-z0-9_.\-]+" placeholder="3–64 位字母、数字、点、下划线或连字符" required><p class="auth-hint">用户名将作为账号标识，不能使用空格。</p></div>
+        <div class="auth-field"><label for="register-email">邮箱</label><input class="auth-input" id="register-email" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="name@company.com" required></div>
+        <div class="auth-field"><div class="auth-label-row"><label for="verification-code">邮箱验证码</label></div><div class="auth-verification"><input class="auth-input" id="verification-code" name="verificationCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 位验证码" required><button class="public-button" id="send-code" type="button">获取验证码</button></div><p class="auth-hint" id="code-status" aria-live="polite">原型不会发送邮件；此控件仅演示发送与重试状态。</p></div>
+        <div class="auth-field"><label for="register-password">设置密码</label><div class="auth-password"><input class="auth-input" id="register-password" name="newPassword" type="password" autocomplete="new-password" minlength="15" maxlength="128" aria-describedby="password-requirement password-match" placeholder="请输入 15–128 个字符" required><button class="auth-password-toggle" type="button" aria-label="显示密码" aria-pressed="false" data-password-toggle="register-password"><svg class="public-icon" aria-hidden="true"><use href="#icon-eye"/></svg></button></div><p class="auth-hint" id="password-requirement">至少 15 个字符；支持密码管理器与粘贴，不限制字符组合。</p></div>
+        <div class="auth-field"><label for="register-confirm">确认密码</label><div class="auth-password"><input class="auth-input" id="register-confirm" name="confirmPassword" type="password" autocomplete="new-password" minlength="15" maxlength="128" aria-describedby="password-match" placeholder="请再次输入密码" required><button class="auth-password-toggle" type="button" aria-label="显示密码" aria-pressed="false" data-password-toggle="register-confirm"><svg class="public-icon" aria-hidden="true"><use href="#icon-eye"/></svg></button></div><p class="auth-hint" id="password-match" aria-live="polite">两次输入需保持一致。</p></div>
+        <label class="auth-consent"><input id="register-consent" name="consent" type="checkbox" required><span>我已阅读并同意<button type="button" data-legal="terms">《用户协议》</button>与<button type="button" data-legal="privacy">《隐私政策》</button></span></label>
+        <button class="public-button public-button-primary auth-submit" type="submit">创建账号<svg class="public-icon" aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+        <div class="auth-result" id="register-result" role="status" hidden><strong>本地注册表单校验通过</strong><span>原型不会创建账号或发送邮件，也未保存任何输入内容。</span><a class="public-button" href="#/login">返回登录界面</a></div>
+      </form>
+
+      <p class="auth-switch" id="auth-switch-copy">还没有账号？<a href="#/register">创建账号</a></p>
+      <p class="auth-security"><svg class="public-icon" aria-hidden="true"><use href="#icon-lock"/></svg>生产环境的认证、限流与服务端会话控制不在此原型中实现</p>
+    </section>
+  </main>
+
+  <dialog class="auth-dialog" id="recovery-dialog" aria-labelledby="recovery-title">
+    <div class="auth-dialog-header"><div><h2 id="recovery-title">找回密码</h2><p>通过注册邮箱获取重置说明</p></div><button class="auth-dialog-close" type="button" aria-label="关闭找回密码" data-close-dialog><svg class="public-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+    <form method="dialog" id="recovery-form">
+      <div class="auth-dialog-body"><p>为避免泄露账号注册状态，无论邮箱是否存在，页面都会显示相同结果。</p><div class="auth-form"><div class="auth-field"><label for="recovery-email">注册邮箱</label><input class="auth-input" id="recovery-email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@company.com" required></div></div><div class="auth-result" id="recovery-result" role="status" hidden><strong>请求已在本地演示</strong>如果该邮箱对应已注册账号，我们将发送重置说明。原型不会实际发送邮件。</div></div>
+      <div class="auth-dialog-footer"><button class="public-button" type="button" data-close-dialog>取消</button><button class="public-button public-button-primary" id="recovery-submit" type="submit">演示发送重置说明</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="auth-dialog" id="method-dialog" aria-labelledby="method-title">
+    <div class="auth-dialog-header"><div><h2 id="method-title">企业认证入口</h2><p id="method-subtitle">部署后可按服务器配置启用</p></div><button class="auth-dialog-close" type="button" aria-label="关闭认证说明" data-close-dialog><svg class="public-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+    <div class="auth-dialog-body"><p id="method-description"></p><div class="auth-prototype-note" style="margin:14px 0 0"><svg class="public-icon" aria-hidden="true"><use href="#icon-info"/></svg><span>静态原型不会生成认证挑战、跳转身分提供商、交换授权码或创建会话。</span></div></div>
+    <div class="auth-dialog-footer"><button class="public-button public-button-primary" type="button" data-close-dialog>我知道了</button></div>
+  </dialog>
+
+  <dialog class="auth-dialog" id="legal-dialog" aria-labelledby="legal-title">
+    <div class="auth-dialog-header"><div><h2 id="legal-title">协议说明</h2><p>原型中的简要占位说明</p></div><button class="auth-dialog-close" type="button" aria-label="关闭协议说明" data-close-dialog><svg class="public-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+    <div class="auth-dialog-body auth-legal-copy" id="legal-content"></div>
+    <div class="auth-dialog-footer"><button class="public-button public-button-primary" type="button" data-close-dialog>关闭</button></div>
+  </dialog>
+
+  <div class="auth-toast" id="public-toast" role="status" hidden><svg class="public-icon" aria-hidden="true"><use href="#icon-info"/></svg><span id="public-toast-copy"></span></div>
+</body>
+</html>

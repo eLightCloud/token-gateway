@@ -1065,3 +1065,36 @@ func TestOperationsGatewayDailyE2E(t *testing.T) {
 	require.NoError(t, db.Where("day = ?", day).Find(&repeated).Error)
 	assert.Equal(t, rows, repeated, "accepted deliveries are not replayed")
 }
+
+func TestOperationsDiskSamplesOnlyTheSelectedPath(t *testing.T) {
+	previous := common.GetPerformanceMonitorConfig()
+	t.Cleanup(func() { common.SetPerformanceMonitorConfig(previous) })
+	var sampler operationsSampler
+
+	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{})
+	for _, resource := range sampler.sample(context.Background()).Resources {
+		assert.NotEqual(t, "Disk", resource.Name, "an unset path must not sample the cache, logs or SQLite directory")
+	}
+
+	path := filepath.VolumeName(t.TempDir()) + string(os.PathSeparator)
+	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{DiskPath: path})
+	var disks []operationsResource
+	for _, resource := range sampler.sample(context.Background()).Resources {
+		if resource.Name == "Disk" {
+			disks = append(disks, resource)
+		}
+	}
+	require.Len(t, disks, 1)
+	assert.True(t, disks[0].Valid)
+	assert.Equal(t, path, disks[0].DiskPath)
+	assert.Contains(t, disks[0].Detail, path)
+}
+
+func TestOperationsDiscardQueuedDiskAlertsWhenTheSelectedPathChanges(t *testing.T) {
+	oldDisk := operationsAlert{Key: "Disk /old", DiskPath: "/old"}
+	currentDisk := operationsAlert{Key: "Disk /data", DiskPath: "/data"}
+	cpu := operationsAlert{Key: "CPU"}
+	batch := []operationsAlert{oldDisk, currentDisk, cpu}
+	assert.Equal(t, []operationsAlert{currentDisk, cpu}, alertsForDeploymentDisk(nil, batch, "/data"))
+	assert.Equal(t, []operationsAlert{cpu}, alertsForDeploymentDisk(nil, batch, ""))
+}

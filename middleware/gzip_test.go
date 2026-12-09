@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
@@ -166,4 +168,66 @@ func TestDecompressRequestZstdEarlyRejectionDoesNotReadBody(t *testing.T) {
 	require.NoError(t, request.Body.Close())
 	assert.Equal(t, http.StatusUnauthorized, response.Code)
 	assert.Zero(t, body.reads.Load(), "an early rejection must not consume the request body")
+}
+
+func TestCompressedLargeRequestStreamsToDiskWithDecodedSizeLimit(t *testing.T) {
+	previousCache, previousLimit := common.GetDiskCacheConfig(), constant.MaxRequestBodyMB
+	t.Cleanup(func() {
+		common.SetDiskCacheConfig(previousCache)
+		constant.MaxRequestBodyMB = previousLimit
+	})
+	common.SetDiskCacheConfig(common.DiskCacheConfig{
+		Enabled: true, ThresholdMB: 1, MaxSizeMB: 16, Path: t.TempDir(),
+	})
+
+	// Huffman-only compression keeps the wire body above the disk threshold,
+	// while making it smaller than the JSON body read by the gateway.
+	payload := append([]byte(`{"input":"`), bytes.Repeat([]byte("0123456789abcdef"), 1<<18)...)
+	payload = append(payload, `"}`...)
+	var wire bytes.Buffer
+	writer, err := gzip.NewWriterLevel(&wire, gzip.HuffmanOnly)
+	require.NoError(t, err)
+	_, err = writer.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	require.Greater(t, wire.Len(), 1<<20)
+	require.Less(t, wire.Len(), 3<<20)
+
+	for _, tt := range []struct {
+		name         string
+		maxMB        int
+		wantTooLarge bool
+	}{
+		{name: "decoded body above wire length is accepted", maxMB: 8},
+		{name: "decoded body above request limit is rejected", maxMB: 3, wantTooLarge: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			constant.MaxRequestBodyMB = tt.maxMB
+			var readErr error
+			gin.SetMode(gin.TestMode)
+			router := gin.New()
+			router.POST("/v1/responses", DecompressRequestMiddleware(), func(c *gin.Context) {
+				defer common.CleanupBodyStorage(c)
+				storage, err := common.GetBodyStorage(c)
+				readErr = err
+				if err != nil {
+					return
+				}
+				require.True(t, storage.IsDisk())
+				assert.EqualValues(t, len(payload), storage.Size())
+				decoded, err := storage.Bytes()
+				require.NoError(t, err)
+				assert.True(t, bytes.Equal(payload, decoded), "stored body must match the decompressed request")
+			})
+
+			request := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(wire.Bytes()))
+			request.Header.Set("Content-Encoding", "gzip")
+			router.ServeHTTP(httptest.NewRecorder(), request)
+			if tt.wantTooLarge {
+				require.ErrorIs(t, readErr, common.ErrRequestBodyTooLarge)
+			} else {
+				require.NoError(t, readErr)
+			}
+		})
+	}
 }

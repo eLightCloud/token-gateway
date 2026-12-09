@@ -4,22 +4,20 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+
 	"github.com/shirou/gopsutil/cpu"
-	"github.com/shirou/gopsutil/disk"
 	"github.com/shirou/gopsutil/mem"
 )
 
 type operationsResource struct {
-	Name   string  `json:"name"`
-	Value  float64 `json:"value"`
-	Valid  bool    `json:"valid"`
-	Detail string  `json:"detail"`
+	Name     string  `json:"name"`
+	Value    float64 `json:"value"`
+	Valid    bool    `json:"valid"`
+	Detail   string  `json:"detail"`
+	DiskPath string  `json:"-"`
 }
 type operationsSample struct {
 	At        time.Time            `json:"at"`
@@ -57,32 +55,8 @@ func (s *operationsSampler) sample(ctx context.Context) operationsSample {
 		resource.Detail = fmt.Sprintf("available=%d total=%d bytes", memory.Available, memory.Total)
 	}
 	sample.Resources = append(sample.Resources, resource)
-	paths := []string{common.GetDiskCachePath()}
-	if *common.LogDir != "" {
-		paths = append(paths, *common.LogDir)
-	}
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		path, _, _ := strings.Cut(common.SQLitePath, "?")
-		paths = append(paths, filepath.Dir(path))
-	}
-	seen := map[string]bool{}
-	for _, path := range paths {
-		if path == "" {
-			path = os.TempDir()
-		}
-		absolute, err := filepath.Abs(path)
-		if err != nil || seen[absolute] {
-			continue
-		}
-		seen[absolute] = true
-		resource = operationsResource{Name: "Disk", Detail: absolute}
-		usage, err := disk.UsageWithContext(ctx, absolute)
-		if err == nil && usage.Total > 0 {
-			resource.Valid = true
-			resource.Value = usage.UsedPercent
-			resource.Detail = fmt.Sprintf("%s free=%d total=%d bytes", absolute, usage.Free, usage.Total)
-		}
-		sample.Resources = append(sample.Resources, resource)
+	if path := common.GetPerformanceMonitorConfig().DiskPath; path != "" {
+		sample.Resources = append(sample.Resources, sampleOperationsDeploymentDisk(path))
 	}
 	return sample
 }
@@ -106,6 +80,7 @@ type operationsAlert struct {
 	Value          float64
 	Threshold      float64
 	ResourceDetail string
+	DiskPath       string
 }
 
 // Evaluate consumes valid, fresh, consecutive samples. Delivery acknowledgement

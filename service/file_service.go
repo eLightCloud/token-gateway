@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -198,15 +199,16 @@ func loadFromURL(c *gin.Context, url string, reason ...string) (*types.CachedFil
 		diskPath, err := writeToDiskCache(base64Data)
 		if err != nil {
 			// 磁盘缓存失败，回退到内存
-			logger.LogWarn(c, common.LogText("Failed to write to disk cache, falling back to memory: %v", err))
+			if !errors.Is(err, common.ErrDiskCacheUnavailable) {
+				logger.LogWarn(c, common.LogText("Failed to write to disk cache, falling back to memory: %v", err))
+			}
 			cachedData = types.NewMemoryCachedData(base64Data, mimeType, int64(len(fileBytes)))
 		} else {
 			cachedData = types.NewDiskCachedData(diskPath, mimeType, int64(len(fileBytes)))
 			cachedData.DiskSize = base64Size
-			cachedData.OnClose = func(size int64) {
-				common.DecrementDiskFiles(size)
+			cachedData.OnClose = func(_ int64) {
+				common.ForgetDiskCacheFile(diskPath)
 			}
-			common.IncrementDiskFiles(base64Size)
 			if common.DebugEnabled {
 				logger.LogDebug(c, "File cached to disk: %s, size: %d bytes", diskPath, base64Size)
 			}
@@ -360,10 +362,9 @@ func loadFromBase64(base64String string, providedMimeType string) (*types.Cached
 		} else {
 			cachedData = types.NewDiskCachedData(diskPath, mimeType, int64(len(decodedData)))
 			cachedData.DiskSize = base64Size
-			cachedData.OnClose = func(size int64) {
-				common.DecrementDiskFiles(size)
+			cachedData.OnClose = func(_ int64) {
+				common.ForgetDiskCacheFile(diskPath)
 			}
-			common.IncrementDiskFiles(base64Size)
 		}
 	} else {
 		cachedData = types.NewMemoryCachedData(cleanBase64, mimeType, int64(len(decodedData)))

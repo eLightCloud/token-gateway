@@ -20,7 +20,10 @@ const organizationInvoiceTaskAssociationScope = "task-source-associations"
 // together. No ordinary consumption is copied, and no money fact is created.
 func prepareOrganizationInvoiceLogEvidence(ctx context.Context, source *organizationInvoiceSource, org int, userIds []int) error {
 	seenUsers := make(map[int]bool, len(userIds))
-	for _, userId := range userIds {
+	var prefixBatch organizationInvoicePrefixBatch
+	ctx = context.WithValue(ctx, organizationInvoicePrefixBatchKey{}, &prefixBatch)
+	for i, userId := range userIds {
+		prefixBatch.followingUsers = userIds[i+1:]
 		if seenUsers[userId] {
 			continue
 		}
@@ -69,51 +72,22 @@ func prepareOrganizationInvoiceMemberLogEvidence(ctx context.Context, source *or
 		if err := organizationStatsCheckBoundary(ctx); err != nil {
 			return err
 		}
-		var headers []Log
-		err := withOrganizationInvoiceHeavyLogQuery(ctx, func(tx *gorm.DB) error {
-			query := tx.Model(&Log{}).Select("id,user_id,created_at,type").Where("id > ? AND id <= ?", cursor.LogId, readUntil)
-			if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
-				// Keep user_id in the sort keys so PostgreSQL can seek the composite
-				// index even when this user's logs are sparse in the ID range.
-				query = query.Where("user_id BETWEEN ? AND ?", userId, userId).Order("user_id, id")
-			} else {
-				query = query.Where("user_id = ?", userId).Order("id")
-			}
-			if cursor.prefix {
-				query = query.Where("created_at >= ? AND created_at < ?", cursor.FromAt, cursor.PrefixUntil)
-			}
-			return query.Limit(organizationStatsReadBatchSize(ctx)).Find(&headers).Error
-		})
+		headers, candidates, checkedThrough, err := readOrganizationInvoiceSourcePage(ctx, cursor, readUntil)
 		if err != nil {
 			return err
 		}
 		if len(headers) == 0 {
-			err := advanceOrganizationInvoiceSourceCursor(DB.WithContext(ctx), cursor, readUntil)
-			if err == nil {
-				recordOrganizationStatsProgress(ctx)
-				if cursor.prefix {
-					return finishOrganizationInvoiceSourcePrefix(ctx, source, cursor)
-				}
+			if err := advanceOrganizationInvoiceSourceCursor(DB.WithContext(ctx), cursor, checkedThrough); err != nil {
+				return err
 			}
-			return err
+			recordOrganizationStatsProgress(ctx)
+			cursor.LogId = checkedThrough
+			continue
 		}
 		if source.metrics != nil {
 			source.metrics.SourceHeaderRows += int64(len(headers))
 		}
 		last := int64(headers[len(headers)-1].Id)
-		var candidates []organizationInvoiceExpenseLog
-		if userId > 0 {
-			err = withOrganizationInvoiceHeavyLogQuery(ctx, func(tx *gorm.DB) error {
-				query := excludeLegacyBillingDiagnostics(tx.Model(&Log{})).Select("id,user_id,created_at,type,quota,model_name,other").Where("id > ? AND id <= ? AND user_id = ? AND type IN ?", cursor.LogId, last, userId, []int{LogTypeConsume, LogTypeRefund}).Where("created_at >= ?", cursor.FromAt).Where("other LIKE ? OR other LIKE ? OR model_name LIKE ? OR model_name = ?", `%"task_id"%`, `%"is_task"%`, "mj_%", "swap_face")
-				if cursor.prefix {
-					query = query.Where("created_at < ?", cursor.PrefixUntil)
-				}
-				return query.Order("id").Find(&candidates).Error
-			})
-			if err != nil {
-				return err
-			}
-		}
 		if source.metrics != nil {
 			source.metrics.SourceTaskRows += int64(len(candidates))
 			for _, row := range candidates {

@@ -337,6 +337,13 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if key == common.DeploymentDiskPathOption || key == common.DiskCachePathOption {
+		value = strings.TrimSpace(value)
+		if err := common.ValidatePerformanceDiskPath(key, value); err != nil {
+			return err
+		}
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if normalized, managed, err := model_visibility.NormalizeOption(key, value); managed {
 		if err != nil {
 			return err

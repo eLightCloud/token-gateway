@@ -133,6 +133,8 @@ const OPERATIONS_SECTIONS = [
             settings['performance_setting.disk_cache_max_size_mb'] ?? 1024,
           'performance_setting.disk_cache_path':
             settings['performance_setting.disk_cache_path'] ?? '',
+          'performance_setting.monitor_disk_path':
+            settings['performance_setting.monitor_disk_path'] ?? '',
           'performance_setting.monitor_enabled':
             settings['performance_setting.monitor_enabled'] ?? false,
           'performance_setting.monitor_cpu_threshold':

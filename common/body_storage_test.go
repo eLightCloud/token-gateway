@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -204,7 +205,7 @@ func BenchmarkUnmarshalBodyReusableImageRequest(b *testing.B) {
 			var storage BodyStorage
 			if strings.HasPrefix(mode, "file") {
 				var err error
-				storage, err = newDiskStorage(payload, GetDiskCachePath())
+				storage, err = newDiskStorage(payload, GetDiskCacheDir())
 				require.NoError(b, err)
 			} else {
 				storage = newMemoryStorage(payload)
@@ -251,7 +252,7 @@ func BenchmarkMultipartBodyStorage(b *testing.B) {
 	_, err = io.Copy(part, strings.NewReader(strings.Repeat("A", 8<<20)))
 	require.NoError(b, err)
 	require.NoError(b, writer.Close())
-	storage, err := newDiskStorage(payload.Bytes(), GetDiskCachePath())
+	storage, err := newDiskStorage(payload.Bytes(), GetDiskCacheDir())
 	require.NoError(b, err)
 	b.Cleanup(func() { require.NoError(b, storage.Close()) })
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -278,4 +279,72 @@ func BenchmarkMultipartBodyStorage(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestFileDiskCacheReservationAccountsForInFlightWrites(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, MaxSizeMB: 1, Path: t.TempDir()})
+	dir, reserved := reserveDiskCache(768 << 10)
+	require.True(t, reserved)
+	t.Cleanup(func() { releaseDiskCacheReservation(dir, 768<<10) })
+	assert.Equal(t, GetDiskCacheDir(), dir)
+
+	_, err := WriteDiskCacheFileString(DiskCacheTypeFile, strings.Repeat("x", 512<<10))
+	require.ErrorIs(t, err, ErrDiskCacheUnavailable)
+}
+
+func TestBodyStorageFallsBackWhenCacheBudgetIsAlreadyUsed(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, MaxSizeMB: 1, Path: t.TempDir()})
+
+	first, err := CreateBodyStorage(make([]byte, 768<<10))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, first.Close()) })
+	require.True(t, first.IsDisk())
+
+	payload := bytes.Repeat([]byte("a"), 512<<10)
+	storage, err := CreateBodyStorageFromReader(bytes.NewReader(payload), int64(len(payload)), 2<<20)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, storage.Close()) })
+	assert.False(t, storage.IsDisk())
+	decoded, err := storage.Bytes()
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(payload, decoded))
+}
+
+func TestDiskCacheDirectoryChangeDoesNotCarryOldUseIntoNewBudget(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	config := DiskCacheConfig{Enabled: true, MaxSizeMB: 1, Path: t.TempDir()}
+	SetDiskCacheConfig(config)
+	const size = 768 << 10
+	first, err := CreateBodyStorage(make([]byte, size))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, first.Close()) })
+	require.True(t, first.IsDisk())
+
+	config.Path = t.TempDir()
+	SetDiskCacheConfig(config)
+	second, err := CreateBodyStorage(make([]byte, size))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, second.Close()) })
+	require.True(t, second.IsDisk())
+	require.NoError(t, first.Close())
+	assert.EqualValues(t, size, GetDiskCacheStats().CurrentDiskUsageBytes)
+}
+
+func TestDiskCacheStatsReleaseCapacityAfterExternalRemoval(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, MaxSizeMB: 1, Path: t.TempDir()})
+	body := strings.Repeat("x", 768<<10)
+	path, err := WriteDiskCacheFileString(DiskCacheTypeFile, body)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	assert.Zero(t, GetDiskCacheStats().CurrentDiskUsageBytes)
+
+	_, err = WriteDiskCacheFileString(DiskCacheTypeFile, body)
+	assert.NoError(t, err)
 }

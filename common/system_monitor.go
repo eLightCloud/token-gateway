@@ -26,6 +26,7 @@ type SystemStatus struct {
 	CPUUsage                      float64
 	MemoryUsage                   float64
 	DiskUsage                     float64
+	DeploymentDisk                DeploymentDisk `json:"-"`
 	SampledAt                     time.Time
 	CPUAvailable, MemoryAvailable bool `json:"-"`
 	// 过载判定带连续性要求：单一采样尖峰不再直接熔断，需连续多次超阈值。
@@ -75,8 +76,12 @@ func StartSystemMonitor() {
 				continue
 			}
 
-			status := collectSystemStatus(usage)
+			status := collectSystemStatus(usage, config.DiskPath)
 			detector.mark(&status, config)
+			previous := GetSystemStatus()
+			if status.DiskOverloaded && (!previous.DiskOverloaded || previous.DeploymentDisk.Path != status.DeploymentDisk.Path) {
+				SysLog(LogText("Deployment disk overloaded at %s (current: %.1f%%, threshold: %d%%)", status.DeploymentDisk.Path, status.DiskUsage, config.DiskThreshold))
+			}
 			latestSystemStatus.Store(status)
 
 			time.Sleep(systemMonitorInterval)
@@ -90,12 +95,20 @@ type overloadDetector struct {
 	cpuSamples    int
 	memorySamples int
 	diskSamples   int
+	diskPath      string
+	diskMount     string
+	diskMountID   string
 }
 
 func (d *overloadDetector) mark(status *SystemStatus, config PerformanceMonitorConfig) {
 	status.CPUOverloaded = countOverloadSample(&d.cpuSamples, exceedsThreshold(status.CPUUsage, config.CPUThreshold))
 	status.MemoryOverloaded = countOverloadSample(&d.memorySamples, exceedsThreshold(status.MemoryUsage, config.MemoryThreshold))
-	status.DiskOverloaded = countOverloadSample(&d.diskSamples, exceedsThreshold(status.DiskUsage, config.DiskThreshold))
+	disk := status.DeploymentDisk
+	if disk.Path != d.diskPath || disk.MountPoint != d.diskMount || disk.mountID != d.diskMountID {
+		d.diskSamples = 0
+		d.diskPath, d.diskMount, d.diskMountID = disk.Path, disk.MountPoint, disk.mountID
+	}
+	status.DiskOverloaded = countOverloadSample(&d.diskSamples, deploymentDiskOverThreshold(*status, config))
 }
 
 func countOverloadSample(samples *int, over bool) bool {
@@ -112,7 +125,12 @@ func exceedsThreshold(usage float64, threshold int) bool {
 	return threshold > 0 && int(usage) > threshold
 }
 
-func collectSystemStatus(usage *containerUsage) SystemStatus {
+func deploymentDiskOverThreshold(status SystemStatus, config PerformanceMonitorConfig) bool {
+	return config.DiskPath != "" && status.DeploymentDisk.Path == config.DiskPath &&
+		status.DeploymentDisk.Space != nil && config.DiskThreshold > 0 && status.DiskUsage > float64(config.DiskThreshold)
+}
+
+func collectSystemStatus(usage *containerUsage, diskPath string) SystemStatus {
 	now := time.Now()
 	status := SystemStatus{SampledAt: now}
 
@@ -133,9 +151,9 @@ func collectSystemStatus(usage *containerUsage) SystemStatus {
 		status.MemoryAvailable = true
 	}
 
-	diskInfo := GetDiskSpaceInfo()
-	if diskInfo.Total > 0 {
-		status.DiskUsage = diskInfo.UsedPercent
+	status.DeploymentDisk, _ = InspectDeploymentDisk(diskPath)
+	if status.DeploymentDisk.Space != nil {
+		status.DiskUsage = status.DeploymentDisk.Space.UsedPercent
 	}
 	return status
 }
@@ -158,7 +176,7 @@ func CheckSystemOverload(status SystemStatus, config PerformanceMonitorConfig, n
 	if status.MemoryOverloaded && exceedsThreshold(status.MemoryUsage, config.MemoryThreshold) {
 		return &SystemOverload{Code: "system_memory_overloaded", Resource: "memory", Usage: status.MemoryUsage, Threshold: config.MemoryThreshold}
 	}
-	if status.DiskOverloaded && exceedsThreshold(status.DiskUsage, config.DiskThreshold) {
+	if status.DiskOverloaded && deploymentDiskOverThreshold(status, config) {
 		return &SystemOverload{Code: "system_disk_overloaded", Resource: "disk", Usage: status.DiskUsage, Threshold: config.DiskThreshold}
 	}
 	return nil

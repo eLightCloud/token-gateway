@@ -8,6 +8,7 @@ type PerformanceMonitorConfig struct {
 	CPUThreshold    int
 	MemoryThreshold int
 	DiskThreshold   int
+	DiskPath        string
 }
 
 var performanceMonitorConfig atomic.Value

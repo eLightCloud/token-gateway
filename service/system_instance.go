@@ -97,7 +97,10 @@ func ReportCurrentSystemInstance() error {
 		identity.ShouldConfigureManually = true
 	}
 	systemStatus := common.GetSystemStatus()
-	diskInfo := common.GetDiskSpaceInfo()
+	diskInfo := common.DiskSpaceInfo{}
+	if sample := systemStatus.DeploymentDisk; sample.Space != nil && sample.Path == common.GetPerformanceMonitorConfig().DiskPath {
+		diskInfo = *sample.Space
+	}
 	info := SystemInstanceInfo{
 		SchemaVersion: 1,
 		Node:          identity,

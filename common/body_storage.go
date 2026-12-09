@@ -150,9 +150,9 @@ type diskStorage struct {
 	mu       sync.Mutex
 }
 
-func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
+func newDiskStorage(data []byte, dir string) (*diskStorage, error) {
 	// 使用统一的缓存目录管理
-	filePath, file, err := CreateDiskCacheFile(DiskCacheTypeBody)
+	filePath, file, err := createDiskCacheFile(DiskCacheTypeBody, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +173,7 @@ func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
 	}
 
 	size := int64(n)
-	IncrementDiskFiles(size)
+	recordDiskCacheFile(filePath, size)
 
 	return &diskStorage{
 		file:     file,
@@ -182,14 +182,13 @@ func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
 	}, nil
 }
 
-func newDiskStorageFromReader(reader io.Reader, maxBytes int64, cachePath string) (*diskStorage, error) {
+func newDiskStorageFromReader(reader io.Reader, maxBytes int64, dir string) (*diskStorage, error) {
 	// 使用统一的缓存目录管理
-	filePath, file, err := CreateDiskCacheFile(DiskCacheTypeBody)
+	filePath, file, err := createDiskCacheFile(DiskCacheTypeBody, dir)
 	if err != nil {
 		return nil, err
 	}
 
-	// 从 reader 读取并写入文件
 	written, err := io.Copy(file, io.LimitReader(reader, maxBytes+1))
 	if err != nil {
 		file.Close()
@@ -210,7 +209,7 @@ func newDiskStorageFromReader(reader io.Reader, maxBytes int64, cachePath string
 		return nil, fmt.Errorf("failed to seek temp file: %w", err)
 	}
 
-	IncrementDiskFiles(written)
+	recordDiskCacheFile(filePath, written)
 
 	return &diskStorage{
 		file:     file,
@@ -243,7 +242,7 @@ func (d *diskStorage) Close() error {
 	if atomic.CompareAndSwapInt32(&d.closed, 0, 1) {
 		d.file.Close()
 		os.Remove(d.filePath)
-		DecrementDiskFiles(d.size)
+		ForgetDiskCacheFile(d.filePath)
 	}
 	return nil
 }
@@ -311,45 +310,33 @@ func (d *diskStorage) IsDisk() bool {
 // CreateBodyStorage stores data in memory or on disk according to cache settings.
 // It takes ownership of data; callers must keep its backing array immutable.
 func CreateBodyStorage(data []byte) (BodyStorage, error) {
-	size := int64(len(data))
-	threshold := GetDiskCacheThresholdBytes()
-
-	// 检查是否应该使用磁盘缓存
-	if IsDiskCacheEnabled() &&
-		size >= threshold &&
-		IsDiskCacheAvailable(size) {
-		storage, err := newDiskStorage(data, GetDiskCachePath())
-		if err != nil {
-			// 如果磁盘存储失败，回退到内存存储
-			SysError(LogText("failed to create disk storage, falling back to memory: %v", err))
-			return newMemoryStorage(data), nil
-		}
-		return storage, nil
+	dir, ok := bodyDiskCacheTarget(int64(len(data)))
+	if !ok {
+		return newMemoryStorage(data), nil
 	}
-
-	return newMemoryStorage(data), nil
+	storage, err := newDiskStorage(data, dir)
+	if err != nil {
+		SysError(LogText("failed to create disk storage, falling back to memory: %v", err))
+		return newMemoryStorage(data), nil
+	}
+	return storage, nil
 }
 
 // CreateBodyStorageFromReader 从 Reader 创建存储（用于大请求的流式处理）
 func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes int64) (BodyStorage, error) {
-	threshold := GetDiskCacheThresholdBytes()
-
-	// 如果启用了磁盘缓存且内容长度超过阈值，直接使用磁盘存储
-	if IsDiskCacheEnabled() &&
-		contentLength > 0 &&
-		contentLength >= threshold &&
-		IsDiskCacheAvailable(contentLength) {
-		storage, err := newDiskStorageFromReader(reader, maxBytes, GetDiskCachePath())
-		if err != nil {
-			if IsRequestBodyTooLargeError(err) {
-				return nil, err
+	if contentLength > 0 {
+		if dir, ok := bodyDiskCacheTarget(contentLength); ok {
+			storage, err := newDiskStorageFromReader(reader, maxBytes, dir)
+			if err != nil {
+				if IsRequestBodyTooLargeError(err) {
+					return nil, err
+				}
+				// The reader may have been consumed, so it cannot be retried in memory.
+				return nil, fmt.Errorf("disk storage creation failed: %w", err)
 			}
-			// 磁盘存储失败，reader 已被消费，无法安全回退
-			// 直接返回错误而非尝试回退（因为 reader 数据已丢失）
-			return nil, fmt.Errorf("disk storage creation failed: %w", err)
+			IncrementDiskCacheHits()
+			return storage, nil
 		}
-		IncrementDiskCacheHits()
-		return storage, nil
 	}
 
 	// 使用内存读取

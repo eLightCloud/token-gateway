@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
@@ -13,7 +14,7 @@ type organizationStatsBackgroundQueryKey struct{}
 
 // withOrganizationLogQuery applies execution bounds only. Foreground reads
 // must not inherit the invoice builder's pause switch or artificial delay.
-func withOrganizationLogQuery(ctx context.Context, fn func(tx *gorm.DB) error) error {
+func withOrganizationLogQuery(ctx context.Context, fn func(tx *gorm.DB) error, opts ...*sql.TxOptions) error {
 	ctx, cancel := context.WithTimeout(ctx, OrganizationInvoiceSliceBudget())
 	defer cancel()
 	if !common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
@@ -58,7 +59,7 @@ func withOrganizationLogQuery(ctx context.Context, fn func(tx *gorm.DB) error) e
 			}
 		}
 		return fn(tx)
-	})
+	}, opts...)
 	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}

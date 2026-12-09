@@ -23,7 +23,8 @@ type PerformanceSetting struct {
 	// MonitorMemoryThreshold 内存使用率阈值（%）
 	MonitorMemoryThreshold int `json:"monitor_memory_threshold"`
 	// MonitorDiskThreshold 磁盘使用率阈值（%）
-	MonitorDiskThreshold int `json:"monitor_disk_threshold"`
+	MonitorDiskThreshold int    `json:"monitor_disk_threshold"`
+	MonitorDiskPath      string `json:"monitor_disk_path"`
 }
 
 // 默认配置
@@ -60,6 +61,7 @@ func syncToCommon() {
 		CPUThreshold:    performanceSetting.MonitorCPUThreshold,
 		MemoryThreshold: performanceSetting.MonitorMemoryThreshold,
 		DiskThreshold:   performanceSetting.MonitorDiskThreshold,
+		DiskPath:        performanceSetting.MonitorDiskPath,
 	})
 }
 

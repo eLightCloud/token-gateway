@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Lighting 企业级 AI API 平台默认主页高保真原型，统一模型接入、渠道治理与运营计量。">
+  <title>Lighting · 企业级 AI API 平台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./public-pages.css">
+  <script src="./public-pages.js" defer></script>
+</head>
+<body>
+  <svg class="public-sr-only" aria-hidden="true">
+    <symbol id="icon-lightning" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-13h-8l1-7Z"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-app" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="icon-gateway" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/><circle cx="12" cy="12" r="4"/></symbol>
+    <symbol id="icon-provider" viewBox="0 0 24 24"><path d="M7 18a4 4 0 1 1 .6-8A6 6 0 0 1 19 8.5 4.8 4.8 0 0 1 18 18H7Z"/></symbol>
+  </svg>
+  <a class="public-skip-link" href="#main-content">跳到主要内容</a>
+  <header class="home-header" id="home-header">
+    <div class="public-shell home-header-inner">
+      <a class="public-brand" href="./默认主页.html" aria-label="Lighting 默认主页">
+        <span class="public-brand-mark"><svg class="public-icon" aria-hidden="true"><use href="#icon-lightning"/></svg></span>
+        <span><span class="public-brand-name">Lighting</span><span class="public-brand-caption home-brand-caption">Enterprise AI Access</span></span>
+      </a>
+      <button class="home-menu-button" type="button" aria-label="打开页面导航" aria-controls="home-nav" aria-expanded="false" data-home-menu>
+        <svg class="public-icon" aria-hidden="true"><use href="#icon-menu"/></svg>
+      </button>
+      <nav class="home-nav" id="home-nav" aria-label="主页导航">
+        <a href="#scenarios">使用场景</a>
+        <a href="#capabilities">平台能力</a>
+        <a href="#governance">治理与计量</a>
+        <a href="#workflow">接入流程</a>
+        <a class="public-button public-button-primary" href="./登录注册.html#/register" data-mobile-register>创建账号</a>
+      </nav>
+      <div class="home-header-actions">
+        <a class="home-header-login" href="./登录注册.html#/login">登录</a>
+        <a class="public-button public-button-primary" href="./登录注册.html#/register">创建账号</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="home-page">
+    <section class="home-hero" id="hero" aria-labelledby="hero-title">
+      <div class="public-shell home-hero-layout">
+        <div>
+          <div class="home-eyebrow"><span class="home-eyebrow-dot"></span>企业级 AI API 统一接入与运营平台</div>
+          <h1 class="home-hero-title" id="hero-title">让企业 AI 接入，<br>成为<span>可持续运行</span>的基础能力</h1>
+          <p class="home-hero-lede">通过 OpenAI 兼容接口连接多模型与多渠道，将渠道切换、用量计量、组织报表和服务支持放进同一套平台，让业务团队专注应用交付。</p>
+          <div class="home-hero-actions">
+            <a class="public-button public-button-primary public-button-large" href="./控制台总览.html#/overview">进入控制台原型<svg class="public-icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+            <a class="public-button public-button-large" href="#capabilities">查看平台能力</a>
+          </div>
+          <dl class="home-proof-grid" aria-label="平台能力概览">
+            <div><dt class="home-proof-value">40+</dt><dd class="home-proof-label">上游模型与供应商接入</dd></div>
+            <div><dt class="home-proof-value">2 种</dt><dd class="home-proof-label">企业自建与在线服务模式</dd></div>
+            <div><dt class="home-proof-value">3 类</dt><dd class="home-proof-label">关系型数据库支持</dd></div>
+            <div><dt class="home-proof-value">1 套</dt><dd class="home-proof-label">兼容 OpenAI 的调用入口</dd></div>
+          </dl>
+        </div>
+
+        <div class="home-gateway" aria-label="统一 API 网关工作方式示意">
+          <div class="home-gateway-top">
+            <div class="home-gateway-product"><span class="public-brand-mark"><svg class="public-icon" aria-hidden="true"><use href="#icon-lightning"/></svg></span><span><small>Lighting gateway</small><strong>统一请求路径</strong></span></div>
+            <span class="home-live">接口兼容</span>
+          </div>
+          <div class="home-gateway-body">
+            <div class="home-flow-nodes">
+              <div class="home-node">
+                <span class="home-node-icon"><svg class="public-icon" aria-hidden="true"><use href="#icon-app"/></svg></span>
+                <small>Application</small><strong>企业应用</strong><p>统一 SDK · API Key</p>
+              </div>
+              <div class="home-flow-arrow"><svg class="public-icon" aria-hidden="true"><use href="#icon-arrow"/></svg><span>请求</span></div>
+              <div class="home-node home-node-primary">
+                <span class="home-node-icon"><svg class="public-icon" aria-hidden="true"><use href="#icon-gateway"/></svg></span>
+                <small>Control plane</small><strong>Lighting</strong>
+                <div class="home-route-tags"><span>鉴权</span><span>路由</span><span>计量</span></div>
+              </div>
+              <div class="home-flow-arrow"><svg class="public-icon" aria-hidden="true"><use href="#icon-arrow"/></svg><span>路由</span></div>
+              <div class="home-node">
+                <span class="home-node-icon"><svg class="public-icon" aria-hidden="true"><use href="#icon-provider"/></svg></span>
+                <small>Providers</small><strong>模型渠道</strong><p>优先级 · 重试 · 切换</p>
+              </div>
+            </div>
+            <div class="home-endpoint">
+              <span>OpenAI-compatible endpoint</span>
+              <code>POST /v1/chat/completions</code>
+              <div class="home-endpoint-meta"><span>同一模型名，可配置多渠道</span><strong>用量与结果统一记录</strong></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="public-section" id="why" aria-labelledby="why-title">
+      <div class="public-shell home-pain-layout">
+        <div>
+          <div class="public-kicker">Why Lighting</div>
+          <h2 class="home-quote" id="why-title">模型调通只是开始，<br>业务上线需要一套完整的交付体系。</h2>
+          <p class="home-quote-note">把分散在应用代码、供应商后台和人工表格中的工作，收敛到企业自己的 AI 接入层。</p>
+        </div>
+        <ol class="home-pain-list">
+          <li class="home-pain-item"><span class="home-item-index">01</span><div><h3>多模型接入分散</h3><p>不同供应商的鉴权、模型名与返回结构，让应用反复适配，也让后续替换成本不断增加。</p></div></li>
+          <li class="home-pain-item"><span class="home-item-index">02</span><div><h3>渠道连续性难保障</h3><p>单渠道异常会直接影响业务。企业需要可配置的优先级、重试与渠道切换，而不是临时修改代码。</p></div></li>
+          <li class="home-pain-item"><span class="home-item-index">03</span><div><h3>消费与责任难核对</h3><p>平台消费、组织报表、个人钱包和渠道用量必须分开记录，才能支持内部对账与运营分析。</p></div></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="public-section public-section-muted" id="scenarios" aria-labelledby="scenarios-title">
+      <div class="public-shell">
+        <div class="public-section-heading"><div class="public-kicker">Scenarios</div><h2 class="public-section-title" id="scenarios-title">适配企业自己的交付方式</h2><p class="public-section-copy">无论是企业自有部署，还是使用在线服务，都围绕同一套统一接入与运营模型展开。</p></div>
+        <div class="home-scenario-grid">
+          <article class="home-scenario-card">
+            <span class="home-tag">企业自有平台</span>
+            <h3>把 Lighting 作为企业内部 AI 网关</h3>
+            <p>面向需要自主管理渠道、密钥和用量数据的企业团队，建立跨部门可复用的模型接入底座。</p>
+            <ul class="home-feature-list"><li>企业自行配置上游渠道与调用策略</li><li>按用户、令牌和模型查看实际平台消费</li><li>使用组织与成员关系汇总内部业务报表</li></ul>
+            <a class="public-button home-card-action" href="./控制台总览.html#/channels">查看渠道治理原型<svg class="public-icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+          </article>
+          <article class="home-scenario-card">
+            <span class="home-tag">在线服务模式</span>
+            <h3>通过托管服务快速获得模型能力</h3>
+            <p>面向希望减少基础设施维护的团队，通过在线平台完成账号、钱包、密钥和模型调用管理。</p>
+            <ul class="home-feature-list"><li>个人账号与钱包边界清晰</li><li>按需创建 API Key 并管理模型权限</li><li>用量、日志、充值与对账记录集中可查</li></ul>
+            <a class="public-button home-card-action" href="./控制台总览.html#/wallet">查看钱包与对账原型<svg class="public-icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="public-section" id="capabilities" aria-labelledby="capabilities-title">
+      <div class="public-shell">
+        <div class="public-section-heading public-section-heading-center"><div class="public-kicker">Capabilities</div><h2 class="public-section-title" id="capabilities-title">从统一调用，到持续运营</h2><p class="public-section-copy">四层能力覆盖接入、交付、运营与服务，不让 API 网关停留在简单转发。</p></div>
+        <div class="home-capability-grid">
+          <article class="home-capability-card"><span class="home-capability-number">01 / ACCESS</span><strong class="home-capability-label">统一接入</strong><h3>一个接口连接多模型</h3><p>OpenAI 兼容调用、多供应商接入、模型映射与渠道选择。</p></article>
+          <article class="home-capability-card"><span class="home-capability-number">02 / DELIVERY</span><strong class="home-capability-label">稳定交付</strong><h3>策略化渠道治理</h3><p>渠道优先级、权重、重试与异常切换，减少单点依赖。</p></article>
+          <article class="home-capability-card"><span class="home-capability-number">03 / OPERATIONS</span><strong class="home-capability-label">精细运营</strong><h3>消费、报表与审计</h3><p>调用日志、用量分析、组织报表、钱包流水与对账视图。</p></article>
+          <article class="home-capability-card"><span class="home-capability-number">04 / SERVICE</span><strong class="home-capability-label">服务支持</strong><h3>面向业务的持续迭代</h3><p>从接入评估到模型调整，让技术配置随业务需求持续演进。</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="public-section public-section-muted" id="governance" aria-labelledby="governance-title">
+      <div class="public-shell home-governance-layout">
+        <div class="home-governance-panel">
+          <div class="public-kicker">Governance</div>
+          <h2 id="governance-title">把每一类数据，<br>放在正确的责任边界里</h2>
+          <p>用量用于解释消费，组织用于汇总业务，钱包用于记录资金。Lighting 将这些视图关联起来，但不混淆它们的含义。</p>
+          <div class="home-boundary-box"><strong>组织账单边界</strong><span>组织是成员与报表的分组方式，不是付款主体，也不持有组织余额或组织 API Key。</span></div>
+        </div>
+        <div class="home-governance-grid">
+          <article class="home-governance-item"><h3>用户与个人钱包</h3><p>充值、扣费与个人交易记录归属用户，避免把组织报表误当作资金账户。</p></article>
+          <article class="home-governance-item"><h3>组织与成员报表</h3><p>按成员归属汇总调用和消费，为内部管理提供可追溯的业务快照。</p></article>
+          <article class="home-governance-item"><h3>渠道与模型治理</h3><p>渠道用量反映平台侧调用结果，不直接等同于供应商采购成本。</p></article>
+          <article class="home-governance-item"><h3>审计与权限边界</h3><p>菜单可见性只是体验层，真实权限、敏感字段和操作审计由服务端执行。</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="public-section" id="workflow" aria-labelledby="workflow-title">
+      <div class="public-shell">
+        <div class="public-section-heading"><div class="public-kicker">Workflow</div><h2 class="public-section-title" id="workflow-title">四步完成从接入到运营</h2><p class="public-section-copy">先确认业务目标与模型需求，再配置渠道和调用入口，最后通过用量数据持续优化。</p></div>
+        <ol class="home-workflow">
+          <li class="home-workflow-step"><span class="home-workflow-number">1</span><h3>接入评估</h3><p>梳理业务场景、目标模型、调用量与部署要求。</p></li>
+          <li class="home-workflow-step"><span class="home-workflow-number">2</span><h3>渠道配置</h3><p>配置上游渠道、模型映射、优先级与重试策略。</p></li>
+          <li class="home-workflow-step"><span class="home-workflow-number">3</span><h3>统一调用</h3><p>创建 API Key，使用兼容接口接入企业应用。</p></li>
+          <li class="home-workflow-step"><span class="home-workflow-number">4</span><h3>运营迭代</h3><p>通过日志、消费和报表持续调整渠道与模型。</p></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="public-section public-section-muted" id="ecosystem" aria-labelledby="ecosystem-title">
+      <div class="public-shell home-ecosystem">
+        <div class="home-ecosystem-copy"><div class="public-kicker">Ecosystem</div><h2 id="ecosystem-title">保留模型选择空间，<br>统一企业调用方式</h2><p>面向文本、视觉、语音、视频与向量等场景接入不同供应商，并通过模型映射与渠道策略管理变化。</p></div>
+        <ul class="home-provider-grid" aria-label="可接入的模型供应商示例">
+          <li class="home-provider-card"><strong>OpenAI</strong><span>GPT · Multimodal</span></li>
+          <li class="home-provider-card"><strong>Claude</strong><span>Enterprise reasoning</span></li>
+          <li class="home-provider-card"><strong>Gemini</strong><span>Multimodal AI</span></li>
+          <li class="home-provider-card"><strong>GLM</strong><span>Chat · Reasoning</span></li>
+          <li class="home-provider-card"><strong>Qwen</strong><span>Text · Vision</span></li>
+          <li class="home-provider-card"><strong>DeepSeek</strong><span>Chat · Reasoning</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="home-cta" id="contact" aria-labelledby="cta-title">
+      <div class="public-shell home-cta-box">
+        <div><h2 id="cta-title">从一次模型调用，走向可治理的企业 AI 平台</h2><p>通过静态原型体验统一接入、渠道治理、组织报表与个人钱包的完整工作流程。</p></div>
+        <div class="home-cta-actions"><a class="public-button public-button-teal public-button-large" href="./登录注册.html#/register">开始体验<svg class="public-icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="home-footer">
+    <div class="public-shell">
+      <div class="home-footer-main">
+        <div><a class="public-brand" href="./默认主页.html"><span class="public-brand-mark"><svg class="public-icon" aria-hidden="true"><use href="#icon-lightning"/></svg></span><span class="public-brand-name">Lighting</span></a><p class="home-footer-summary">面向企业团队的 AI API 统一接入、渠道治理与运营平台。</p></div>
+        <div class="home-footer-nav">
+          <div><h2 class="home-footer-heading">平台</h2><div class="home-footer-links"><a href="#capabilities">平台能力</a><a href="./控制台总览.html#/quickstart">快速开始</a><a href="./控制台总览.html#/models">模型管理</a></div></div>
+          <div><h2 class="home-footer-heading">账号</h2><div class="home-footer-links"><a href="./登录注册.html#/login">登录</a><a href="./登录注册.html#/register">创建账号</a><a href="./登录注册.html#/login" data-open-recovery>找回密码</a></div></div>
+        </div>
+      </div>
+      <div class="home-footer-bottom"><span>© 2026 Lighting. 企业级 AI API 平台。</span><span>当前页面为静态 UI/UX 原型，不连接真实服务。</span></div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -283,7 +284,7 @@ func (r *operationsRuntime) run(ctx context.Context) {
 				}
 				key := resource.Name
 				if resource.Name == "Disk" {
-					key += " " + strings.Split(resource.Detail, " free=")[0]
+					key += " " + resource.DiskPath
 				}
 				state := r.alerts[key]
 				if state == nil {
@@ -300,6 +301,7 @@ func (r *operationsRuntime) run(ctx context.Context) {
 				}
 				if alert != nil && config.Settings.EmergencyEnabled {
 					alert.ResourceDetail = resource.Detail
+					alert.DiskPath = resource.DiskPath
 					r.enqueue(*alert)
 				}
 			}
@@ -368,7 +370,8 @@ func (r *operationsRuntime) sendEmergency(ctx context.Context) {
 					collecting = false
 				}
 			}
-			kind, subject, content := operationsEmergencyMail(common.NodeName, batch)
+			var subject, content string
+			var eligible []operationsAlert
 			accepted, unknown := false, false
 			var lastReport common.EmailDeliveryReport
 			attempts := 0
@@ -378,6 +381,12 @@ func (r *operationsRuntime) sendEmergency(ctx context.Context) {
 				if config == nil || !config.Settings.EmergencyEnabled {
 					break
 				}
+				eligible = alertsForDeploymentDisk(eligible[:0], batch, common.GetPerformanceMonitorConfig().DiskPath)
+				if len(eligible) == 0 {
+					break
+				}
+				kind, batchSubject, batchContent := operationsEmergencyMail(common.NodeName, eligible)
+				subject, content = batchSubject, batchContent
 				attempts++
 				recipients = config.Settings.Recipients
 				report, err := r.send(ctx, common.SystemName+" — "+subject, recipients, content, kind)
@@ -424,11 +433,12 @@ func (r *operationsRuntime) sendEmergency(ctx context.Context) {
 				}
 			}
 			for _, alert := range batch {
-				if !accepted {
+				attempted := slices.ContainsFunc(eligible, func(sent operationsAlert) bool { return sent.Key == alert.Key })
+				if attempted && !accepted {
 					common.SysError(fmt.Sprintf("operations emergency email not confirmed; event=%q", alert.Key))
 				}
 				select {
-				case r.emergencyResults <- operationsAlertResult{alert, accepted, unknown}:
+				case r.emergencyResults <- operationsAlertResult{alert, attempted && accepted, attempted && unknown}:
 				case <-ctx.Done():
 					return
 				}

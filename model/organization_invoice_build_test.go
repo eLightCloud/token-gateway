@@ -520,6 +520,10 @@ func TestOrganizationInvoiceDatabaseMatrix(t *testing.T) {
 			t.Run("late_funding", TestOrganizationInvoiceRebuildsClosedDayAfterLateFunding)
 			if kind == "postgres" {
 				t.Run("foreground_settlement", testOrganizationInvoiceSettlementDuringCacheCommit)
+				t.Run("bounded_discount_resume", testPostgresOrganizationInvoiceDiscountResumesSparsePage)
+				t.Run("bounded_prefix_gap", testPostgresOrganizationInvoicePrefixCrossesEmptyIDPages)
+				t.Run("shared_prefix_window", testPostgresOrganizationInvoiceSharesPrefixBounds)
+				t.Run("discount_checkpoint_generations", testPostgresOrganizationInvoiceDiscountCheckpointGenerations)
 			}
 			t.Run("partial_month_opening", TestOrganizationInvoicePartialOpeningUsesExactPrefix)
 			t.Run("funding_batch", TestOrganizationInvoiceFundingBatchAndClassifications)
@@ -582,6 +586,9 @@ func TestOrganizationInvoiceDatabaseMatrix(t *testing.T) {
 				})
 				require.NoError(t, logDB.AutoMigrate(&Log{}))
 				require.NoError(t, logDB.AutoMigrate(&Log{}))
+				if kind == "postgres" {
+					t.Run("bounded_discount_resume", testPostgresOrganizationInvoiceDiscountResumesSparsePage)
+				}
 				require.NoError(t, logDB.Where("1 = 1").Delete(&Log{}).Error)
 				t.Run("member_windows", TestOrganizationInvoiceSliceAggregationMatchesSingleShot)
 				require.NoError(t, logDB.Where("1 = 1").Delete(&Log{}).Error)
@@ -949,6 +956,228 @@ func TestOrganizationInvoiceEmptyRefundCacheDetectsLateCrossPeriodRefund(t *test
 	assert.EqualValues(t, -25, late.Refunds[0].Quota)
 	assert.Equal(t, money.Amount, late.Refunds[0].HistoricalCNY)
 	assert.EqualValues(t, 1, source.metrics.RefundEmptyCacheHits)
+}
+
+func testPostgresOrganizationInvoicePrefixCrossesEmptyIDPages(t *testing.T) {
+	setupOrganizationTestState(t)
+	org := createOrganizationBillingTestFixture(t)
+	at := beijingInvoiceTimestamp(t, "2026-09-02 12:00:00")
+	period, err := NewOrganizationInvoicePeriod("2026-09-02", "2026-09-02", time.Now())
+	require.NoError(t, err)
+	row := Log{Id: 900001, UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "task", Quota: 30,
+		Other: `{"task_id":"after-empty-prefix-pages","is_task":true}`}
+	require.NoError(t, LOG_DB.Create(&row).Error)
+	through := int64(row.Id)
+	cursor := OrganizationInvoiceSourceCursor{
+		OrganizationId: org, UserId: 10, Version: OrganizationInvoiceSummaryCalculationVersion,
+		FromAt: period.StartTimestamp, LogId: through, PrefixUntil: period.EndTimestamp + 1,
+		PrefixHead: through, PrefixLogId: 1, ReadHead: through,
+	}
+	require.NoError(t, DB.Create(&cursor).Error)
+	source := &organizationInvoiceSource{headLogId: through, logId: through}
+	ctx := context.WithValue(t.Context(), organizationInvoiceSourceContextKey{}, source)
+	require.NoError(t, prepareOrganizationInvoiceMemberLogEvidence(ctx, source, org, 10))
+	var associated []organizationInvoiceExpenseLog
+	require.NoError(t, forEachOrganizationInvoiceTaskAssociation(ctx, org, period, at+1, func(rows []organizationInvoiceExpenseLog) error {
+		associated = append(associated, rows...)
+		return nil
+	}))
+	require.Len(t, associated, 1)
+	assert.Equal(t, row.Id, associated[0].Id)
+	require.NoError(t, DB.Where("organization_id = ? AND user_id = ?", org, 10).First(&cursor).Error)
+	assert.Zero(t, cursor.PrefixUntil)
+}
+
+func testPostgresOrganizationInvoiceSharesPrefixBounds(t *testing.T) {
+	setupOrganizationTestState(t)
+	org := createOrganizationBillingTestFixture(t)
+	at := beijingInvoiceTimestamp(t, "2026-09-02 12:00:00")
+	head := int64(900102)
+	for _, id := range []int{10, 11} {
+		log := Log{Id: int(head) - id, UserId: id, CreatedAt: at, Type: LogTypeConsume, ModelName: "task", Quota: 30,
+			Other: `{"task_id":"accounting-prefix","is_task":true}`}
+		require.NoError(t, LOG_DB.Create(&log).Error)
+		cursor := OrganizationInvoiceSourceCursor{
+			OrganizationId: org, UserId: id, Version: OrganizationInvoiceSummaryCalculationVersion,
+			FromAt: at - 3600, PrefixUntil: at + 3600, LogId: head, PrefixHead: head, ReadHead: head,
+		}
+		require.NoError(t, DB.Create(&cursor).Error)
+	}
+	const callback = "test:count_invoice_prefix_bounds"
+	var boundsReads int
+	require.NoError(t, LOG_DB.Callback().Row().Before("gorm:row").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "logs" && strings.Contains(strings.Join(tx.Statement.Selects, " "), "COUNT(*) AS rows") {
+			boundsReads++
+		}
+	}))
+	t.Cleanup(func() { LOG_DB.Callback().Row().Remove(callback) })
+	source := &organizationInvoiceSource{headLogId: head, logId: head}
+	require.NoError(t, prepareOrganizationInvoiceLogEvidence(t.Context(), source, org, []int{10, 11}))
+	assert.Equal(t, 1, boundsReads)
+	var finished []OrganizationInvoiceSourceCursor
+	require.NoError(t, DB.Where("organization_id = ?", org).Find(&finished).Error)
+	require.Len(t, finished, 2)
+	for _, cursor := range finished {
+		assert.Zero(t, cursor.PrefixUntil)
+	}
+	period, err := NewOrganizationInvoicePeriod("2026-09-02", "2026-09-02", time.Now())
+	require.NoError(t, err)
+	var associated []organizationInvoiceExpenseLog
+	require.NoError(t, forEachOrganizationInvoiceTaskAssociation(t.Context(), org, period, at+1, func(rows []organizationInvoiceExpenseLog) error {
+		associated = append(associated, rows...)
+		return nil
+	}))
+	require.Len(t, associated, 2)
+	assert.ElementsMatch(t, []int{10, 11}, []int{associated[0].UserId, associated[1].UserId})
+}
+
+func testPostgresOrganizationInvoiceDiscountCheckpointGenerations(t *testing.T) {
+	setupOrganizationTestState(t)
+	org := createOrganizationBillingTestFixture(t)
+	first, err := NewOrganizationInvoicePeriod("2026-09-02", "2026-09-02", time.Now())
+	require.NoError(t, err)
+	second, err := NewOrganizationInvoicePeriod("2026-09-02", "2026-09-03", time.Now())
+	require.NoError(t, err)
+	a, _, err := RegisterOrganizationInvoiceSummary(org, first, false, second.EndTimestamp+1)
+	require.NoError(t, err)
+	b, _, err := RegisterOrganizationInvoiceSummary(org, second, false, second.EndTimestamp+1)
+	require.NoError(t, err)
+	const total = 9000
+	var logs []Log
+	for i := range total {
+		logs = append(logs, Log{UserId: 10, CreatedAt: first.StartTimestamp + 1, Type: LogTypeConsume,
+			ModelName: fmt.Sprintf("discount-checkpoint-model-%04d", i), Quota: 75,
+			Other: `{"base_quota":100,"personal_ratio":0.75,"pricing_version":2,"pricing_source":"organization"}`})
+	}
+	require.NoError(t, LOG_DB.CreateInBatches(&logs, 100).Error)
+	sources := []*organizationInvoiceSource{
+		{owner: &a, logId: int64(logs[total-1].Id), evidenceAt: second.EndTimestamp + 1, scopeHash: "overlapping-discount-days"},
+		{owner: &b, logId: int64(logs[total-1].Id), evidenceAt: second.EndTimestamp + 1, scopeHash: "overlapping-discount-days"},
+	}
+	periods := []OrganizationInvoicePeriod{first, second}
+	members := map[int][]OrganizationMember{10: {{UserId: 10, JoinedAt: 1}}}
+	shared, err := loadOrganizationInvoiceDayCache(t.Context(), org, organizationInvoiceDaySlices(first)[0], sources[0], organizationInvoiceDiscountCacheScope+sources[0].scopeHash)
+	require.NoError(t, err)
+	runPages := func(i, pages, expected int) {
+		t.Helper()
+		source := sources[i]
+		checks := 0
+		ctx := context.WithValue(t.Context(), organizationInvoiceSourceContextKey{}, source)
+		ctx = WithOrganizationStatsAdmission(ctx, func() bool { checks++; return checks <= pages+2 })
+		ctx, progress := WithOrganizationStatsProgress(WithOrganizationStatsRetry(ctx, OrganizationStatsRetryState{
+			StatsRetryRevision: source.owner.Revision, StatsNoProgress: 1,
+		}, source.owner.Revision))
+		_, err := collectOrganizationInvoiceChargeDiscounts(ctx, org, periods[i], []int{10}, members, source)
+		require.ErrorIs(t, err, ErrOrganizationStatsResourceBusy)
+		require.EqualValues(t, 1, progress.Units())
+		saved, err := loadOrganizationInvoiceDiscountCheckpoint(ctx, shared, source)
+		require.NoError(t, err)
+		require.EqualValues(t, logs[expected-1].Id, saved.LogId)
+		require.Len(t, saved.Day.Rows, expected)
+	}
+	runPages(0, 1, 1000)
+	runPages(1, 1, 1000)
+	runPages(0, 7, 8000)
+	runPages(1, 1, 2000)
+	var chunks []OrganizationInvoiceDayCache
+	require.NoError(t, organizationInvoiceDiscountCheckpointParts(DB, shared, organizationInvoiceDiscountCheckpointKey(sources[0])).Find(&chunks).Error)
+	require.Greater(t, len(chunks), 1)
+	for _, chunk := range chunks {
+		assert.LessOrEqual(t, len(chunk.Usage), organizationInvoiceDiscountCacheMaxBytes)
+	}
+	ctx := context.WithValue(t.Context(), organizationInvoiceSourceContextKey{}, sources[0])
+	before, err := loadOrganizationInvoiceDiscountCheckpoint(ctx, shared, sources[0])
+	require.NoError(t, err)
+	const callback = "test:fail_discount_checkpoint_second_fragment"
+	writeFailure := errors.New("checkpoint fragment was interrupted")
+	require.NoError(t, DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		row, ok := tx.Statement.Dest.(*OrganizationInvoiceDayCache)
+		if ok && row.ScopeHash == organizationInvoiceDiscountCheckpointKey(sources[0])+"0000000001" {
+			_ = tx.AddError(writeFailure)
+		}
+	}))
+	writeErr := saveOrganizationInvoiceDiscountCheckpoint(ctx, shared, sources[0], organizationInvoiceDiscountCheckpoint{
+		CreatedAt: before.CreatedAt, LogId: before.LogId + 1, Day: before.Day,
+	})
+	require.NoError(t, DB.Callback().Create().Remove(callback))
+	require.ErrorIs(t, writeErr, writeFailure)
+	after, err := loadOrganizationInvoiceDiscountCheckpoint(ctx, shared, sources[0])
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+
+	result, err := collectOrganizationInvoiceChargeDiscounts(ctx, org, first, []int{10}, members, sources[0])
+	require.NoError(t, err)
+	require.Len(t, result, total)
+	var base, charged int64
+	for _, row := range result {
+		base += row.Base
+		charged += row.Charged
+	}
+	assert.EqualValues(t, 900000, base)
+	assert.EqualValues(t, 675000, charged)
+	checks := 0
+	resumed, err := collectOrganizationInvoiceChargeDiscounts(WithOrganizationStatsAdmission(ctx, func() bool {
+		checks++
+		return checks <= 2 // Loading a complete day requires no log scan.
+	}), org, first, []int{10}, members, sources[0])
+	require.NoError(t, err)
+	assert.Equal(t, result, resumed)
+}
+
+func testPostgresOrganizationInvoiceDiscountResumesSparsePage(t *testing.T) {
+	setupOrganizationTestState(t)
+	t.Setenv("ORGANIZATION_INVOICE_READ_BATCH_SIZE", "1")
+	org := createOrganizationBillingTestFixture(t)
+	day := beijingInvoiceTimestamp(t, "2026-09-02 00:00:00")
+	period, err := NewOrganizationInvoicePeriod("2026-09-02", "2026-09-02", time.Now())
+	require.NoError(t, err)
+	summary, _, err := RegisterOrganizationInvoiceSummary(org, period, false, day+86400)
+	require.NoError(t, err)
+	logs := []Log{
+		{UserId: 10, CreatedAt: day + 1, Type: LogTypeConsume, ModelName: "discounted", Quota: 75,
+			Other: `{"base_quota":100,"personal_ratio":0.75,"pricing_version":2,"pricing_source":"organization"}`},
+		{UserId: 10, CreatedAt: day + 1, Type: LogTypeConsume, ModelName: "unmarked", Quota: 10},
+		{UserId: 10, CreatedAt: day + 1, Type: LogTypeConsume, ModelName: "discounted", Quota: 150,
+			Other: `{"base_quota":200,"personal_ratio":0.75,"pricing_version":2,"pricing_source":"organization"}`},
+	}
+	require.NoError(t, LOG_DB.Create(&logs).Error)
+	source := &organizationInvoiceSource{owner: &summary, logId: int64(logs[2].Id), evidenceAt: day + 86400, scopeHash: "discount-resume"}
+	ctx := context.WithValue(t.Context(), organizationInvoiceSourceContextKey{}, source)
+	yields := 0
+	interrupted, progress := WithOrganizationStatsProgress(WithOrganizationStatsAdmission(ctx, func() bool {
+		yields++
+		return yields <= 4 // enter range and read two raw pages
+	}))
+	interrupted = WithOrganizationStatsRetry(interrupted, OrganizationStatsRetryState{
+		StatsRetryRevision: summary.Revision, StatsNoProgress: 1,
+	}, summary.Revision)
+	var members []OrganizationMember
+	require.NoError(t, DB.Where("organization_id = ? AND user_id = ?", org, 10).Find(&members).Error)
+	require.NotEmpty(t, members)
+	memberByID := map[int][]OrganizationMember{10: members}
+	_, err = collectOrganizationInvoiceChargeDiscounts(interrupted, org, period, []int{10}, memberByID, source)
+	require.ErrorIs(t, err, ErrOrganizationStatsResourceBusy)
+	require.Positive(t, progress.Units(), "even a page with no candidate advances a persisted scan")
+	cache, err := loadOrganizationInvoiceDayCache(ctx, org, organizationInvoiceDaySlices(period)[0], source, organizationInvoiceDiscountCacheScope+source.scopeHash)
+	require.NoError(t, err)
+	require.Empty(t, cache.Usage, "unfinished work is never a shared result")
+	partial, err := loadOrganizationInvoiceDiscountCheckpoint(ctx, cache, source)
+	require.NoError(t, err)
+	require.EqualValues(t, logs[1].Id, partial.LogId)
+	require.NoError(t, LOG_DB.Create(&Log{UserId: 10, CreatedAt: day + 1, Type: LogTypeConsume, ModelName: "discounted", Quota: 75,
+		Other: logs[0].Other}).Error)
+	result, err := collectOrganizationInvoiceChargeDiscounts(ctx, org, period, []int{10}, memberByID, source)
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	for _, row := range result {
+		assert.EqualValues(t, 300, row.Base)
+		assert.EqualValues(t, 225, row.Charged)
+		assert.EqualValues(t, 2, row.Records)
+	}
+	require.NoError(t, DB.Where("organization_id = ? AND scope_hash = ?", org, cache.ScopeHash).First(cache).Error)
+	var completed organizationInvoiceDiscountDay
+	require.NoError(t, common.Unmarshal(cache.Usage, &completed))
+	require.Len(t, completed.Rows, 1)
 }
 
 func TestOrganizationInvoiceReusesBothSourceDaysAcrossSnapshots(t *testing.T) {
@@ -1543,6 +1772,8 @@ func TestOrganizationInvoiceMaintenanceAndWeightedProgress(t *testing.T) {
 	require.NoError(t, DB.Where("organization_id = ?", 7018).First(&obsoleteSummary).Error)
 	oldActive := OrganizationInvoicePeriodSummary{OrganizationId: 7019, PeriodStart: 1, PeriodEnd: 2, CalculationVersion: 1, Revision: 1, Status: OrganizationInvoiceSummaryStatusBuilding, UpdatedAt: now}
 	require.NoError(t, DB.Create(&oldActive).Error)
+	finished := OrganizationInvoicePeriodSummary{OrganizationId: 7018, PeriodStart: 3, PeriodEnd: 4, CalculationVersion: OrganizationInvoiceSummaryCalculationVersion, Revision: 1, Status: OrganizationInvoiceSummaryStatusReady, UpdatedAt: old}
+	require.NoError(t, DB.Create(&finished).Error)
 	for _, owner := range []OrganizationInvoicePeriodSummary{obsoleteSummary, oldActive} {
 		require.NoError(t, DB.Create(&OrganizationInvoiceUsageShard{SummaryId: owner.Id, Revision: 1, ShardStart: 1, ShardEnd: 2, Status: organizationInvoiceShardStatusDone, UpdatedAt: old}).Error)
 	}
@@ -1563,11 +1794,13 @@ func TestOrganizationInvoiceMaintenanceAndWeightedProgress(t *testing.T) {
 		{OrganizationId: 7018, StartAt: 1, EndAt: 2, ScopeHash: "current-members", Version: OrganizationInvoiceSummaryCalculationVersion, UpdatedAt: old + 1},
 		{OrganizationId: 7018, StartAt: 1, EndAt: 2, ScopeHash: organizationInvoiceDiscountCacheScope + "old-members", Version: OrganizationInvoiceSummaryCalculationVersion, UpdatedAt: old},
 		{OrganizationId: 7018, StartAt: 1, EndAt: 2, ScopeHash: organizationInvoiceDiscountCacheScope + "current-members", Version: OrganizationInvoiceSummaryCalculationVersion, UpdatedAt: now},
+		{OrganizationId: 7019, StartAt: 1, EndAt: 2, ScopeHash: organizationInvoiceDiscountCheckpointScope + "active:0000000000", Version: OrganizationInvoiceSummaryCalculationVersion, UpdatedAt: old, SourceStartId: oldActive.Id},
+		{OrganizationId: 7018, StartAt: 1, EndAt: 2, ScopeHash: organizationInvoiceDiscountCheckpointScope + "finished:0000000000", Version: OrganizationInvoiceSummaryCalculationVersion, UpdatedAt: old + 2, SourceStartId: finished.Id},
 	}
 	require.NoError(t, DB.Create(&rows).Error)
 	deleted, err := CleanupOrganizationInvoiceDayCaches(now)
 	require.NoError(t, err)
-	assert.EqualValues(t, 3, deleted)
+	assert.EqualValues(t, 4, deleted)
 	var remaining []OrganizationInvoiceDayCache
 	require.NoError(t, DB.Where("organization_id IN ?", []int{7017, 7018}).Order("id").Find(&remaining).Error)
 	require.Len(t, remaining, 4)
@@ -1575,6 +1808,9 @@ func TestOrganizationInvoiceMaintenanceAndWeightedProgress(t *testing.T) {
 	assert.Equal(t, organizationInvoiceTaskAssociationScope+":99:1", remaining[1].ScopeHash)
 	assert.Equal(t, "current-members", remaining[2].ScopeHash)
 	assert.Equal(t, organizationInvoiceDiscountCacheScope+"current-members", remaining[3].ScopeHash)
+	var activeDiscountProgress int64
+	require.NoError(t, DB.Model(&OrganizationInvoiceDayCache{}).Where("organization_id = ? AND scope_hash LIKE ?", 7019, organizationInvoiceDiscountCheckpointScope+"%").Count(&activeDiscountProgress).Error)
+	assert.EqualValues(t, 1, activeDiscountProgress)
 }
 
 // A timed-out wallet day must split within the worker quantum, retain completed

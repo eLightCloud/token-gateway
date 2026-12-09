@@ -19,6 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'Choose a deployment disk path',
+  'Enter an absolute path on the gateway',
+  'Deployment disk directory is unavailable',
+  'Mount the deployment disk into the gateway container',
+  'Cache directory is unavailable',
+  'The gateway cannot write to the cache directory',
   'Operations daily summaries',
   "Select this channel's video generation supplier before enabling enhancement.",
   'This video generation supplier requires the Ark protocol for enhancement.',

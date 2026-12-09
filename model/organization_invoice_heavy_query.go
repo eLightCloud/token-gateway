@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -58,7 +59,7 @@ func organizationInvoiceReadBatchSize() int {
 // database-side statement budget when the log database is PostgreSQL. fn may
 // issue one or a few statements; each is bounded by the same SET LOCAL because
 // they share the transaction.
-func withOrganizationInvoiceHeavyLogQuery(ctx context.Context, fn func(tx *gorm.DB) error) error {
+func withOrganizationInvoiceHeavyLogQuery(ctx context.Context, fn func(tx *gorm.DB) error, opts ...*sql.TxOptions) error {
 	if err := waitOrganizationInvoiceReadBudget(ctx); err != nil {
 		return err
 	}
@@ -68,7 +69,7 @@ func withOrganizationInvoiceHeavyLogQuery(ctx context.Context, fn func(tx *gorm.
 		ctx = bounded
 	}
 	ctx = context.WithValue(ctx, organizationStatsBackgroundQueryKey{}, true)
-	err := withOrganizationLogQuery(organizationStatsStage(ctx, "source"), fn)
+	err := withOrganizationLogQuery(organizationStatsStage(ctx, "source"), fn, opts...)
 	if isOrganizationInvoiceSliceTimeout(err) && !errors.Is(err, errOrganizationInvoiceSliceCapacity) && !errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%w: %v", context.DeadlineExceeded, err)
 	}

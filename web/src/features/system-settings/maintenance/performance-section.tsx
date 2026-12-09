@@ -24,7 +24,6 @@ import { toast } from 'sonner'
 import * as z from 'zod'
 
 import { StatusBadge } from '@/components/status-badge'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -52,6 +51,7 @@ import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   SettingsForm,
@@ -62,6 +62,12 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
+import {
+  CacheFilesystemSpace,
+  type DeploymentDisk,
+  DeploymentDiskField,
+  type DiskSpace,
+} from './performance-disks'
 
 /**
  * IMPORTANT: react-hook-form 7 interprets dotted `name` strings as nested
@@ -76,7 +82,8 @@ const perfSchema = z.object({
     disk_cache_enabled: z.boolean(),
     disk_cache_threshold_mb: z.coerce.number().min(1),
     disk_cache_max_size_mb: z.coerce.number().min(100),
-    disk_cache_path: z.string(),
+    disk_cache_path: z.string().trim(),
+    monitor_disk_path: z.string().trim(),
     monitor_enabled: z.boolean(),
     monitor_cpu_threshold: z.coerce.number().min(0),
     monitor_memory_threshold: z.coerce.number().min(0).max(100),
@@ -92,6 +99,7 @@ type FlatPerfDefaults = {
   'performance_setting.disk_cache_threshold_mb': number
   'performance_setting.disk_cache_max_size_mb': number
   'performance_setting.disk_cache_path': string
+  'performance_setting.monitor_disk_path': string
   'performance_setting.monitor_enabled': boolean
   'performance_setting.monitor_cpu_threshold': number
   'performance_setting.monitor_memory_threshold': number
@@ -106,6 +114,7 @@ const buildFormDefaults = (defaults: FlatPerfDefaults): PerfFormInput => ({
     disk_cache_max_size_mb:
       defaults['performance_setting.disk_cache_max_size_mb'],
     disk_cache_path: defaults['performance_setting.disk_cache_path'] ?? '',
+    monitor_disk_path: defaults['performance_setting.monitor_disk_path'] ?? '',
     monitor_enabled: defaults['performance_setting.monitor_enabled'],
     monitor_cpu_threshold:
       defaults['performance_setting.monitor_cpu_threshold'],
@@ -125,6 +134,8 @@ const normalizeFormValues = (values: PerfFormValues): FlatPerfDefaults => ({
     values.performance_setting.disk_cache_max_size_mb,
   'performance_setting.disk_cache_path':
     values.performance_setting.disk_cache_path ?? '',
+  'performance_setting.monitor_disk_path':
+    values.performance_setting.monitor_disk_path,
   'performance_setting.monitor_enabled':
     values.performance_setting.monitor_enabled,
   'performance_setting.monitor_cpu_threshold':
@@ -162,12 +173,9 @@ type PerformanceStats = {
     active_memory_buffers: number
     memory_cache_hits: number
   }
-  disk_space_info?: {
-    total: number
-    free: number
-    used: number
-    used_percent: number
-  }
+  disk_space_info?: DiskSpace
+  deployment_disk?: DeploymentDisk
+  config?: { monitor_enabled: boolean; monitor_disk_threshold: number }
   memory_stats?: {
     alloc: number
     total_alloc: number
@@ -179,9 +187,6 @@ type PerformanceStats = {
     path: string
     file_count: number
     total_size: number
-  }
-  config?: {
-    is_running_in_container: boolean
   }
 }
 
@@ -242,10 +247,21 @@ export function PerformanceSection(props: Props) {
     }
 
     for (const key of changedKeys) {
-      await updateOption.mutateAsync({
-        key,
-        value: normalized[key],
-      })
+      try {
+        await updateOption.mutateAsync({ key, value: normalized[key] })
+      } catch (error) {
+        if (
+          key === 'performance_setting.monitor_disk_path' ||
+          key === 'performance_setting.disk_cache_path'
+        ) {
+          form.setError(key, {
+            type: 'server',
+            message: getServerErrorMessage(error),
+          })
+        }
+        void fetchStats()
+        return
+      }
     }
 
     baselineRef.current = normalized
@@ -305,13 +321,6 @@ export function PerformanceSection(props: Props) {
     typeof maxCacheSizeRaw === 'number'
       ? maxCacheSizeRaw
       : Number(maxCacheSizeRaw) || 0
-
-  const lowDiskSpace =
-    diskEnabled &&
-    stats?.disk_space_info &&
-    stats.disk_space_info.free > 0 &&
-    maxCacheSizeMb > 0 &&
-    stats.disk_space_info.free < maxCacheSizeMb * 1024 * 1024
 
   const diskCachePercent =
     stats?.cache_stats?.disk_cache_max_bytes &&
@@ -396,54 +405,33 @@ export function PerformanceSection(props: Props) {
                       disabled={!diskEnabled}
                     />
                   </FormControl>
-                  {stats?.disk_space_info &&
-                    stats.disk_space_info.total > 0 && (
-                      <FormDescription>
-                        {t('Free: {{free}} / Total: {{total}}', {
-                          free: formatBytes(stats.disk_space_info.free),
-                          total: formatBytes(stats.disk_space_info.total),
-                        })}
-                      </FormDescription>
-                    )}
                   <FormMessage />
                 </FormItem>
               )}
             />
           </div>
 
-          {lowDiskSpace && (
-            <Alert variant='destructive'>
-              <AlertDescription>
-                {`${t('Warning')}: ${t('Available disk space')} (${formatBytes(stats?.disk_space_info?.free ?? 0)}) ${t('is less than the configured maximum cache size')} (${maxCacheSizeMb} MB). ${t('This may cause cache failures.')}`}
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {!stats?.config?.is_running_in_container && (
-            <FormField
-              control={form.control}
-              name='performance_setting.disk_cache_path'
-              render={({ field }) => (
-                <FormItem className='max-w-md'>
-                  <FormLabel>{t('Cache Directory')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={t(
-                        'Leave empty to use system temp directory'
-                      )}
-                      value={field.value ?? ''}
-                      onChange={(event) => field.onChange(event.target.value)}
-                      name={field.name}
-                      onBlur={field.onBlur}
-                      ref={field.ref}
-                      disabled={!diskEnabled}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          )}
+          <FormField
+            control={form.control}
+            name='performance_setting.disk_cache_path'
+            render={({ field }) => (
+              <FormItem className='max-w-md'>
+                <FormLabel>{t('Cache Directory')}</FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder={t('Leave empty to use system temp directory')}
+                    value={field.value ?? ''}
+                    onChange={(event) => field.onChange(event.target.value)}
+                    name={field.name}
+                    onBlur={field.onBlur}
+                    ref={field.ref}
+                    disabled={!diskEnabled}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
 
           <Separator />
 
@@ -537,6 +525,20 @@ export function PerformanceSection(props: Props) {
               )}
             />
           </div>
+          <FormField
+            control={form.control}
+            name='performance_setting.monitor_disk_path'
+            render={({ field }) => (
+              <DeploymentDiskField
+                field={field}
+                saved={stats?.deployment_disk}
+                diskProtectionRequested={
+                  !!stats?.config?.monitor_enabled &&
+                  stats.config.monitor_disk_threshold > 0
+                }
+              />
+            )}
+          />
         </SettingsForm>
       </Form>
 
@@ -631,27 +633,13 @@ export function PerformanceSection(props: Props) {
               </div>
             </div>
 
-            {stats.disk_space_info && stats.disk_space_info.total > 0 && (
-              <div className='rounded-lg border p-4'>
-                <p className='mb-2 text-sm font-medium'>
-                  {t('Cache Directory Disk Space')}
-                </p>
-                <Progress
-                  value={Math.round(stats.disk_space_info.used_percent)}
-                />
-                <div className='text-muted-foreground mt-2 flex justify-between text-xs'>
-                  <span>
-                    {t('Used')}: {formatBytes(stats.disk_space_info.used)}
-                  </span>
-                  <span>
-                    {t('Available')}: {formatBytes(stats.disk_space_info.free)}
-                  </span>
-                  <span>
-                    {t('Total')}: {formatBytes(stats.disk_space_info.total)}
-                  </span>
-                </div>
-              </div>
-            )}
+            <CacheFilesystemSpace
+              path={stats.disk_cache_info?.path}
+              space={stats.disk_space_info}
+              enabled={diskEnabled}
+              maxMiB={maxCacheSizeMb}
+              cachedBytes={stats.disk_cache_info?.total_size ?? 0}
+            />
 
             {stats.memory_stats && (
               <div className='rounded-lg border p-4'>

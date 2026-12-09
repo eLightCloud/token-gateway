@@ -25,6 +25,7 @@ operations_alert.fault_window: "{{.Node}} 在最近一次檢查週期內記錄�
 operations_alert.CPU: "CPU 使用率"
 operations_alert.Memory: "記憶體使用率"
 operations_alert.Disk: "磁碟使用率"
+operations_alert.disk_deployment: "部署磁碟"
 operations_alert.usage: "目前使用率"
 operations_alert.active_threshold: "告警門檻"
 operations_alert.cleared_threshold: "恢復門檻"

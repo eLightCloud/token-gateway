@@ -92,9 +92,15 @@ var diskCacheStats DiskCacheStats
 
 // GetDiskCacheStats 获取缓存统计信息
 func GetDiskCacheStats() DiskCacheStats {
+	dir := GetDiskCacheDir()
+	cacheDirectoryUsages.Lock()
+	usage := diskCacheUsageLocked(dir)
+	usage.forgetMissingFiles()
+	files, size := int64(len(usage.files)), usage.stored
+	cacheDirectoryUsages.Unlock()
 	stats := DiskCacheStats{
-		ActiveDiskFiles:         atomic.LoadInt64(&diskCacheStats.ActiveDiskFiles),
-		CurrentDiskUsageBytes:   atomic.LoadInt64(&diskCacheStats.CurrentDiskUsageBytes),
+		ActiveDiskFiles:         files,
+		CurrentDiskUsageBytes:   size,
 		ActiveMemoryBuffers:     atomic.LoadInt64(&diskCacheStats.ActiveMemoryBuffers),
 		CurrentMemoryUsageBytes: atomic.LoadInt64(&diskCacheStats.CurrentMemoryUsageBytes),
 		DiskCacheHits:           atomic.LoadInt64(&diskCacheStats.DiskCacheHits),
@@ -103,22 +109,6 @@ func GetDiskCacheStats() DiskCacheStats {
 		DiskCacheThresholdBytes: GetDiskCacheThresholdBytes(),
 	}
 	return stats
-}
-
-// IncrementDiskFiles 增加磁盘文件计数
-func IncrementDiskFiles(size int64) {
-	atomic.AddInt64(&diskCacheStats.ActiveDiskFiles, 1)
-	atomic.AddInt64(&diskCacheStats.CurrentDiskUsageBytes, size)
-}
-
-// DecrementDiskFiles 减少磁盘文件计数
-func DecrementDiskFiles(size int64) {
-	if atomic.AddInt64(&diskCacheStats.ActiveDiskFiles, -1) < 0 {
-		atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, 0)
-	}
-	if atomic.AddInt64(&diskCacheStats.CurrentDiskUsageBytes, -size) < 0 {
-		atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, 0)
-	}
 }
 
 // IncrementMemoryBuffers 增加内存缓存计数
@@ -147,31 +137,4 @@ func IncrementMemoryCacheHits() {
 func ResetDiskCacheStats() {
 	atomic.StoreInt64(&diskCacheStats.DiskCacheHits, 0)
 	atomic.StoreInt64(&diskCacheStats.MemoryCacheHits, 0)
-}
-
-// ResetDiskCacheUsage 重置磁盘缓存使用量统计（用于清理缓存后）
-func ResetDiskCacheUsage() {
-	atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, 0)
-	atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, 0)
-}
-
-// SyncDiskCacheStats 从实际磁盘状态同步统计信息
-// 用于修正统计与实际不符的情况
-func SyncDiskCacheStats() {
-	fileCount, totalSize, err := GetDiskCacheInfo()
-	if err != nil {
-		return
-	}
-	atomic.StoreInt64(&diskCacheStats.ActiveDiskFiles, int64(fileCount))
-	atomic.StoreInt64(&diskCacheStats.CurrentDiskUsageBytes, totalSize)
-}
-
-// IsDiskCacheAvailable 检查是否可以创建新的磁盘缓存
-func IsDiskCacheAvailable(requestSize int64) bool {
-	if !IsDiskCacheEnabled() {
-		return false
-	}
-	maxBytes := GetDiskCacheMaxSizeBytes()
-	currentUsage := atomic.LoadInt64(&diskCacheStats.CurrentDiskUsageBytes)
-	return currentUsage+requestSize <= maxBytes
 }

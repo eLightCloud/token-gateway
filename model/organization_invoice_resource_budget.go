@@ -11,6 +11,8 @@ import (
 var ErrOrganizationInvoicePaused = errors.New("organization invoice build is paused")
 var ErrOrganizationUsagePaused = errors.New("organization usage build is paused")
 
+type organizationInvoiceWideReadKey struct{}
+
 func OrganizationInvoiceBuildPaused() bool {
 	return common.GetEnvOrDefaultBool("ORGANIZATION_INVOICE_PAUSED", false)
 }
@@ -27,6 +29,11 @@ func waitOrganizationInvoiceReadBudget(ctx context.Context) error {
 		return ErrOrganizationInvoicePaused
 	}
 	delay := common.GetEnvOrDefault("ORGANIZATION_INVOICE_BATCH_DELAY_MS", 25)
+	if wide, _ := ctx.Value(organizationInvoiceWideReadKey{}).(bool); wide && delay > 0 {
+		// Pages that inspect historical log bodies compete with foreground
+		// commits for storage. Give those reads a larger interval.
+		delay = max(delay, 100)
+	}
 	delay = max(0, min(delay, 1000))
 	if delay == 0 {
 		return ctx.Err()

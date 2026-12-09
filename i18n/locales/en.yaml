@@ -25,6 +25,7 @@ operations_alert.fault_window: "{{.Node}} recorded {{.Failures}} occurrences in 
 operations_alert.CPU: "CPU usage"
 operations_alert.Memory: "Memory usage"
 operations_alert.Disk: "Disk usage"
+operations_alert.disk_deployment: "Deployment disk"
 operations_alert.usage: "Current usage"
 operations_alert.active_threshold: "Alert threshold"
 operations_alert.cleared_threshold: "Recovery threshold"

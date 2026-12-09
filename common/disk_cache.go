@@ -1,9 +1,13 @@
 package common
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,11 +27,14 @@ const diskCacheDir = "new-api-body-cache"
 // GetDiskCacheDir 获取统一的磁盘缓存目录
 // 注意：每次调用都会重新计算，以响应配置变化
 func GetDiskCacheDir() string {
-	cachePath := GetDiskCachePath()
-	if cachePath == "" {
-		cachePath = os.TempDir()
+	return filepath.Join(diskCacheBasePath(GetDiskCachePath()), diskCacheDir)
+}
+
+func diskCacheBasePath(path string) string {
+	if path == "" {
+		return os.TempDir()
 	}
-	return filepath.Join(cachePath, diskCacheDir)
+	return path
 }
 
 // EnsureDiskCacheDir 确保缓存目录存在
@@ -36,15 +43,12 @@ func EnsureDiskCacheDir() error {
 	return os.MkdirAll(dir, 0755)
 }
 
-// CreateDiskCacheFile 创建磁盘缓存文件
-// cacheType: 缓存类型（body/file）
-// 返回文件路径和文件句柄
-func CreateDiskCacheFile(cacheType DiskCacheType) (string, *os.File, error) {
-	if err := EnsureDiskCacheDir(); err != nil {
+// createDiskCacheFile must use the directory whose space was reserved.
+func createDiskCacheFile(cacheType DiskCacheType, dir string) (string, *os.File, error) {
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", nil, fmt.Errorf("failed to create cache directory: %w", err)
 	}
 
-	dir := GetDiskCacheDir()
 	filename := fmt.Sprintf("%s-%s-%d.tmp", cacheType, uuid.New().String()[:8], time.Now().UnixNano())
 	filePath := filepath.Join(dir, filename)
 
@@ -56,19 +60,32 @@ func CreateDiskCacheFile(cacheType DiskCacheType) (string, *os.File, error) {
 	return filePath, file, nil
 }
 
-// WriteDiskCacheFile 写入数据到磁盘缓存文件
-// 返回文件路径
+var ErrDiskCacheUnavailable = errors.New("insufficient cache capacity")
+
+// WriteDiskCacheFile writes a counted cache file after reserving space for its full size.
 func WriteDiskCacheFile(cacheType DiskCacheType, data []byte) (string, error) {
-	filePath, file, err := CreateDiskCacheFile(cacheType)
+	return writeDiskCacheFile(cacheType, int64(len(data)), bytes.NewReader(data))
+}
+
+func WriteDiskCacheFileString(cacheType DiskCacheType, data string) (string, error) {
+	return writeDiskCacheFile(cacheType, int64(len(data)), strings.NewReader(data))
+}
+
+func writeDiskCacheFile(cacheType DiskCacheType, size int64, reader io.Reader) (string, error) {
+	dir, ok := reserveDiskCache(size)
+	if !ok {
+		return "", ErrDiskCacheUnavailable
+	}
+	defer releaseDiskCacheReservation(dir, size)
+	filePath, file, err := createDiskCacheFile(cacheType, dir)
 	if err != nil {
 		return "", err
 	}
 
-	_, err = file.Write(data)
-	if err != nil {
+	if _, err := io.Copy(file, reader); err != nil {
 		file.Close()
 		os.Remove(filePath)
-		return "", fmt.Errorf("failed to write cache file: %w", err)
+		return "", fmt.Errorf("failed to write to cache file: %w", err)
 	}
 
 	if err := file.Close(); err != nil {
@@ -76,12 +93,8 @@ func WriteDiskCacheFile(cacheType DiskCacheType, data []byte) (string, error) {
 		return "", fmt.Errorf("failed to close cache file: %w", err)
 	}
 
+	recordDiskCacheFile(filePath, size)
 	return filePath, nil
-}
-
-// WriteDiskCacheFileString 写入字符串到磁盘缓存文件
-func WriteDiskCacheFileString(cacheType DiskCacheType, data string) (string, error) {
-	return WriteDiskCacheFile(cacheType, []byte(data))
 }
 
 // ReadDiskCacheFile 读取磁盘缓存文件
@@ -105,7 +118,6 @@ func RemoveDiskCacheFile(filePath string) error {
 
 // CleanupOldDiskCacheFiles 清理旧的缓存文件
 // maxAge: 文件最大存活时间
-// 注意：此函数只删除文件，不更新统计（因为无法知道每个文件的原始大小）
 func CleanupOldDiskCacheFiles(maxAge time.Duration) error {
 	dir := GetDiskCacheDir()
 
@@ -127,10 +139,9 @@ func CleanupOldDiskCacheFiles(maxAge time.Duration) error {
 			continue
 		}
 		if now.Sub(info.ModTime()) > maxAge {
-			// 注意：后台清理任务删除文件时，由于无法得知原始 base64Size，
-			// 只能按磁盘文件大小扣减。这在目前 base64 存储模式下是准确的。
-			if err := os.Remove(filepath.Join(dir, entry.Name())); err == nil {
-				DecrementDiskFiles(info.Size())
+			path := filepath.Join(dir, entry.Name())
+			if err := os.Remove(path); err == nil {
+				ForgetDiskCacheFile(path)
 			}
 		}
 	}
@@ -172,5 +183,5 @@ func ShouldUseDiskCache(dataSize int64) bool {
 	if dataSize < threshold {
 		return false
 	}
-	return IsDiskCacheAvailable(dataSize)
+	return true
 }

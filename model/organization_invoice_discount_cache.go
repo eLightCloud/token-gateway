@@ -107,7 +107,7 @@ func fillOrganizationInvoiceDiscountDays(ctx context.Context, days []organizatio
 			days = days[size:]
 			continue
 		}
-		if ctx.Err() != nil || size == 1 || !isOrganizationInvoiceSliceTimeout(err) {
+		if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) || ctx.Err() != nil || size == 1 || !isOrganizationInvoiceSliceTimeout(err) {
 			return err
 		}
 		// Retain completed days and retry only the unfinished suffix in smaller ranges.
@@ -118,43 +118,29 @@ func fillOrganizationInvoiceDiscountDays(ctx context.Context, days []organizatio
 }
 
 func scanOrganizationInvoiceDiscountRange(ctx context.Context, days []organizationInvoiceDiscountDaySlot, ids []int, members map[int][]OrganizationMember, source *organizationInvoiceSource, mergeDay func(organizationInvoiceDiscountDay) error) (int, error) {
-	charges := make(map[organizationInvoiceDiscountKey]OrganizationInvoiceDiscountRow)
-	order := make([]organizationInvoiceDiscountKey, 0)
-	completed := 0
-	lastGroupFirstSeen := false
-	finishDay := func() error {
-		day := organizationInvoiceDiscountDay{
-			Rows:               make([]OrganizationInvoiceDiscountRow, 0, len(order)),
-			LastGroupFirstSeen: lastGroupFirstSeen,
-		}
-		for _, key := range order {
-			day.Rows = append(day.Rows, charges[key])
-		}
-		payload, err := common.Marshal(day)
-		if err != nil {
-			return err
-		}
-		// Keep a single cache write below common database packet limits.
-		if len(payload) <= organizationInvoiceDiscountCacheMaxBytes {
-			if err := saveOrganizationInvoiceDayCache(ctx, days[completed].cache, map[string]any{"usage": payload}); err != nil {
-				return err
+	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+		for i, slot := range days {
+			if err := scanPostgresOrganizationInvoiceDiscountDay(ctx, slot, ids, members, source, mergeDay); err != nil {
+				return i, err
 			}
 		}
-		if err := mergeDay(day); err != nil {
+		return len(days), nil
+	}
+	var accumulator organizationInvoiceDiscountAccumulator
+	completed := 0
+	finishDay := func() error {
+		if err := finishOrganizationInvoiceDiscountDay(ctx, days[completed].cache, &accumulator, source, mergeDay); err != nil {
 			return err
 		}
 		completed++
-		clear(charges)
-		order = order[:0]
-		lastGroupFirstSeen = false
+		accumulator = organizationInvoiceDiscountAccumulator{}
 		return nil
 	}
 	err := forEachOrganizationInvoiceKeysetBatch[organizationInvoiceExpenseLog](ctx,
-		[]string{"id", "user_id", "created_at", "type", "quota", "model_name", "other"},
+		organizationInvoiceDiscountColumns,
 		func(q *gorm.DB) *gorm.DB {
-			return excludeLegacyBillingDiagnostics(q).Where("user_id IN ? AND created_at >= ? AND created_at < ? AND type = ?", ids,
-				max(days[0].slice.start, source.clearedBefore), days[len(days)-1].slice.endExclusive, LogTypeConsume).
-				Where("other LIKE ? AND other LIKE ?", organizationInvoiceDiscountBaseQuotaPattern, organizationInvoiceDiscountPricingVersionPattern)
+			return organizationInvoiceDiscountCandidates(q, ids).
+				Where("created_at >= ? AND created_at < ?", max(days[0].slice.start, source.clearedBefore), days[len(days)-1].slice.endExclusive)
 		},
 		func(rows []organizationInvoiceExpenseLog) error {
 			for _, log := range rows {
@@ -163,23 +149,7 @@ func scanOrganizationInvoiceDiscountRange(ctx context.Context, days []organizati
 						return err
 					}
 				}
-				if !organizationInvoiceSliceOwnsConsumption(members[log.UserId], days[completed].slice, log.UserId, log.CreatedAt) {
-					continue
-				}
-				row, valid := organizationInvoiceDiscountEvidence(log)
-				if !valid {
-					continue
-				}
-				if len(charges) >= organizationInvoiceExportDetailLimit {
-					return errOrganizationInvoiceDiscountCapacity
-				}
-				key := organizationInvoiceDiscountKey{row.UserID, row.Model, row.Source, row.Ratio}
-				_, exists := charges[key]
-				lastGroupFirstSeen = !exists
-				if !exists {
-					order = append(order, key)
-				}
-				if err := mergeOrganizationInvoiceDiscountRow(charges, row); err != nil {
+				if err := accumulator.add(log, members[log.UserId], days[completed].slice); err != nil {
 					return err
 				}
 			}
