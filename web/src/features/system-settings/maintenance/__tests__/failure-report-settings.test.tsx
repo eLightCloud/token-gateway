@@ -7,6 +7,29 @@ import { api } from '@/lib/api'
 
 import { FailureReportSettings } from '../failure-report-settings'
 
+test('shows the server retention deadline after capture is stopped', () => {
+  const client = new QueryClient()
+  const view = render(
+    <QueryClientProvider client={client}>
+      <FailureReportSettings
+        value={{
+          mode: 'off',
+          oss: { bucket: 'previous' },
+          oss_change_after: 4_102_444_800,
+        }}
+      />
+    </QueryClientProvider>
+  )
+  try {
+    expect(
+      screen.getByText(/You can change the OSS destination after/)
+    ).toBeVisible()
+  } finally {
+    view.unmount()
+    client.clear()
+  }
+})
+
 test('removing a retired archive does not submit pending directory changes', async () => {
   const user = userEvent.setup()
   const put = vi

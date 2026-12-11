@@ -1382,6 +1382,7 @@ func TestResponsesWebSocketRejectsSecondControlWhileOnePending(t *testing.T) {
 // A control error resolves the outstanding control, so a corrected cancel is
 // forwarded instead of being rejected as still pending.
 func TestResponsesWebSocketAcceptsCancelAfterControlError(t *testing.T) {
+	spool := enableControllerFailureArchive(t)
 	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
 		if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
 			return
@@ -1411,10 +1412,15 @@ func TestResponsesWebSocketAcceptsCancelAfterControlError(t *testing.T) {
 	cancelError := readResponsesWSTestEvent(t, fixture.client)
 	assert.Equal(t, "error", cancelError["type"])
 	assert.Equal(t, float64(http.StatusBadRequest), cancelError["status"])
-	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.cancel","response_id":"active"}`)))
+	require.NoError(t, fixture.client.WriteMessage(websocket.BinaryMessage, []byte(`{"type":"response.cancel","response_id":"active"}`)))
 	assert.Equal(t, "response.cancelled", readResponsesWSTestEvent(t, fixture.client)["type"])
 	fixture.closeAndWait(t)
 	assertResponsesWSAccounting(t, fixture, []int{1000})
+	report, parts := readFailureArchive(t, spool, fixture.requestID+"-ws-0")
+	require.NotEmpty(t, report.Parts)
+	assert.Equal(t, failurereport.Incoming, report.Parts[0].Direction)
+	assert.Equal(t, "media_skipped", report.Parts[0].Status)
+	assert.Empty(t, parts[failurereport.Incoming])
 }
 
 // A late error that names the previous response must not end the request

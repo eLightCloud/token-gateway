@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -51,7 +52,11 @@ import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
-import { getServerErrorMessage } from '@/lib/server-error-message'
+import {
+  getServerErrorMessage,
+  getServerErrorSources,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import {
   SettingsForm,
@@ -60,7 +65,6 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
-import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import {
   CacheFilesystemSpace,
@@ -192,7 +196,18 @@ type PerformanceStats = {
 
 export function PerformanceSection(props: Props) {
   const { t } = useTranslation()
-  const updateOption = useUpdateOption()
+  const queryClient = useQueryClient()
+  const updateOptions = useMutation({
+    mutationFn: async (options: Record<string, string>) =>
+      requireServerSuccess(
+        (await api.patch('/api/option/performance', { options })).data
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['system-options'] })
+      toast.success(t('Setting updated successfully'))
+    },
+    onError: (error) => handleServerError(error, t('Failed to update setting')),
+  })
   const [stats, setStats] = useState<PerformanceStats | null>(null)
 
   const formDefaults = useMemo(
@@ -246,22 +261,25 @@ export function PerformanceSection(props: Props) {
       return
     }
 
-    for (const key of changedKeys) {
-      try {
-        await updateOption.mutateAsync({ key, value: normalized[key] })
-      } catch (error) {
-        if (
-          key === 'performance_setting.monitor_disk_path' ||
-          key === 'performance_setting.disk_cache_path'
-        ) {
-          form.setError(key, {
-            type: 'server',
-            message: getServerErrorMessage(error),
-          })
-        }
-        void fetchStats()
-        return
+    try {
+      await updateOptions.mutateAsync(
+        Object.fromEntries(
+          changedKeys.map((key) => [key, String(normalized[key])])
+        )
+      )
+    } catch (error) {
+      const field = getServerErrorSources(error).find(
+        (source) => typeof source.field === 'string'
+      )?.field
+      const failedKey = changedKeys.find((key) => key === field)
+      if (failedKey) {
+        form.setError(failedKey, {
+          type: 'server',
+          message: getServerErrorMessage(error),
+        })
       }
+      void fetchStats()
+      return
     }
 
     baselineRef.current = normalized
@@ -338,7 +356,7 @@ export function PerformanceSection(props: Props) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={updateOptions.isPending}
           />
           {/* Disk Cache Settings */}
           <div>

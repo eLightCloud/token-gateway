@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/gin-gonic/gin"
 )
 
@@ -58,6 +59,7 @@ type AttemptResult struct {
 
 type Report struct {
 	ID          string          `json:"id"`
+	Destination string          `json:"destination,omitempty"`
 	OperationID string          `json:"operation_id,omitempty"`
 	Ended       time.Time       `json:"ended"`
 	Failed      bool            `json:"failed"`
@@ -80,14 +82,16 @@ type Capture struct {
 	root                     *destination
 	clientIn, clientOut      *Part
 	attempt, channel, budget int
-	mode                     CaptureMode
+	config                   *Settings
 	cancelled                bool
+	queriedCancelledTask     bool
 }
 
 var retained atomic.Int64
 var pending atomic.Int64
 var dropped atomic.Int64
 var admissionMisses atomic.Int64
+var storageMisses atomic.Int64
 var contentionDrops atomic.Int64
 var cancelledRequests atomic.Int64
 var recoveredRequests atomic.Int64
@@ -121,19 +125,28 @@ func reserve(counter *atomic.Int64, size, limit int64) bool {
 }
 
 func Begin(id string) *Capture {
-	root := active.Load()
-	if root == nil {
+	cfg := configured.Load()
+	if cfg == nil || !cfg.canCapture(time.Now()) || !cfg.acceptsNode(localNode()) {
 		return nil
 	}
-	cfg := configured.Load()
-	if cfg == nil || !cfg.Mode.enabled() || root.path != cfg.Directory || time.Now().Unix() > root.healthyUntil.Load() || !ValidID(id) {
+	root := active.Load()
+	if root == nil || root.path != cfg.Directory || time.Now().Unix() > root.healthyUntil.Load() {
+		if ValidID(id) {
+			storageMisses.Add(1)
+		}
+		return nil
+	}
+	if !ValidID(id) {
 		return nil
 	}
 	if !reserve(&retained, 4096, memoryLimit) {
 		admissionMisses.Add(1)
 		return nil
 	}
-	c := &Capture{report: Report{ID: id}, root: root, budget: 4096, mode: cfg.Mode}
+	c := &Capture{report: Report{ID: id}, root: root, budget: 4096, config: cfg}
+	if cfg.remote != nil {
+		c.report.Destination = cfg.remote.destinationID
+	}
 	c.clientIn = c.part(Incoming)
 	return c
 }
@@ -141,7 +154,7 @@ func Begin(id string) *Capture {
 // tryObserve drops the capture on contention. Combining chunks across an
 // unknown gap could misrepresent the text or lose the marker for a media part.
 func (c *Capture) tryObserve() bool {
-	if c == nil || c.abandoned.Load() {
+	if c == nil || c.abandoned.Load() || c.config != nil && c.config != configured.Load() {
 		return false
 	}
 	if c.state.CompareAndSwap(captureIdle, captureBusy) {
@@ -241,14 +254,17 @@ func (c *Capture) Cancelled() {
 	}
 }
 
-func (c *Capture) Task(id string, failed bool) {
+// Task records a persisted task outcome. Collection queries omit the ID.
+func (c *Capture) Task(id string, failed bool, failReason string) {
 	if !c.tryObserve() {
 		return
 	}
-	if len(id) <= 128 {
+	if id != "" && len(id) <= 128 {
 		c.report.TaskID = strings.Clone(id)
 	}
-	if failed {
+	if failed && failReason == constant.TaskCancelledFailReason {
+		c.queriedCancelledTask = true
+	} else if failed {
 		c.report.Failed = true
 		c.report.addReason("task_failed")
 	}
@@ -283,15 +299,15 @@ func (c *Capture) finish(status int, written, cancelled bool) {
 			c.report.addReason("http_error")
 		}
 	}
-	if cancelled && !c.report.Failed {
+	if (cancelled || c.queriedCancelledTask) && !c.report.Failed {
 		cancelledRequests.Add(1)
 	}
 	c.report.Ended = time.Now().UTC()
-	keep := c.report.Failed || c.mode == CaptureAll
+	keep := c.config != nil && (c.report.Failed || c.config.Mode == CaptureAll)
 	if !c.report.Failed && len(c.report.Attempts) > 1 && c.report.Attempts[0].ErrorCode != "" {
 		recoveredRequests.Add(1)
 	}
-	if keep && !c.abandoned.Load() && active.Load() == c.root && reserve(&pending, int64(c.budget), queueLimit) {
+	if keep && !c.abandoned.Load() && configured.Load() == c.config && active.Load() == c.root && reserve(&pending, int64(c.budget), queueLimit) {
 		select {
 		case queue <- c:
 			return

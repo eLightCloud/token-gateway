@@ -61,30 +61,50 @@ test('requests the original body only after the explicit action', async () => {
   }
 })
 
-test('shows a missing report inline without a global error toast', async () => {
-  const user = userEvent.setup()
-  const error = Object.assign(
-    new AxiosError('Request failed with status code 404'),
-    {
-      response: { status: 404 },
+test.each(['log details', 'search'])(
+  'retries a missing report from %s after upload',
+  async (entry) => {
+    const user = userEvent.setup()
+    const id = 'pending-upload'
+    const fromDetails = entry === 'log details'
+    const error = Object.assign(
+      new AxiosError('Request failed with status code 404'),
+      {
+        response: { status: 404 },
+      }
+    )
+    const get = vi
+      .spyOn(api, 'get')
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({ data: { id, parts: [] } })
+    const notifyError = vi.spyOn(toast, 'error')
+    const queryClient = createAppQueryClient()
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <FailureReportDialog requestId={fromDetails ? id : undefined} />
+      </QueryClientProvider>
+    )
+    try {
+      await user.click(screen.getByRole('button', { name: 'Failure report' }))
+      if (!fromDetails) {
+        await user.type(screen.getByRole('textbox', { name: 'Request ID' }), id)
+        await user.click(screen.getByRole('button', { name: 'Search' }))
+      }
+      expect(await screen.findByText('No report available')).toBeVisible()
+      expect(notifyError).not.toHaveBeenCalled()
+      await user.click(
+        screen.getByRole('button', { name: fromDetails ? 'Retry' : 'Search' })
+      )
+      expect(await screen.findByText(id)).toBeVisible()
+      expect(get.mock.calls.map(([url]) => url)).toEqual([
+        '/api/failure-reports/pending-upload',
+        '/api/failure-reports/pending-upload',
+      ])
+    } finally {
+      view.unmount()
+      queryClient.clear()
+      notifyError.mockRestore()
+      get.mockRestore()
     }
-  )
-  const get = vi.spyOn(api, 'get').mockRejectedValueOnce(error)
-  const notifyError = vi.spyOn(toast, 'error')
-  const queryClient = createAppQueryClient()
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <FailureReportDialog requestId='missing-report' />
-    </QueryClientProvider>
-  )
-  try {
-    await user.click(screen.getByRole('button', { name: 'Failure report' }))
-    expect(await screen.findByText('No report available')).toBeVisible()
-    expect(notifyError).not.toHaveBeenCalled()
-  } finally {
-    view.unmount()
-    queryClient.clear()
-    notifyError.mockRestore()
-    get.mockRestore()
   }
-})
+)

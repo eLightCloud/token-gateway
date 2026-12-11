@@ -377,7 +377,10 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
             const shouldConfigure =
               instance.info?.node?.should_configure_manually === true
             const resources = instance.info?.resources
-            const storage = resources?.storage
+            const storage =
+              resources?.storage?.total_bytes === 0
+                ? undefined
+                : resources?.storage
             const isDeletingThisInstance =
               props.isDeletingInstance &&
               props.deletingNodeName === instance.node_name

@@ -52,9 +52,9 @@ type SystemInstanceHostInfo struct {
 }
 
 type SystemInstanceResources struct {
-	CPU     SystemInstanceResourceUsage  `json:"cpu"`
-	Memory  SystemInstanceResourceUsage  `json:"memory"`
-	Storage SystemInstanceStorageMetrics `json:"storage"`
+	CPU     SystemInstanceResourceUsage   `json:"cpu"`
+	Memory  SystemInstanceResourceUsage   `json:"memory"`
+	Storage *SystemInstanceStorageMetrics `json:"storage,omitempty"`
 }
 
 type SystemInstanceResourceUsage struct {
@@ -97,10 +97,6 @@ func ReportCurrentSystemInstance() error {
 		identity.ShouldConfigureManually = true
 	}
 	systemStatus := common.GetSystemStatus()
-	diskInfo := common.DiskSpaceInfo{}
-	if sample := systemStatus.DeploymentDisk; sample.Space != nil && sample.Path == common.GetPerformanceMonitorConfig().DiskPath {
-		diskInfo = *sample.Space
-	}
 	info := SystemInstanceInfo{
 		SchemaVersion: 1,
 		Node:          identity,
@@ -123,12 +119,7 @@ func ReportCurrentSystemInstance() error {
 			Memory: SystemInstanceResourceUsage{
 				UsagePercent: systemStatus.MemoryUsage,
 			},
-			Storage: SystemInstanceStorageMetrics{
-				TotalBytes:  diskInfo.Total,
-				UsedBytes:   diskInfo.Used,
-				FreeBytes:   diskInfo.Free,
-				UsedPercent: diskInfo.UsedPercent,
-			},
+			Storage: instanceStorageMetrics(systemStatus.DeploymentDisk, common.GetPerformanceMonitorConfig()),
 		},
 		Sync: NodeSyncStates(),
 	}

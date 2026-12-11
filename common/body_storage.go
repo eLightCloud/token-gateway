@@ -2,6 +2,7 @@ package common
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -239,12 +240,18 @@ func (d *diskStorage) Seek(offset int64, whence int) (int64, error) {
 func (d *diskStorage) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	var closeErr error
 	if atomic.CompareAndSwapInt32(&d.closed, 0, 1) {
-		d.file.Close()
-		os.Remove(d.filePath)
-		ForgetDiskCacheFile(d.filePath)
+		closeErr = d.file.Close()
 	}
-	return nil
+	if d.filePath != "" {
+		if err := os.Remove(d.filePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.Join(closeErr, err)
+		}
+		ForgetDiskCacheFile(d.filePath)
+		d.filePath = ""
+	}
+	return closeErr
 }
 
 func (d *diskStorage) Bytes() ([]byte, error) {

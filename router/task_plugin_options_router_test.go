@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -149,26 +150,100 @@ func TestVideoEnhanceSettingsRequireRootOriginAndOneUseProof(t *testing.T) {
 	assert.NotContains(t, string(encoded), "not-to-be-exposed-secret")
 }
 
-func TestFailureReportAccessAndSettings(t *testing.T) {
-	type archiveDialect struct {
-		name         string
-		kind         common.DatabaseType
-		open         func() gorm.Dialector
-		versionQuery string
-	}
-	dialects := []archiveDialect{
+type settingsTestDialect struct {
+	name         string
+	kind         common.DatabaseType
+	open         func() gorm.Dialector
+	versionQuery string
+}
+
+func settingsTestDialects(t *testing.T) []settingsTestDialect {
+	t.Helper()
+	dialects := []settingsTestDialect{
 		{"sqlite", common.DatabaseTypeSQLite, func() gorm.Dialector { return sqlite.Open(filepath.Join(t.TempDir(), "reports.db")) }, "SELECT sqlite_version()"},
 	}
 	// These DSNs are for throwaway integration databases only.
 	if dsn := *failureReportMySQLTestDSN; dsn != "" {
-		dialects = append(dialects, archiveDialect{
+		dialects = append(dialects, settingsTestDialect{
 			"mysql", common.DatabaseTypeMySQL, func() gorm.Dialector { return mysql.Open(dsn) }, "SELECT VERSION()"})
 	}
 	if dsn := *failureReportPostgresTestDSN; dsn != "" {
-		dialects = append(dialects, archiveDialect{
+		dialects = append(dialects, settingsTestDialect{
 			"postgres", common.DatabaseTypePostgreSQL, func() gorm.Dialector { return postgres.Open(dsn) }, "SELECT VERSION()"})
 	}
-	for _, dialect := range dialects {
+	return dialects
+}
+
+func TestPerformanceOptionAtomicSave(t *testing.T) {
+	const enabled = "performance_setting.disk_cache_enabled"
+	for _, dialect := range settingsTestDialects(t) {
+		t.Run(dialect.name, func(t *testing.T) {
+			db, err := gorm.Open(dialect.open(), &gorm.Config{})
+			require.NoError(t, err)
+			sql, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = sql.Close() })
+			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}))
+			previousDB := model.DB
+			previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+			previousSettings := *performance_setting.GetPerformanceSetting()
+			common.OptionMapRWMutex.Lock()
+			previousOptions := common.OptionMap
+			common.OptionMap = map[string]string{}
+			common.OptionMapRWMutex.Unlock()
+			model.DB = db
+			common.SetDatabaseTypes(dialect.kind, dialect.kind)
+			t.Cleanup(func() {
+				model.DB = previousDB
+				common.SetDatabaseTypes(previousMain, previousLog)
+				common.OptionMapRWMutex.Lock()
+				common.OptionMap = previousOptions
+				*performance_setting.GetPerformanceSetting() = previousSettings
+				performance_setting.UpdateAndSync()
+				common.OptionMapRWMutex.Unlock()
+			})
+			engine := gin.New()
+			engine.PATCH("/api/option/performance", controller.UpdatePerformanceOptions)
+			save := func(on, path string) *httptest.ResponseRecorder {
+				payload, err := common.Marshal(gin.H{"options": map[string]string{enabled: on, common.DiskCachePathOption: path}})
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPatch, "/api/option/performance", strings.NewReader(string(payload)))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				return rec
+			}
+			assertSettings := func(on bool, path string) {
+				t.Helper()
+				for key, want := range map[string]string{enabled: fmt.Sprint(on), common.DiskCachePathOption: path} {
+					var row model.Option
+					require.NoError(t, db.First(&row, model.Option{Key: key}).Error)
+					assert.Equal(t, want, row.Value)
+				}
+				runtime := common.GetDiskCacheConfig()
+				assert.Equal(t, on, runtime.Enabled)
+				assert.Equal(t, path, runtime.Path)
+			}
+			oldDir, newDir := t.TempDir(), t.TempDir()
+			initial := save("false", oldDir)
+			require.Equal(t, http.StatusOK, initial.Code, initial.Body.String())
+			assertSettings(false, oldDir)
+			rejected := save("true", filepath.Join(newDir, "missing"))
+			require.Equal(t, http.StatusBadRequest, rejected.Code, rejected.Body.String())
+			assert.Contains(t, rejected.Body.String(), common.DiskCachePathOption)
+			assertSettings(false, oldDir)
+			saved := save("true", newDir)
+			require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+			assertSettings(true, newDir)
+			common.SetDiskCacheConfig(common.DiskCacheConfig{})
+			require.NoError(t, model.LoadOptionsFromDatabase())
+			assertSettings(true, newDir)
+		})
+	}
+}
+
+func TestFailureReportAccessAndSettings(t *testing.T) {
+	for _, dialect := range settingsTestDialects(t) {
 		t.Run(dialect.name, func(t *testing.T) {
 			db, err := gorm.Open(dialect.open(), &gorm.Config{})
 			require.NoError(t, err)
@@ -291,7 +366,48 @@ func TestFailureReportAccessAndSettings(t *testing.T) {
 			require.NoError(t, model.UpdateOption(failurereport.OptionKey, string(enabled)))
 			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
 			assert.Contains(t, option.Value, `"mode":"all"`)
-			require.NoError(t, model.UpdateOption(failurereport.OptionKey, strings.Replace(string(enabled), `"mode":"all"`, `"mode":"off"`, 1)))
+			off := strings.Replace(string(enabled), `"mode":"all"`, `"mode":"off"`, 1)
+			// Stop capture after the bulk scan has fetched its old snapshot but
+			// before it can publish it. Both operations use their normal entry points.
+			const afterSnapshot = "test:stop_capture_after_option_scan"
+			stopped := false
+			require.NoError(t, db.Callback().Query().After("gorm:query").Register(afterSnapshot, func(tx *gorm.DB) {
+				if _, bulk := tx.Statement.Dest.(*[]*model.Option); !bulk || stopped {
+					return
+				}
+				stopped = true
+				require.NoError(t, model.UpdateOption(failurereport.OptionKey, off))
+			}))
+			require.NoError(t, model.LoadOptionsFromDatabase())
+			require.NoError(t, db.Callback().Query().Remove(afterSnapshot))
+			require.True(t, stopped)
+			common.OptionMapRWMutex.RLock()
+			localOption := common.OptionMap[failurereport.OptionKey]
+			common.OptionMapRWMutex.RUnlock()
+			stoppedSettings, err := failurereport.ParseSettings(localOption)
+			require.NoError(t, err)
+			require.Equal(t, failurereport.CaptureOff, stoppedSettings.Mode)
+			require.GreaterOrEqual(t, stoppedSettings.OSSChangeAfter, now.Add(48*time.Hour).Unix())
+
+			next := stoppedSettings
+			next.OSS.Bucket = "replacement-fixture"
+			next.OSSChangeAfter = 1 // A client cannot override the server's deadline.
+			change, err := common.Marshal(next)
+			require.NoError(t, err)
+			require.ErrorContains(t, model.UpdateOptionsBulk(map[string]string{failurereport.OptionKey: string(change)}), "48-hour")
+			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
+			require.Equal(t, localOption, option.Value)
+			// Advance only the persisted deadline to exercise the post-retention transition.
+			stoppedSettings.OSSChangeAfter = time.Now().Add(-time.Second).Unix()
+			expired, err := common.Marshal(stoppedSettings)
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&option).Update("value", string(expired)).Error)
+			require.NoError(t, model.UpdateOption(failurereport.OptionKey, string(change)))
+			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
+			rotated, err := failurereport.ParseSettings(option.Value)
+			require.NoError(t, err)
+			assert.Equal(t, next.OSS, rotated.OSS)
+			assert.True(t, rotated.BoundSpoolOnly)
 
 			current := dir
 			for i := range 16 {

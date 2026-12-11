@@ -8,11 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -347,4 +350,114 @@ func TestDiskCacheStatsReleaseCapacityAfterExternalRemoval(t *testing.T) {
 
 	_, err = WriteDiskCacheFileString(DiskCacheTypeFile, body)
 	assert.NoError(t, err)
+}
+
+func TestBodyCacheAdmissionRechecksFilesRemovedOutsideGateway(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, MaxSizeMB: 1, Path: t.TempDir()})
+	payload := bytes.Repeat([]byte("x"), 768<<10)
+	path, err := WriteDiskCacheFile(DiskCacheTypeFile, payload)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	next, err := CreateBodyStorageFromReader(bytes.NewReader(payload), int64(len(payload)), 2<<20)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, next.Close()) })
+	assert.True(t, next.IsDisk())
+}
+
+func TestBodyCacheRemovalFailureKeepsBudgetUntilRemovalSucceeds(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, MaxSizeMB: 1, Path: t.TempDir()})
+	dir := GetDiskCacheDir()
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	// A nonempty directory gives a deterministic unlink failure, including as root.
+	path := filepath.Join(dir, "body-abcdef12-123.tmp")
+	require.NoError(t, os.Mkdir(path, 0700))
+	held := filepath.Join(path, "held")
+	file, err := os.Create(held)
+	require.NoError(t, err)
+	recordDiskCacheFile(path, 768<<10)
+	body := &diskStorage{file: file, filePath: path}
+	require.Error(t, body.Close())
+	next, err := CreateBodyStorage(make([]byte, 512<<10))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, next.Close()) })
+	assert.False(t, next.IsDisk())
+	require.NoError(t, os.Remove(held))
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, body.Close())
+	assert.Zero(t, GetDiskCacheStats().CurrentDiskUsageBytes)
+}
+
+func TestDiskCacheCleanupPreservesUnrelatedFilesOnMountedDirectory(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, MaxSizeMB: 1, Path: t.TempDir()})
+	old := time.Now().Add(-time.Hour)
+	for _, kind := range []DiskCacheType{DiskCacheTypeBody, DiskCacheTypeFile} {
+		path, err := WriteDiskCacheFileString(kind, "cached")
+		require.NoError(t, err)
+		require.NoError(t, os.Chtimes(path, old, old))
+	}
+	dir := GetDiskCacheDir()
+	for _, name := range []string{"backup.tar", "body-notes.tmp", "file-abcdef12-12.tmp.bak"} {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte("keep"), 0600))
+		require.NoError(t, os.Chtimes(path, old, old))
+	}
+	ownedLookingDir := "body-abcdef12-12.tmp"
+	require.NoError(t, os.Mkdir(filepath.Join(dir, ownedLookingDir), 0700))
+	require.NoError(t, os.Chtimes(filepath.Join(dir, ownedLookingDir), old, old))
+	fresh, err := WriteDiskCacheFileString(DiskCacheTypeBody, "fresh")
+	require.NoError(t, err)
+	require.NoError(t, CleanupOldDiskCacheFiles(5*time.Minute))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var kept []string
+	for _, entry := range entries {
+		kept = append(kept, entry.Name())
+	}
+	assert.ElementsMatch(t, []string{"backup.tar", "body-notes.tmp", "file-abcdef12-12.tmp.bak", ownedLookingDir, filepath.Base(fresh)}, kept)
+}
+
+func TestFileCacheCloseRetriesRemovalAndReleasesBudgetOnce(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	for _, outcome := range []string{"retry removes file", "file removed externally"} {
+		t.Run(outcome, func(t *testing.T) {
+			SetDiskCacheConfig(DiskCacheConfig{Enabled: true, MaxSizeMB: 1, Path: t.TempDir()})
+			const contents = "Y2FjaGU="
+			path, err := WriteDiskCacheFileString(DiskCacheTypeFile, contents)
+			require.NoError(t, err)
+			cache := types.NewDiskCachedData(path, "text/plain", 5)
+			cache.DiskSize = int64(len(contents))
+			var released int64
+			cache.OnClose = func(size int64) {
+				ForgetDiskCacheFile(path)
+				released += size
+			}
+			// A nonempty directory at the cache path makes removal fail on every platform.
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.Mkdir(path, 0700))
+			blocker := filepath.Join(path, "held")
+			require.NoError(t, os.WriteFile(blocker, nil, 0600))
+			require.Error(t, cache.Close())
+			assert.Zero(t, released)
+			assert.Equal(t, cache.DiskSize, GetDiskCacheStats().CurrentDiskUsageBytes)
+			require.NoError(t, os.Remove(blocker))
+			require.NoError(t, os.Remove(path))
+			if outcome == "retry removes file" {
+				require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
+			}
+			_, err = cache.GetBase64Data()
+			require.ErrorContains(t, err, "disk cache already closed")
+			require.NoError(t, cache.Close())
+			require.NoFileExists(t, path)
+			require.NoError(t, cache.Close())
+			assert.Equal(t, cache.DiskSize, released)
+			assert.Zero(t, GetDiskCacheStats().CurrentDiskUsageBytes)
+		})
+	}
 }

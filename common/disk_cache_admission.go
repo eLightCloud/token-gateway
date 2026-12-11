@@ -5,7 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
+	"regexp"
 	"sync"
 )
 
@@ -20,6 +20,13 @@ var cacheDirectoryUsages = struct {
 	byPath map[string]*cacheDirectoryUsage
 }{byPath: make(map[string]*cacheDirectoryUsage)}
 
+// Matches the filenames issued by createDiskCacheFile, including before directory accounting.
+var diskCacheFilename = regexp.MustCompile(`^(body|file)-[0-9a-f]{8}-[0-9]+\.tmp$`)
+
+func isDiskCacheFile(entry fs.DirEntry) bool {
+	return entry.Type().IsRegular() && diskCacheFilename.MatchString(entry.Name())
+}
+
 // The caller holds cacheDirectoryUsages. Initialize once so retained files also use the budget.
 func diskCacheUsageLocked(dir string) *cacheDirectoryUsage {
 	if usage := cacheDirectoryUsages.byPath[dir]; usage != nil {
@@ -29,8 +36,7 @@ func diskCacheUsageLocked(dir string) *cacheDirectoryUsage {
 	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".tmp") ||
-			(!strings.HasPrefix(name, "body-") && !strings.HasPrefix(name, "file-")) {
+		if !isDiskCacheFile(entry) {
 			continue
 		}
 		if info, err := entry.Info(); err == nil {
@@ -50,9 +56,17 @@ func bodyDiskCacheTarget(size int64) (string, bool) {
 		return "", false
 	}
 	dir := filepath.Join(diskCacheBasePath(config.Path), diskCacheDir)
+	budget := int64(config.MaxSizeMB) << 20
+	if size > budget {
+		return "", false
+	}
 	cacheDirectoryUsages.Lock()
 	defer cacheDirectoryUsages.Unlock()
-	return dir, size <= int64(config.MaxSizeMB)<<20-diskCacheUsageLocked(dir).stored
+	usage := diskCacheUsageLocked(dir)
+	if size > budget-usage.stored {
+		usage.forgetMissingFiles()
+	}
+	return dir, size <= budget-usage.stored
 }
 
 // reserveDiskCache reserves capacity until the write fails or is counted as a stored file.

@@ -560,7 +560,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	if realtimeResp := tryRealtimeFetch(c, originTask, isOpenAIVideoAPI, redactLegacy); len(realtimeResp) > 0 {
 		return realtimeResp, nil
 	}
-	failurereport.FromGin(c).Task(originTask.TaskID, originTask.Status == model.TaskStatusFailure)
+	failurereport.FromGin(c).Task(originTask.TaskID, originTask.Status == model.TaskStatusFailure, originTask.FailReason)
 	public, failure := service.PublicVideoTask(c, originTask)
 	if failure != nil && isOpenAIVideoAPI {
 		video := originTask.ToOpenAIVideo()
@@ -692,7 +692,7 @@ func tryRealtimeFetch(c *gin.Context, task *model.Task, isOpenAIVideoAPI, redact
 	}
 
 	// 非 OpenAI Video API: 构建自定义格式响应
-	failurereport.FromGin(c).Task(task.TaskID, task.Status == model.TaskStatusFailure)
+	failurereport.FromGin(c).Task(task.TaskID, task.Status == model.TaskStatusFailure, task.FailReason)
 	format := detectVideoFormat(body)
 	resultURL := task.GetResultURL()
 	if redactLegacy {

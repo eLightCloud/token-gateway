@@ -945,7 +945,7 @@ func executeTaskSubmissionWith(
 		diagnostics.failed("settle", "billing_error", taskErr, true)
 		return nil, taskErr
 	}
-	failurereport.From(c.Request.Context()).Task(task.TaskID, task.Status == model.TaskStatusFailure)
+	failurereport.FromGin(c).Task(task.TaskID, task.Status == model.TaskStatusFailure, task.FailReason)
 	perfmetrics.RecordImmediateTaskResult(relayInfo, result.Immediate)
 	if task.Status != model.TaskStatusFailure {
 		service.MarkRequestPolicySuccess(c, nil)

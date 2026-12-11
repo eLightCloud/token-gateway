@@ -1098,3 +1098,34 @@ func TestOperationsDiscardQueuedDiskAlertsWhenTheSelectedPathChanges(t *testing.
 	assert.Equal(t, []operationsAlert{currentDisk, cpu}, alertsForDeploymentDisk(nil, batch, "/data"))
 	assert.Equal(t, []operationsAlert{cpu}, alertsForDeploymentDisk(nil, batch, ""))
 }
+
+func TestInstanceHeartbeatReportsOnlyAvailableDeploymentDisk(t *testing.T) {
+	space := &common.DiskSpaceInfo{Total: 100, Used: 25, Free: 75, UsedPercent: 25}
+	for _, tc := range []struct {
+		name        string
+		enabled     bool
+		path        string
+		sample      common.DeploymentDisk
+		wantStorage bool
+	}{
+		{"configured", true, "/data", common.DeploymentDisk{Path: "/data", Space: space}, true},
+		{"disabled", false, "/data", common.DeploymentDisk{Path: "/data", Space: space}, false},
+		{"unconfigured", true, "", common.DeploymentDisk{}, false},
+		{"unavailable", true, "/data", common.DeploymentDisk{Path: "/data"}, false},
+		{"zero capacity", true, "/data", common.DeploymentDisk{Path: "/data", Space: &common.DiskSpaceInfo{}}, false},
+		{"path changed", true, "/data", common.DeploymentDisk{Path: "/old", Space: space}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := instanceStorageMetrics(tc.sample, common.PerformanceMonitorConfig{Enabled: tc.enabled, DiskPath: tc.path})
+			raw, err := common.Marshal(SystemInstanceResources{Storage: storage})
+			require.NoError(t, err)
+			var fields map[string]any
+			require.NoError(t, common.Unmarshal(raw, &fields))
+			if tc.wantStorage {
+				assert.Equal(t, map[string]any{"total_bytes": 100.0, "used_bytes": 25.0, "free_bytes": 75.0, "used_percent": 25.0}, fields["storage"])
+			} else {
+				assert.NotContains(t, fields, "storage")
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { formatTimestamp } from '@/lib/format'
 
 import {
   SettingsForm,
@@ -23,15 +24,19 @@ type ArchiveSettings = {
   max_mib: number
   nodes: string
   retired: string[]
+  ossChangeAfter: number
 }
 
 export function FailureReportSettings(props: { value: unknown }) {
-  const { retired, ...initial } = parseArchiveSettings(props.value)
+  const { retired, ossChangeAfter, ...initial } = parseArchiveSettings(
+    props.value
+  )
   return (
     <ArchiveForm
       key={JSON.stringify(initial)}
       initial={initial}
       retired={retired}
+      ossChangeAfter={ossChangeAfter}
     />
   )
 }
@@ -44,6 +49,7 @@ function parseArchiveSettings(value: unknown): ArchiveSettings {
     max_mib: 1024,
     nodes: '',
     retired: [],
+    ossChangeAfter: 0,
   }
   try {
     const parsed = typeof value === 'string' ? JSON.parse(value) : value
@@ -59,6 +65,10 @@ function parseArchiveSettings(value: unknown): ArchiveSettings {
     }
     return {
       mode,
+      ossChangeAfter:
+        typeof parsed.oss_change_after === 'number'
+          ? parsed.oss_change_after
+          : 0,
       oss: {
         region: typeof parsed.oss?.region === 'string' ? parsed.oss.region : '',
         endpoint:
@@ -79,14 +89,27 @@ function parseArchiveSettings(value: unknown): ArchiveSettings {
 }
 
 function ArchiveForm(props: {
-  initial: Omit<ArchiveSettings, 'retired'>
+  initial: Omit<ArchiveSettings, 'retired' | 'ossChangeAfter'>
   retired: string[]
+  ossChangeAfter: number
 }) {
   const { t } = useTranslation()
   const [values, setValues] = useState(props.initial)
   const [retiredDirectory, setRetiredDirectory] = useState('')
   const update = useUpdateOption()
   const id = useId()
+  let storageNotice = ''
+  if (props.initial.mode !== 'off') {
+    storageNotice = t('Turn off report capture before changing storage')
+  } else if (props.initial.oss.bucket && !props.ossChangeAfter) {
+    storageNotice = t(
+      'Save the current OSS settings with capture off to start the 48-hour retention period'
+    )
+  } else if (props.ossChangeAfter * 1000 > Date.now()) {
+    storageNotice = t('You can change the OSS destination after {{time}}.', {
+      time: formatTimestamp(props.ossChangeAfter),
+    })
+  }
   return (
     <SettingsSection title={t('Failure report')}>
       <p className='text-muted-foreground text-sm'>
@@ -193,8 +216,11 @@ function ArchiveForm(props: {
             </p>
           </div>
         </SettingsFormGrid>
-        <fieldset className='space-y-3'>
+        <fieldset className='space-y-3' disabled={props.initial.mode !== 'off'}>
           <legend className='text-sm font-medium'>{t('OSS storage')}</legend>
+          {storageNotice && (
+            <p className='text-muted-foreground text-xs'>{storageNotice}</p>
+          )}
           <SettingsFormGrid>
             {(
               [

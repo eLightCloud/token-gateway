@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
+import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { api } from '@/lib/api'
@@ -137,7 +138,13 @@ function ReportContents(props: { requestId?: string; at?: number }) {
           className='flex gap-2'
           onSubmit={(event) => {
             event.preventDefault()
-            setId(draft.trim())
+            const submittedId = draft.trim()
+            if (!submittedId) return
+            if (submittedId === id) {
+              void report.refetch({ cancelRefetch: false })
+            } else {
+              setId(submittedId)
+            }
           }}
         >
           <Input
@@ -152,12 +159,19 @@ function ReportContents(props: { requestId?: string; at?: number }) {
         </form>
       )}
       {report.isFetching && <p role='status'>{t('Loading...')}</p>}
-      {report.isError && (
-        <p role='status'>
-          {isAxiosError(report.error) && report.error.response?.status === 404
-            ? t('No report available')
-            : t('Failure report unavailable')}
-        </p>
+      {report.isError && !report.isFetching && (
+        <div role='status'>
+          <ErrorState
+            className='min-h-0'
+            title={
+              isAxiosError(report.error) &&
+              report.error.response?.status === 404
+                ? t('No report available')
+                : t('Failure report unavailable')
+            }
+            onRetry={() => void report.refetch({ cancelRefetch: false })}
+          />
+        </div>
       )}
       {report.data?.id && (
         <CopyButton value={report.data.id}>{report.data.id}</CopyButton>

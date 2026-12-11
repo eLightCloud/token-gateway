@@ -217,6 +217,8 @@ func LoadOptionsFromDatabase() error {
 	defer passkeyOptionMutex.Unlock()
 	exchangeRateOptionMutex.Lock()
 	defer exchangeRateOptionMutex.Unlock()
+	performanceOptionMu.Lock()
+	defer performanceOptionMu.Unlock()
 	options, err := AllOption()
 	if err != nil {
 		return err
@@ -227,8 +229,15 @@ func LoadOptionsFromDatabase() error {
 		}
 	}()
 	passkeyOptions := make(map[string]string)
+	performanceOptions := make(map[string]string)
 	resendOptions := map[string]string{"EmailProvider": "smtp", "ResendFrom": "", "ResendApiKey": ""}
 	for _, option := range options {
+		if option.Key == failurereport.OptionKey {
+			if err := reloadFailureReportOption(); err != nil {
+				return err
+			}
+			continue
+		}
 		// Vantage reads its protected record directly, outside the general option cache.
 		if strings.EqualFold(strings.TrimSpace(option.Key), VantageIntegrationOptionKey) {
 			continue
@@ -248,12 +257,17 @@ func LoadOptionsFromDatabase() error {
 			passkeyOptions[option.Key] = option.Value
 			continue
 		}
+		if strings.HasPrefix(option.Key, performanceOptionPrefix) {
+			performanceOptions[option.Key] = option.Value
+			continue
+		}
 		err := updateOptionMap(option.Key, option.Value)
 		if err != nil {
 			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
 		}
 	}
 	publishResendDeliveryOptions(resendOptions)
+	publishPerformanceOptions(performanceOptions)
 	applyPasskeyDomainOptions(passkeyOptions)
 	return nil
 }
@@ -345,10 +359,12 @@ func UpdateOption(key string, value string) error {
 	if key == failurereport.OptionKey {
 		return updateFailureReportOption(value)
 	}
-	if key == common.DeploymentDiskPathOption || key == common.DiskCachePathOption {
-		value = strings.TrimSpace(value)
-		if err := common.ValidatePerformanceDiskPath(key, value); err != nil {
-			return err
+	if strings.HasPrefix(key, performanceOptionPrefix) {
+		if key == common.DeploymentDiskPathOption || key == common.DiskCachePathOption {
+			value = strings.TrimSpace(value)
+			if err := common.ValidatePerformanceDiskPath(key, value); err != nil {
+				return err
+			}
 		}
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
@@ -399,6 +415,12 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
 	}
+	if value, ok := values[failurereport.OptionKey]; ok {
+		if len(values) != 1 {
+			return common.NewMessage("Save failure report settings separately")
+		}
+		return updateFailureReportOption(value)
+	}
 	if _, exists := values[model_visibility.VendorRegionsOption]; exists {
 		return common.NewMessage("Manage vendor regions from Vendor management")
 	}
@@ -444,6 +466,16 @@ func UpdateOptionsBulk(values map[string]string) error {
 		exchangeRateOptionMutex.Lock()
 		defer exchangeRateOptionMutex.Unlock()
 	}
+	performanceOptions := make(map[string]string)
+	for key, value := range values {
+		if strings.HasPrefix(key, performanceOptionPrefix) {
+			performanceOptions[key] = value
+		}
+	}
+	if len(performanceOptions) > 0 {
+		performanceOptionMu.Lock()
+		defer performanceOptionMu.Unlock()
+	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		for k, v := range values {
 			option := Option{Key: k}
@@ -461,7 +493,11 @@ func UpdateOptionsBulk(values map[string]string) error {
 		return err
 	}
 	BumpSyncTopic(SyncTopicOptions)
+	publishPerformanceOptions(performanceOptions)
 	for k, v := range values {
+		if _, applied := performanceOptions[k]; applied {
+			continue
+		}
 		if err := updateOptionMap(k, v); err != nil {
 			return err
 		}
@@ -805,10 +841,6 @@ func updateOptionMap(key string, value string) (err error) {
 
 // handleConfigUpdate 处理分层配置更新，返回是否已处理
 func handleConfigUpdate(key, value string) bool {
-	if key == failurereport.OptionKey {
-		failurereport.Configure(value)
-		return true
-	}
 	if key == operation_setting.ToolPriceOptionKey {
 		operation_setting.LoadToolPricesFromJSONString(value)
 		return true

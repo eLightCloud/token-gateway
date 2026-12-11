@@ -1,6 +1,7 @@
 package types
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -150,11 +151,10 @@ type CachedFileData struct {
 	ImageConfig *image.Config // 图片配置（如果是图片）
 	ImageFormat string        // 图片格式（如果是图片）
 
-	diskPath        string     // 磁盘缓存文件路径（大文件）
-	isDisk          bool       // 是否使用磁盘缓存
-	diskMu          sync.Mutex // 磁盘操作锁（保护磁盘文件的读取和删除）
-	diskClosed      bool       // 是否已关闭/清理
-	statDecremented bool       // 是否已扣减统计
+	diskPath   string     // 磁盘缓存文件路径（大文件）
+	isDisk     bool       // 是否使用磁盘缓存
+	diskMu     sync.Mutex // 磁盘操作锁（保护磁盘文件的读取和删除）
+	diskClosed bool       // 关闭后禁止读取；删除失败时保留路径供重试
 
 	OnClose func(size int64)
 }
@@ -215,18 +215,16 @@ func (c *CachedFileData) Close() error {
 	c.diskMu.Lock()
 	defer c.diskMu.Unlock()
 
-	if c.diskClosed {
+	c.diskClosed = true
+	if c.diskPath == "" {
 		return nil
 	}
-
-	c.diskClosed = true
-	if c.diskPath != "" {
-		err := os.Remove(c.diskPath)
-		if err == nil && !c.statDecremented && c.OnClose != nil {
-			c.OnClose(c.DiskSize)
-			c.statDecremented = true
-		}
+	if err := os.Remove(c.diskPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	c.diskPath = ""
+	if c.OnClose != nil {
+		c.OnClose(c.DiskSize)
 	}
 	return nil
 }

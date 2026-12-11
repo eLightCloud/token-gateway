@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	taskjsplugin "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -32,10 +33,6 @@ const (
 	taskListDefaultSize  = 20
 	maxTaskListTaskIDs   = 100
 	maxTaskListTaskIDLen = 191
-
-	// taskCancelledFailReason is written by the delete-route cancel transition
-	// and targeted by the "cancelled" status filter.
-	taskCancelledFailReason = "cancelled"
 )
 
 // taskListStatusFilter is the host query plan for one vendor status filter.
@@ -115,9 +112,13 @@ func parseTaskListQuery(c *gin.Context) (pageNum, pageSize int, query model.Task
 // native presenters receive, mirroring renderTaskPluginQuery.
 func taskPluginViewMaps(c *gin.Context, tasks []*model.Task) ([]map[string]any, error) {
 	views := make([]map[string]any, 0, len(tasks))
+	report := failurereport.FromGin(c)
 	for _, task := range tasks {
 		if task == nil || !task.ResultRetrievable() {
 			continue
+		}
+		if task.Status == model.TaskStatusFailure {
+			report.Task("", true, task.FailReason)
 		}
 		public, _ := service.PublicVideoTask(c, task)
 		view, viewErr := service.BuildTaskPluginView(public)
@@ -327,7 +328,7 @@ func cancelTaskAfterUpstream(c *gin.Context, task *model.Task) {
 	fromStatus := task.Status
 	task.Status = model.TaskStatusFailure
 	task.Progress = "100%"
-	task.FailReason = taskCancelledFailReason
+	task.FailReason = constant.TaskCancelledFailReason
 	if task.FinishTime == 0 {
 		task.FinishTime = common.GetTimestamp()
 	}
@@ -344,7 +345,7 @@ func cancelTaskAfterUpstream(c *gin.Context, task *model.Task) {
 		return
 	}
 	if task.Quota != 0 {
-		if !service.RefundTaskQuota(c.Request.Context(), task, taskCancelledFailReason) {
+		if !service.RefundTaskQuota(c.Request.Context(), task, constant.TaskCancelledFailReason) {
 			logger.LogWarn(c, fmt.Sprintf("cancel refund pending for task %s", task.TaskID))
 		}
 	}

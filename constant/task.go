@@ -1,5 +1,8 @@
 package constant
 
+// TaskCancelledFailReason identifies a customer cancellation persisted as FAILURE.
+const TaskCancelledFailReason = "cancelled"
+
 type TaskPlatform string
 
 const (

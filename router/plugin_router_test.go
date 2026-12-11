@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/failurereporttest"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/failurereport"
@@ -946,7 +948,8 @@ func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 			production[7],
 		}
 	}
-	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{kling}, authenticatedProductionHandlers)
+	listPlugin := compileRouterPlugin(t, "observed-list", "1.0.0", `[{method:"GET",path:"/vendor/jobs",type:"list",render:"native"}]`)
+	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{kling, listPlugin}, authenticatedProductionHandlers)
 	outer.Use(middleware.RequestId())
 	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)
 
@@ -961,6 +964,26 @@ func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 	assert.NotContains(t, recorder.Body.String(), "secret.example")
 
 	spool := enableFailureArchive(t)
+	for _, row := range []*model.Task{
+		{TaskID: "task_only_cancelled", UserId: 91, Platform: "observed-list", Status: model.TaskStatusFailure, FailReason: constant.TaskCancelledFailReason},
+		{TaskID: "task_actually_failed", UserId: 91, Platform: "observed-list", Status: model.TaskStatusFailure, FailReason: "upstream error"},
+	} {
+		require.NoError(t, database.Create(row).Error)
+	}
+	cancelled := performPluginRequest(outer, http.MethodGet, "/vendor/jobs?filter.status=cancelled")
+	require.Equal(t, http.StatusOK, cancelled.Code, cancelled.Body.String())
+	require.Contains(t, cancelled.Body.String(), "task_only_cancelled")
+	require.NotContains(t, cancelled.Body.String(), "task_actually_failed")
+	mixed := performPluginRequest(outer, http.MethodGet, "/vendor/jobs")
+	require.Equal(t, http.StatusOK, mixed.Code, mixed.Body.String())
+	require.Contains(t, mixed.Body.String(), "task_actually_failed")
+	require.Contains(t, mixed.Body.String(), "task_only_cancelled")
+	listReport, listBody := archivedClientResponse(t, spool, mixed.Header().Get(common.RequestIdKey))
+	assert.Equal(t, mixed.Body.String(), listBody)
+	assert.Empty(t, listReport.TaskID)
+	assert.Contains(t, listReport.Reasons, "task_failed")
+	_, _, _, err = failurereporttest.OpenSpool(spool, cancelled.Header().Get(common.RequestIdKey))
+	assert.ErrorIs(t, err, fs.ErrNotExist)
 	require.NoError(t, database.Model(&model.Task{}).Where("task_id = ?", "task_native_router").Update("status", model.TaskStatusFailure).Error)
 	failure := httptest.NewRecorder()
 	outer.ServeHTTP(failure, request.Clone(context.Background()))
@@ -1137,7 +1160,7 @@ export const meta = {
 		const migrated = Object.assign({}, route);
 		delete migrated.renderer;
 		migrated.render = route.render || route.renderer || "render";
-		if (route.type !== "query") migrated.decode = route.decode || "decode";
+		if (route.type !== "query" && route.type !== "list") migrated.decode = route.decode || "decode";
 		return migrated;
 	}),
 };

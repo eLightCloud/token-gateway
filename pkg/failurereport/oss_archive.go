@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -76,8 +77,9 @@ type archiveObjectStore interface {
 }
 
 type remoteArchive struct {
-	settings OSSSettings
-	store    archiveObjectStore
+	settings      OSSSettings
+	store         archiveObjectStore
+	destinationID string
 }
 
 func newRemoteArchive(settings OSSSettings) *remoteArchive {
@@ -86,7 +88,7 @@ func newRemoteArchive(settings OSSSettings) *remoteArchive {
 	}
 	cfg := oss.LoadDefaultConfig().WithRegion(settings.Region).WithEndpoint(settings.Endpoint).
 		WithCredentialsProvider(newECSCredentials()).WithRetryMaxAttempts(1)
-	return &remoteArchive{settings: settings, store: oss.NewClient(cfg)}
+	return &remoteArchive{settings: settings, store: oss.NewClient(cfg), destinationID: settings.destinationID()}
 }
 
 var uploadCRC = crc64.MakeTable(crc64.ECMA)
@@ -137,6 +139,7 @@ func (r *remoteArchive) open(ctx context.Context, id string) (io.ReaderAt, *Repo
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	report.Destination = ""
 	return file, report, offset, nil
 }
 
@@ -155,8 +158,11 @@ type uploadResult struct {
 	job      uploadJob
 	uploaded bool
 	failed   bool
+	corrupt  bool
 	bytes    int64
 }
+
+var errCorruptSpool = errors.New("invalid local failure report archive")
 
 func archiveEnd(file io.Reader) time.Time {
 	var prefix [8]byte
@@ -187,8 +193,11 @@ func (j uploadJob) compress(encoder *zstd.Encoder) ([]byte, int64, time.Time, er
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || info.Size() > maxArchiveSize {
-		return nil, 0, time.Time{}, ErrUnavailable
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	if info.Size() > maxArchiveSize {
+		return nil, info.Size(), time.Time{}, errCorruptSpool
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -196,19 +205,33 @@ func (j uploadJob) compress(encoder *zstd.Encoder) ([]byte, int64, time.Time, er
 		return nil, 0, time.Time{}, err
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxArchiveSize+1))
-	if err != nil || int64(len(data)) != info.Size() {
-		return nil, 0, time.Time{}, ErrUnavailable
+	if err != nil {
+		return nil, 0, time.Time{}, err
 	}
-	id, _ := strings.CutSuffix(path.Base(j.name), spoolSuffix)
+	if int64(len(data)) != info.Size() {
+		return nil, 0, time.Time{}, io.ErrUnexpectedEOF
+	}
+	id, _ := strings.CutSuffix(filepath.Base(j.name), spoolSuffix)
 	report, _, err := DecodeArchive(bytes.NewReader(data), info.Size(), id, time.Now())
+	if errors.Is(err, ErrUnavailable) {
+		return nil, info.Size(), time.Time{}, errCorruptSpool
+	}
 	if err != nil {
 		return nil, info.Size(), time.Time{}, err
+	}
+	if report.Destination != "" {
+		if report.Destination != j.remote.destinationID {
+			return nil, info.Size(), time.Time{}, errCorruptSpool
+		}
+	} else if cfg := configured.Load(); cfg != nil && cfg.BoundSpoolOnly {
+		// Unbound records predate the first migration and belong to the old OSS.
+		return nil, info.Size(), time.Time{}, errCorruptSpool
 	}
 	return encoder.EncodeAll(data, nil), info.Size(), report.Ended.Add(retention), nil
 }
 
 func (j uploadJob) put(ctx context.Context, data []byte) error {
-	id, _ := strings.CutSuffix(path.Base(j.name), spoolSuffix)
+	id, _ := strings.CutSuffix(filepath.Base(j.name), spoolSuffix)
 	result, err := j.remote.store.PutObject(ctx, &oss.PutObjectRequest{
 		Bucket: oss.Ptr(j.remote.settings.Bucket), Key: oss.Ptr(j.remote.settings.key(id)),
 		Body: bytes.NewReader(data), ContentType: oss.Ptr("application/zstd"),
@@ -236,12 +259,13 @@ func runUploads(jobs <-chan uploadJob, results chan<- uploadResult) {
 func uploadOnce(job uploadJob, encoder *zstd.Encoder, requests, bandwidth *rate.Limiter) uploadResult {
 	result := uploadResult{job: job}
 	cfg := configured.Load()
-	if cfg == nil || cfg.remote != job.remote || cfg.Directory != job.destination.path {
+	if cfg == nil || cfg.remote != job.remote || !cfg.maintainsSpool(job.destination.path) {
 		return result
 	}
 	data, size, expires, err := job.compress(encoder)
 	result.bytes = size
 	if err != nil {
+		result.corrupt = errors.Is(err, errCorruptSpool)
 		return result
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), expires)
@@ -253,7 +277,7 @@ func uploadOnce(job uploadJob, encoder *zstd.Encoder, requests, bandwidth *rate.
 		return result
 	}
 	cfg = configured.Load()
-	if cfg == nil || cfg.remote != job.remote || cfg.Directory != job.destination.path {
+	if cfg == nil || cfg.remote != job.remote || !cfg.maintainsSpool(job.destination.path) {
 		return result
 	}
 	requestCtx, stop := context.WithTimeout(ctx, 15*time.Second)

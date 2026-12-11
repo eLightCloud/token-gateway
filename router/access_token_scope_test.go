@@ -223,16 +223,21 @@ func TestDeploymentDiskPreviewRequiresRootAndOperationsRead(t *testing.T) {
 	path := filepath.VolumeName(t.TempDir()) + string(os.PathSeparator)
 	endpoint := "/api/performance/deployment_disk?path=" + url.QueryEscape(path)
 	for _, tc := range []struct {
-		name, scope string
-		role, want  int
+		name, scope                     string
+		role, previewStatus, saveStatus int
 	}{
-		{"guest", "", 0, http.StatusUnauthorized},
-		{"admin", "ops:read", common.RoleAdminUser, http.StatusForbidden},
-		{"wrong-scope", "profile:read", common.RoleRootUser, http.StatusForbidden},
-		{"root-reader", "ops:read", common.RoleRootUser, http.StatusOK},
+		{"guest", "", 0, http.StatusUnauthorized, http.StatusUnauthorized},
+		{"admin", "option:write", common.RoleAdminUser, http.StatusForbidden, http.StatusForbidden},
+		{"admin-reader", "ops:read", common.RoleAdminUser, http.StatusForbidden, http.StatusForbidden},
+		{"wrong-scope", "profile:read", common.RoleRootUser, http.StatusForbidden, http.StatusForbidden},
+		{"root-reader", "ops:read", common.RoleRootUser, http.StatusOK, http.StatusForbidden},
+		{"root-writer", "option:write", common.RoleRootUser, http.StatusForbidden, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, endpoint, nil)
+			// A valid token with write access reaches the handler's field validation.
+			save := httptest.NewRequest(http.MethodPatch, "/api/option/performance", strings.NewReader(`{"options":{"unknown":"1"}}`))
+			save.Header.Set("Content-Type", "application/json")
 			if tc.role != 0 {
 				user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
 				require.NoError(t, model.DB.Create(&user).Error)
@@ -243,13 +248,20 @@ func TestDeploymentDiskPreviewRequiresRootAndOperationsRead(t *testing.T) {
 				require.NoError(t, token.SetScopes([]string{tc.scope}))
 				require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
 				req.Header.Set("Authorization", "Bearer "+raw)
+				save.Header.Set("Authorization", "Bearer "+raw)
 			}
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, req)
-			assert.Equal(t, tc.want, recorder.Code, recorder.Body.String())
-			if tc.want == http.StatusOK {
+			assert.Equal(t, tc.previewStatus, recorder.Code, recorder.Body.String())
+			if tc.previewStatus == http.StatusOK {
 				assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
 				assert.Contains(t, recorder.Body.String(), `"total":`)
+			}
+			recorder = httptest.NewRecorder()
+			engine.ServeHTTP(recorder, save)
+			assert.Equal(t, tc.saveStatus, recorder.Code, recorder.Body.String())
+			if tc.saveStatus == http.StatusBadRequest {
+				assert.Contains(t, recorder.Body.String(), `"field":"unknown"`)
 			}
 		})
 	}

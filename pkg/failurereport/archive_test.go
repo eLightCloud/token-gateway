@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
@@ -35,12 +36,16 @@ func isolateArchiveIO(t *testing.T) {
 	t.Cleanup(func() { archiveIO, maintenanceIO = body, maintenance })
 }
 
+func testArchiveSpace(string) (used, free, inodes uint64) {
+	return 1 << 30, 7 << 30, 10000
+}
+
 func TestFailureReportCaptureAndExpiry(t *testing.T) {
 	isolateArchiveIO(t)
 	path, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	cfg := &Settings{Mode: CaptureErrors, Directory: path, MaxMiB: 4}
-	dest := &destination{path: path}
+	dest := &destination{path: path, readSpace: testArchiveSpace}
 	require.True(t, dest.maintain(cfg, true, time.Now().UTC()))
 	configured.Store(cfg)
 	active.Store(dest)
@@ -92,6 +97,7 @@ func TestFailureReportCaptureAndExpiry(t *testing.T) {
 	}
 	_, _, err = readHeaderAtStart(f, id, report.Ended.Add(retention))
 	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, f.Close())
 	assert.Equal(t, operationID, report.OperationID)
 	archiveIO = rate.NewLimiter(0, 0) // A saturated data I/O budget must still permit expiry maintenance.
 	_, _, _, err = openTestSpool(dest, operationID, report.Ended)
@@ -193,7 +199,7 @@ func TestFailureReportQuotaPausesAndKeepsUnexpiredRecords(t *testing.T) {
 	path, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	cfg := &Settings{Mode: CaptureErrors, Directory: path, MaxMiB: 1}
-	dest := &destination{path: path}
+	dest := &destination{path: path, readSpace: testArchiveSpace}
 	t.Cleanup(dest.resetDirectory)
 	root, err := dest.open(true)
 	require.NoError(t, err)
@@ -276,7 +282,8 @@ func TestFailureReportDirectoryHasOneWriter(t *testing.T) {
 	path, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	cfg := &Settings{Mode: CaptureErrors, Directory: path, MaxMiB: 1}
-	owner, other := &destination{path: path}, &destination{path: path}
+	owner := &destination{path: path, readSpace: testArchiveSpace}
+	other := &destination{path: path, readSpace: testArchiveSpace}
 	t.Cleanup(owner.resetDirectory)
 	t.Cleanup(other.resetDirectory)
 	require.True(t, owner.maintain(cfg, true, time.Now().UTC()))
@@ -293,7 +300,7 @@ func TestFailureReportSharedArchiveSeparatesNodes(t *testing.T) {
 	configured.Store(cfg)
 	t.Cleanup(func() { configured.Store(nil) })
 	for _, name := range []string{"edge-a", "edge-b", ""} {
-		d := &destination{path: path, node: name}
+		d := &destination{path: path, nodeDir: nodeDirectory(name), readSpace: testArchiveSpace}
 		t.Cleanup(d.resetDirectory)
 		now := time.Now().UTC()
 		require.True(t, d.maintain(cfg, true, now))
@@ -311,7 +318,7 @@ func TestFailureReportStorageRejectsSymlinksAndLowInodes(t *testing.T) {
 	require.NoError(t, err)
 	now := time.Now().UTC()
 	cfg := &Settings{Mode: CaptureErrors, Directory: path, MaxMiB: 8}
-	d := &destination{path: path}
+	d := &destination{path: path, readSpace: testArchiveSpace}
 	require.True(t, d.maintain(cfg, true, now))
 	configured.Store(cfg)
 	t.Cleanup(func() { configured.Store(nil); d.resetDirectory() })
@@ -336,7 +343,7 @@ func TestFailureReportQueueFullPreservesForwarding(t *testing.T) {
 	path, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	cfg := &Settings{Mode: CaptureErrors, Directory: path, MaxMiB: 8}
-	d := &destination{path: path}
+	d := &destination{path: path, readSpace: testArchiveSpace}
 	require.True(t, d.maintain(cfg, true, time.Now().UTC()))
 	configured.Store(cfg)
 	active.Store(d)
@@ -433,6 +440,7 @@ func TestFailureReportCaptureModesAndDiskWatermark(t *testing.T) {
 		mode                           CaptureMode
 		status                         int
 		cancelled, priorFailure, store bool
+		queryCancelledTask             bool
 	}{
 		{mode: CaptureOff, status: 503},
 		{mode: CaptureErrors, status: 200},
@@ -440,6 +448,9 @@ func TestFailureReportCaptureModesAndDiskWatermark(t *testing.T) {
 		{mode: CaptureErrors, status: 408, store: true},
 		{mode: CaptureErrors, status: 408, cancelled: true},
 		{mode: CaptureErrors, status: 408, cancelled: true, priorFailure: true, store: true},
+		{mode: CaptureErrors, status: 200, queryCancelledTask: true},
+		{mode: CaptureErrors, status: 200, queryCancelledTask: true, priorFailure: true, store: true},
+		{mode: CaptureErrors, status: 500, queryCancelledTask: true, store: true},
 		{mode: CaptureAll, status: 200, store: true},
 		{mode: CaptureAll, status: 503, store: true},
 	} {
@@ -450,6 +461,9 @@ func TestFailureReportCaptureModesAndDiskWatermark(t *testing.T) {
 		engine.GET("/", func(c *gin.Context) { ObserveHTTP(c, id) }, func(c *gin.Context) {
 			if tc.priorFailure {
 				FromGin(c).Failure("stream_failed")
+			}
+			if tc.queryCancelledTask {
+				FromGin(c).Task("", true, "cancelled")
 			}
 			if tc.cancelled {
 				cancel()
@@ -463,7 +477,7 @@ func TestFailureReportCaptureModesAndDiskWatermark(t *testing.T) {
 		assert.Equal(t, tc.status, out.Code)
 		if !tc.store {
 			assert.Empty(t, queue)
-			if tc.cancelled {
+			if tc.cancelled || tc.queryCancelledTask {
 				assert.Equal(t, before+1, cancelledRequests.Load())
 			}
 			continue
@@ -472,22 +486,81 @@ func TestFailureReportCaptureModesAndDiskWatermark(t *testing.T) {
 		captured := <-queue
 		pending.Add(-int64(captured.budget))
 		retained.Add(-int64(captured.budget))
-		assert.Equal(t, tc.status >= 400, captured.report.Failed)
+		assert.Equal(t, tc.status >= 400 || tc.priorFailure, captured.report.Failed)
+		if tc.queryCancelledTask {
+			assert.NotContains(t, captured.report.Reasons, "task_failed")
+		}
 	}
 	cfg.Mode = CaptureErrors
 	// A write must notice external disk growth even before the next directory scan.
 	used = 4 * volume / 5
 	r := &Report{ID: common.NewRequestId(), Ended: now, Failed: true}
+	misses := storageMisses.Load()
 	require.False(t, dest.save(cfg, r))
 	assert.Nil(t, Begin(r.ID))
+	assert.Equal(t, misses+1, storageMisses.Load())
 	assert.Zero(t, dest.files)
 	assert.False(t, dest.maintain(cfg, true, now))
+	active.Store(nil)
+	require.Nil(t, Begin(common.NewRequestId()))
+	assert.Equal(t, misses+2, storageMisses.Load())
+	cfg.Mode = CaptureOff
+	require.Nil(t, Begin(r.ID))
+	cfg.Mode, cfg.Nodes = CaptureErrors, "non-participating-node"
+	require.Nil(t, Begin(r.ID))
+	assert.Equal(t, misses+2, storageMisses.Load())
+	cfg.Nodes = ""
+	active.Store(dest)
 	used = volume / 2
 	require.True(t, dest.maintain(cfg, true, now))
 	require.True(t, dest.save(cfg, r))
 	file, _, _, err := openTestSpool(dest, r.ID, now)
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
+}
+
+func TestDisconnectedCaptureNodeStopsBeforeOSSCanChange(t *testing.T) {
+	isolateArchiveIO(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	original := Settings{Mode: CaptureErrors, Directory: dir, MaxMiB: 4, OSS: OSSSettings{
+		Region: "cn-hangzhou", Endpoint: "https://oss-cn-hangzhou-internal.aliyuncs.com", Bucket: "original-bucket",
+	}}
+	now := time.Now()
+	lastRead := now.Add(-configValidity)
+	original.Publish(lastRead)
+	snapshot := configured.Load()
+	dest := &destination{path: dir, readSpace: testArchiveSpace}
+	require.True(t, dest.maintain(snapshot, true, now))
+	active.Store(dest)
+	t.Cleanup(func() { active.Store(nil); configured.Store(nil); dest.resetDirectory() })
+
+	id := common.NewRequestId()
+	assert.Nil(t, Begin(id))
+	assert.True(t, NeedsConfigRefresh(now))
+	report := &Report{ID: id, Ended: now.UTC(), Destination: snapshot.remote.destinationID}
+	assert.False(t, dest.save(snapshot, report))
+	stopped := original
+	stopped.Mode = CaptureOff
+	require.NoError(t, stopped.ApplyStorageTransition(original, lastRead))
+	assert.GreaterOrEqual(t, stopped.OSSChangeAfter, now.Add(retention).Unix())
+
+	original.Publish(now)
+	require.NotSame(t, snapshot, configured.Load())
+	snapshot = configured.Load()
+	active.Store(dest)
+	original.Publish(now)
+	require.Same(t, snapshot, configured.Load())
+	assert.False(t, NeedsConfigRefresh(now))
+	c := Begin(id)
+	require.NotNil(t, c)
+	c.Failure("stream_failed")
+	stopped.Publish(now)
+	original.Publish(now)
+	active.Store(dest)
+	c.Finish()
+	assert.Empty(t, queue)
+	assert.True(t, dest.save(configured.Load(), report))
 }
 
 func BenchmarkFailureReportStream(b *testing.B) {
@@ -620,7 +693,7 @@ func TestFailureReportRecoversSpoolAndDeletesOnlyAfterVerifiedUpload(t *testing.
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	cfg := &Settings{Mode: CaptureErrors, Directory: dir, MaxMiB: 8}
-	writer := &destination{path: dir}
+	writer := &destination{path: dir, nodeDir: nodeDirectory("old-container-name"), readSpace: testArchiveSpace}
 	now := time.Now().UTC()
 	require.True(t, writer.maintain(cfg, true, now))
 	oldConfig := configured.Swap(cfg)
@@ -632,19 +705,40 @@ func TestFailureReportRecoversSpoolAndDeletesOnlyAfterVerifiedUpload(t *testing.
 		{Direction: Incoming, Status: "captured", MediaType: "application/json", head: body, Observed: int64(len(body))},
 	}}
 	require.True(t, writer.save(cfg, report))
-	writer.resetDirectory()
-
-	recovered := &destination{path: dir}
+	damagedID := common.NewRequestId()
+	bucket := now.Truncate(bucketWidth).Format(bucketFormat)
+	staging, err := writer.open(false)
+	require.NoError(t, err)
+	require.NoError(t, staging.WriteFile(filepath.Join(bucket, damagedID+spoolSuffix), []byte("damaged"), 0600))
+	temp := filepath.Join(bucket, common.NewRequestId()+".tmp")
+	require.NoError(t, staging.WriteFile(temp, []byte("unfinished"), 0600))
+	require.NoError(t, staging.Close())
+	// A replacement process can find the hashed directory without knowing the
+	// old hostname, but cannot recover its sensitive files while it is owned.
+	var locations []spoolLocation
+	var nodes nodeSpoolScan
+	defer nodes.close()
+	nodes.discover(dir, now, func(key spoolLocation) { locations = append(locations, key) })
+	require.Equal(t, []spoolLocation{{dir, writer.nodeDir}}, locations)
+	recovered := &destination{path: locations[0].path, nodeDir: locations[0].nodeDir}
 	t.Cleanup(recovered.resetDirectory)
 	require.False(t, recovered.maintain(cfg, false, now))
+	require.Nil(t, recovered.claim)
+	writer.resetDirectory()
+	// Retiring a directory must still drain its records to the original OSS.
+	cfg.Directory, cfg.Retired = filepath.Join(dir, "next"), []string{dir}
+	require.False(t, recovered.maintain(cfg, false, now))
+	require.NotNil(t, recovered.claim)
 	root, err := recovered.open(false)
 	require.NoError(t, err)
 	defer root.Close()
+	_, err = root.Stat(temp)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	discovered := map[string]string{}
 	recovered.uploadScan.discover(root, now, func(name string) {
 		discovered[strings.TrimSuffix(filepath.Base(name), spoolSuffix)] = name
 	})
-	require.Len(t, discovered, 2)
+	require.Len(t, discovered, 3)
 	local, err := root.Stat(discovered[id])
 	require.NoError(t, err)
 	require.Positive(t, local.Size())
@@ -695,10 +789,11 @@ func TestFailureReportRecoversSpoolAndDeletesOnlyAfterVerifiedUpload(t *testing.
 		WithUsePathStyle(true).WithCredentialsProvider(credentials.NewAnonymousCredentialsProvider()).WithRetryMaxAttempts(1))
 	remote := &remoteArchive{settings: OSSSettings{Region: "cn-hangzhou", Bucket: "fixture", Prefix: "archive"}, store: client}
 	cfg.remote = remote
-	jobs := make(chan uploadJob, 2)
+	jobs := make(chan uploadJob, 3)
 	uploads := spoolUploads{jobs: jobs, pending: make(map[spoolFile]queuedUpload)}
 	bad := spoolFile{destination: recovered, name: discovered[rejectID]}
 	good := spoolFile{destination: recovered, name: discovered[id]}
+	uploads.enqueue(spoolFile{destination: recovered, name: discovered[damagedID]}, remote)
 	uploads.enqueue(bad, remote)
 	uploads.enqueue(good, remote)
 	encoder, err := zstd.NewWriter(nil)
@@ -712,7 +807,13 @@ func TestFailureReportRecoversSpoolAndDeletesOnlyAfterVerifiedUpload(t *testing.
 		uploads.complete(result, at)
 		return result
 	}
+	corruptBefore := corruptSpools.Load()
 	result := attempt(now)
+	require.True(t, result.corrupt)
+	assert.Equal(t, corruptBefore+1, corruptSpools.Load())
+	_, err = root.Stat(discovered[damagedID])
+	require.ErrorIs(t, err, os.ErrNotExist)
+	result = attempt(now)
 	assert.Equal(t, bad, result.job.spoolFile)
 	assert.True(t, result.failed)
 	_, err = root.Stat(bad.name)
@@ -761,6 +862,110 @@ func TestFailureReportRecoversSpoolAndDeletesOnlyAfterVerifiedUpload(t *testing.
 	part.Status = "truncated"
 	_, ok = Preview(part, section())
 	assert.False(t, ok)
+}
+
+func TestFailureReportUploadsOnlyToOriginalOSSDestination(t *testing.T) {
+	isolateArchiveIO(t)
+	var objects sync.Map
+	var putCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			putCount.Add(1)
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			objects.Store(r.URL.Path, data)
+			w.Header().Set("ETag", `"stored"`)
+			w.Header().Set("x-oss-hash-crc64ecma", strconv.FormatUint(crc64.Checksum(data, uploadCRC), 10))
+		case http.MethodGet:
+			data, ok := objects.Load(r.URL.Path)
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write(data.([]byte))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+	client := oss.NewClient(oss.LoadDefaultConfig().WithRegion("cn-hangzhou").WithEndpoint(server.URL).
+		WithUsePathStyle(true).WithCredentialsProvider(credentials.NewAnonymousCredentialsProvider()).WithRetryMaxAttempts(1))
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	legacy := Settings{Mode: CaptureAll, Directory: dir, MaxMiB: 8}
+	dest := &destination{path: dir, readSpace: testArchiveSpace}
+	now := time.Now().UTC()
+	require.True(t, dest.maintain(&legacy, true, now))
+	previousCfg, previousActive := configured.Swap(&legacy), active.Swap(dest)
+	t.Cleanup(func() { configured.Store(previousCfg); active.Store(previousActive); dest.resetDirectory() })
+	// The previous archive format did not include a destination in its header.
+	unbound := &Report{ID: common.NewRequestId(), Ended: now}
+	require.True(t, dest.save(&legacy, unbound))
+
+	original := legacy
+	original.OSS = OSSSettings{Region: "cn-hangzhou", Endpoint: server.URL, Bucket: "original", Prefix: "archive"}
+	original.remote = newRemoteArchive(original.OSS)
+	original.remote.store = client
+	configured.Store(&original)
+	captureReport := func(cfg *Settings) *Report {
+		t.Helper()
+		capture := Begin(common.NewRequestId())
+		require.NotNil(t, capture)
+		capture.Finish()
+		require.NotEmpty(t, queue)
+		staged := <-queue
+		t.Cleanup(func() { retained.Add(-int64(staged.budget)); pending.Add(-int64(staged.budget)) })
+		require.Same(t, capture, staged)
+		require.True(t, dest.save(cfg, &staged.report))
+		return &staged.report
+	}
+	bound := captureReport(&original)
+
+	encoder, err := zstd.NewWriter(nil)
+	require.NoError(t, err)
+	defer encoder.Close()
+	limit := rate.NewLimiter(rate.Inf, 0)
+	upload := func(r *Report, remote *remoteArchive) uploadResult {
+		name := filepath.Join(r.Ended.Truncate(bucketWidth).Format(bucketFormat), r.ID+spoolSuffix)
+		job := uploadJob{spoolFile: spoolFile{destination: dest, name: name}, remote: remote}
+		return uploadOnce(job, encoder, limit, limit)
+	}
+	for _, r := range []*Report{unbound, bound} {
+		require.True(t, upload(r, original.remote).uploaded)
+		_, metadata, _, err := OpenRemote(t.Context(), r.ID)
+		require.NoError(t, err)
+		assert.Equal(t, r.ID, metadata.ID)
+		assert.Empty(t, metadata.Destination)
+	}
+	require.EqualValues(t, 2, putCount.Load())
+
+	disabled := original
+	disabled.Mode = CaptureOff
+	require.NoError(t, disabled.ApplyStorageTransition(original, now.Add(-72*time.Hour)))
+	next := disabled
+	next.OSS.Bucket = "replacement"
+	require.NoError(t, next.ApplyStorageTransition(disabled, now))
+	next.remote = newRemoteArchive(next.OSS)
+	next.remote.store = client
+	configured.Store(&next)
+	for _, r := range []*Report{unbound, bound} {
+		result := upload(r, next.remote)
+		assert.False(t, result.uploaded)
+		assert.True(t, result.corrupt)
+	}
+	assert.EqualValues(t, 2, putCount.Load(), "neither stale spool may issue a PUT to the new bucket")
+	next.Mode = CaptureAll
+	fresh := captureReport(&next)
+	require.True(t, upload(fresh, next.remote).uploaded)
+	_, metadata, _, err := OpenRemote(t.Context(), fresh.ID)
+	require.NoError(t, err)
+	assert.Equal(t, fresh.ID, metadata.ID)
+	assert.EqualValues(t, 3, putCount.Load())
 }
 
 func TestFailureReportECSCredentialsRequireMetadataToken(t *testing.T) {

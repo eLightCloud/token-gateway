@@ -40,12 +40,12 @@ const defaults = {
   'performance_setting.monitor_disk_path': '/srv/data',
 }
 
-function renderPerformance() {
+function renderPerformance(values = defaults) {
   const actions = document.createElement('div')
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
       <SettingsPageProvider actionsContainer={actions}>
-        <PerformanceSection defaultValues={defaults} />
+        <PerformanceSection defaultValues={values} />
       </SettingsPageProvider>
     </QueryClientProvider>
   )
@@ -118,8 +118,8 @@ it('shows a warning when the actual cache filesystem has zero free bytes', async
 it('saves the deployment path without changing the cache path', async () => {
   const user = userEvent.setup()
   vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: {} } })
-  const put = vi
-    .spyOn(api, 'put')
+  const patch = vi
+    .spyOn(api, 'patch')
     .mockResolvedValue({ data: { success: true } })
   renderPerformance()
   const field = screen.getByRole('textbox', { name: 'Deployment disk path' })
@@ -127,11 +127,44 @@ it('saves the deployment path without changing the cache path', async () => {
   await user.type(field, '/data')
   await user.click(screen.getByRole('button', { name: 'Save Changes' }))
   await waitFor(() => {
-    expect(put).toHaveBeenCalledExactlyOnceWith('/api/option/', {
-      key: 'performance_setting.monitor_disk_path',
-      value: '/data',
+    expect(patch).toHaveBeenCalledExactlyOnceWith('/api/option/performance', {
+      options: { 'performance_setting.monitor_disk_path': '/data' },
     })
   })
+})
+
+it('submits the cache switch and path together and shows the failing field', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: {} } })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const patch = vi.spyOn(api, 'patch').mockResolvedValue({
+    data: {
+      success: false,
+      field: 'performance_setting.disk_cache_path',
+      message: 'Cache directory is unavailable',
+    },
+  })
+  renderPerformance({
+    ...defaults,
+    'performance_setting.disk_cache_enabled': false,
+  })
+  await user.click(screen.getByRole('switch', { name: 'Enable Disk Cache' }))
+  const path = screen.getByRole('textbox', { name: 'Cache Directory' })
+  await user.type(path, '/unmounted')
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  expect(
+    await screen.findByText('Cache directory is unavailable')
+  ).toBeVisible()
+  expect(path).toHaveValue('/unmounted')
+  expect(patch).toHaveBeenCalledExactlyOnceWith('/api/option/performance', {
+    options: {
+      'performance_setting.disk_cache_enabled': 'true',
+      'performance_setting.disk_cache_path': '/unmounted',
+    },
+  })
+  expect(put).not.toHaveBeenCalled()
 })
 
 it('shows why a deployment path cannot be previewed and retains the active path', async () => {

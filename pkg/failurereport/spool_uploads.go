@@ -38,8 +38,10 @@ func (u spoolUploads) complete(result uploadResult, now time.Time) {
 	}
 	entry.job = result.job
 	entry.bytes = result.bytes
-	if result.uploaded || (result.failed && result.job.attempts >= maxUploadAttempts) {
-		if !result.uploaded {
+	if result.uploaded || result.corrupt || (result.failed && result.job.attempts >= maxUploadAttempts) {
+		if result.corrupt {
+			corruptSpools.Add(1)
+		} else if !result.uploaded {
 			uploadAbandoned.Add(1)
 		}
 		if file.destination.removeSpoolFile(file.name, result.bytes) {
@@ -69,7 +71,7 @@ func (u spoolUploads) retry(cfg *Settings, now time.Time) {
 			}
 			continue
 		}
-		if cfg.remote != entry.job.remote || cfg.Directory != file.destination.path {
+		if cfg.remote != entry.job.remote || !cfg.maintainsSpool(file.destination.path) {
 			delete(u.pending, file)
 			continue
 		}

@@ -48,7 +48,7 @@ func PublicVideoTask(c *gin.Context, task *model.Task) (*model.Task, *dto.Plugin
 			requestID = execution.RequestID
 		}
 		failure.Code, failure.Message = code, VideoUpstreamFailureMessage(c, code, requestID)
-	case task.FailReason == "cancelled" || task.FailReason == "expired":
+	case task.FailReason == constant.TaskCancelledFailReason || task.FailReason == "expired":
 		// The gateway records these lifecycle outcomes as fixed public values.
 		nativeStatus = task.FailReason
 		failure.Code, failure.Message = nativeStatus, nativeStatus

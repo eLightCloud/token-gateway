@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,10 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/failurereporttest"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/relay"
@@ -874,6 +878,81 @@ func TestServeTaskPluginProtocolNonStreamTaskFailureSkipsFinalHook(t *testing.T)
 	assert.Empty(t, logs)
 }
 
+func TestFailureReportTaskProtocolObservation(t *testing.T) {
+	dir := enableControllerFailureArchive(t)
+	pinned := compilePluginProtocolRetrieveEndpoint(t, "observation-report", `
+		export const protocols = {openai_responses: {
+			renderEvents: function() { return {events: [], done: false}; },
+			renderFinal: function() { return {}; }
+		}};
+	`, pluginruntime.Options{})
+	var cancelledIDs []string
+	for _, tc := range []struct {
+		name, reason, wireStatus             string
+		stream, timeout, cancelled, retrieve bool
+	}{
+		{name: "sync cancellation", wireStatus: "failed", cancelled: true},
+		{name: "stream cancellation", wireStatus: "failed", stream: true, cancelled: true},
+		{name: "retrieve cancellation", wireStatus: "failed", cancelled: true, retrieve: true},
+		{name: "sync failure", reason: "task_failed", wireStatus: "failed"},
+		{name: "stream failure", reason: "task_failed", wireStatus: "failed", stream: true},
+		{name: "sync timeout", reason: "timeout", wireStatus: "queued", timeout: true},
+		{name: "stream timeout", reason: "timeout", wireStatus: "incomplete", stream: true, timeout: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := &model.Task{TaskID: "task_observed", UserId: 71, Status: model.TaskStatusFailure}
+			if tc.cancelled {
+				task.FailReason = constant.TaskCancelledFailReason
+			}
+			deps := pluginProtocolRetrieveDeps(pinned, task, true, nil)
+			deps.submit = func(_ *gin.Context, info *relaycommon.RelayInfo) (*taskSubmissionOutcome, *dto.TaskError) {
+				return pluginProtocolTestOutcome(info, pinned.Plugin.Meta.Key, "task_observed"), nil
+			}
+			deps.loadTask = func(ctx context.Context, _ int, _ constant.TaskPlatform, taskID string) (*model.Task, bool, error) {
+				if tc.timeout {
+					<-ctx.Done()
+					return nil, false, ctx.Err()
+				}
+				return task, true, nil
+			}
+			if tc.timeout {
+				deps.observationTimeout = time.Millisecond
+			}
+			engine := gin.New()
+			engine.Use(middleware.RequestId(), middleware.ObserveFailureReport)
+			engine.POST("/v1/responses", func(c *gin.Context) {
+				setPluginProtocolTestContext(c, tc.stream, tc.stream)
+				serveTaskPluginProtocol(c, pinned, deps)
+			})
+			engine.GET("/v1/responses/:response_id", func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyUserId, task.UserId)
+				retrieveTaskPluginResponse(c, deps)
+			})
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader("{}"))
+			if tc.retrieve {
+				request = httptest.NewRequest(http.MethodGet, "/v1/responses/resp_observed", nil)
+			}
+			engine.ServeHTTP(recorder, request)
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.Contains(t, recorder.Body.String(), `"status":"`+tc.wireStatus+`"`)
+			id := recorder.Header().Get(common.RequestIdKey)
+			if tc.cancelled {
+				cancelledIDs = append(cancelledIDs, id)
+				return
+			}
+			report, parts := readFailureArchive(t, dir, id)
+			assert.Contains(t, report.Reasons, tc.reason)
+			assert.Equal(t, recorder.Body.String(), parts[failurereport.Delivered])
+		})
+	}
+	// Later failed requests have passed through the same FIFO spool worker.
+	for _, id := range cancelledIDs {
+		_, _, _, err := failurereporttest.OpenSpool(dir, id)
+		assert.ErrorIs(t, err, fs.ErrNotExist)
+	}
+}
+
 func TestServeTaskPluginProtocolStreamTaskFailureSuppressesPluginAndDatabaseDetails(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	pinned := compilePluginProtocolTestEndpoint(t, "failed-stream", `
@@ -1520,6 +1599,11 @@ func newPluginProtocolTestContext(stream, requestBodyStream bool) (*gin.Context,
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
+	setPluginProtocolTestContext(c, stream, requestBodyStream)
+	return c, recorder
+}
+
+func setPluginProtocolTestContext(c *gin.Context, stream, requestBodyStream bool) {
 	common.SetContextKey(c, constant.ContextKeyUserId, 71)
 	common.SetContextKey(c, constant.ContextKeyTokenId, 81)
 	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
@@ -1542,7 +1626,6 @@ func newPluginProtocolTestContext(stream, requestBodyStream bool) (*gin.Context,
 		Protocol: "openai_responses",
 		Stream:   stream,
 	})
-	return c, recorder
 }
 
 func pluginProtocolTestDeps() pluginProtocolBridgeDeps {

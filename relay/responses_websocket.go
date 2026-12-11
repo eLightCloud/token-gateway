@@ -79,6 +79,7 @@ type responsesWSMessage struct {
 // responsesWSControl is a client control event (response.cancel) whose
 // envelope the read loop already parsed.
 type responsesWSControl struct {
+	kind              int
 	body              []byte
 	eventID, streamID string
 }
@@ -173,7 +174,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 			}
 			queued := false
 			select {
-			case state.controls <- responsesWSControl{body: message, eventID: envelope.EventID, streamID: streamID}:
+			case state.controls <- responsesWSControl{kind: kind, body: message, eventID: envelope.EventID, streamID: streamID}:
 				queued = true
 			case <-s.ctx.Done():
 				s.stateMu.Unlock()
@@ -244,7 +245,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, kind int, m
 		s.clientWriteMu.Unlock()
 		select {
 		case control := <-state.controls:
-			state.report.Message(failurereport.Incoming, websocket.TextMessage, control.body)
+			state.report.Message(failurereport.Incoming, control.kind, control.body)
 		default:
 		}
 		if terminalSent {
@@ -663,7 +664,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				sentControl = body
 			}
 		case control := <-state.controls:
-			state.report.Message(failurereport.Incoming, websocket.TextMessage, control.body)
+			state.report.Message(failurereport.Incoming, control.kind, control.body)
 			if stopErr != nil {
 				// The response is already ending.
 				continue

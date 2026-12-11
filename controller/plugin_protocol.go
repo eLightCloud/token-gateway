@@ -426,7 +426,7 @@ func streamTaskPluginProtocol(
 		return
 	}
 	helper.SetEventStreamHeaders(c)
-	if err = writeTaskPluginProtocolEvent(c, created); err != nil {
+	if err = writeTaskPluginProtocolEvent(c, created, nil); err != nil {
 		logger.LogDebug(c, "task_plugin subsystem=protocol event=client_write_failed generation=%d plugin=%q mode=stream stage=created_event", generation, pluginKey)
 		return
 	}
@@ -517,7 +517,7 @@ func streamTaskPluginProtocol(
 			event, err := machine.FailureEvent(lastStatus)
 			if err == nil {
 				event.Response.Error = failure
-				_ = writeTaskPluginProtocolEvent(c, event)
+				_ = writeTaskPluginProtocolEvent(c, event, task)
 			}
 			return
 		}
@@ -604,7 +604,7 @@ func streamTaskPluginProtocol(
 				hookElapsed.Milliseconds(),
 			)
 			for _, event := range events {
-				if err = writeTaskPluginProtocolEvent(c, event); err != nil {
+				if err = writeTaskPluginProtocolEvent(c, event, task); err != nil {
 					logger.LogDebug(c, "task_plugin subsystem=protocol event=client_write_failed generation=%d plugin=%q mode=stream stage=event event_type=%q sequence=%d", generation, pluginKey, event.Type, event.SequenceNumber)
 					return
 				}
@@ -979,7 +979,7 @@ func retrieveTaskPluginResponse(c *gin.Context, deps pluginProtocolBridgeDeps) {
 		writeTaskPluginResponseNotFound(c, responseID, "missing")
 		return
 	}
-	failurereport.From(c.Request.Context()).Task(task.TaskID, task.Status == model.TaskStatusFailure)
+	failurereport.FromGin(c).Task(task.TaskID, task.Status == model.TaskStatusFailure, task.FailReason)
 	if !task.ResultRetrievable() {
 		writeTaskPluginResponseNotFound(c, responseID, "result_discarded")
 		return
@@ -1121,7 +1121,7 @@ func writeTaskPluginProtocolFailure(
 		logger.LogError(c, common.LogText("task protocol failure event failed: %s", err.Error()))
 		return
 	}
-	_ = writeTaskPluginProtocolEvent(c, failed)
+	_ = writeTaskPluginProtocolEvent(c, failed, nil)
 }
 
 func writeTaskPluginProtocolTimeout(
@@ -1134,7 +1134,8 @@ func writeTaskPluginProtocolTimeout(
 		logger.LogError(c, common.LogText("task protocol timeout event failed: %s", err.Error()))
 		return
 	}
-	_ = writeTaskPluginProtocolEvent(c, incomplete)
+	failurereport.FromGin(c).Failure("timeout")
+	_ = writeTaskPluginProtocolEvent(c, incomplete, nil)
 }
 
 func writeTaskPluginProtocolFailureResponse(
@@ -1143,6 +1144,7 @@ func writeTaskPluginProtocolFailureResponse(
 	taskStatus string,
 	task *model.Task,
 ) {
+	recordTaskProtocolFailure(c, task)
 	if taskStatus == string(model.TaskStatusFailure) {
 		response, err := machine.FinalResponse(nil, taskStatus)
 		if err != nil {
@@ -1176,6 +1178,7 @@ func writeTaskPluginProtocolTimeoutResponse(
 		respondPluginProtocolError(c, http.StatusInternalServerError, "task_protocol_error", "Task protocol request failed")
 		return
 	}
+	failurereport.FromGin(c).Failure("timeout")
 	c.JSON(http.StatusOK, response)
 }
 
@@ -1233,7 +1236,13 @@ func taskPluginProtocolEventsTerminal(events []dto.PluginResponsesStreamEvent) b
 	return false
 }
 
-func writeTaskPluginProtocolEvent(c *gin.Context, event dto.PluginResponsesStreamEvent) error {
+func writeTaskPluginProtocolEvent(c *gin.Context, event dto.PluginResponsesStreamEvent, task *model.Task) error {
+	switch event.Type {
+	case "response.failed":
+		recordTaskProtocolFailure(c, task)
+	case "response.incomplete":
+		failurereport.FromGin(c).Failure("stream_incomplete")
+	}
 	encoded, err := common.Marshal(event)
 	if err != nil {
 		return err

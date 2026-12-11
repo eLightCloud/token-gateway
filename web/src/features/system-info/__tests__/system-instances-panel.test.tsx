@@ -155,6 +155,35 @@ async function syncCells() {
   )
 }
 
+test('shows absent and legacy zero-capacity disk samples as unavailable', async () => {
+  const nodes = [
+    instance('no-sample', 'online'),
+    {
+      ...instance('legacy', 'stale'),
+      info: { resources: { storage: { total_bytes: 0, used_percent: 0 } } },
+    },
+    {
+      ...instance('empty-disk', 'online'),
+      info: { resources: { storage: { total_bytes: 1024, used_percent: 0 } } },
+    },
+  ]
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: { success: true, data: url.endsWith('/instances') ? nodes : sync },
+  }))
+  renderPanel()
+  const column = (await screen.findAllByRole('columnheader')).findIndex(
+    (header) => header.textContent === 'Storage'
+  )
+  for (const [name, expected] of [
+    ['no-sample', '-'],
+    ['legacy', '-'],
+    ['empty-disk', '0%'],
+  ]) {
+    const row = await screen.findByRole('row', { name: new RegExp(name) })
+    expect(within(row).getAllByRole('cell')[column]).toHaveTextContent(expected)
+  }
+})
+
 test('the sync column shows each online node as synced, updating or failed', async () => {
   renderPanel()
   const cells = await syncCells()

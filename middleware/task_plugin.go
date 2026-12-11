@@ -1548,9 +1548,9 @@ func renderTaskPluginQuery(
 		}
 		if capture != nil {
 			if !multiple {
-				capture.Task(task.TaskID, task.Status == model.TaskStatusFailure)
+				capture.Task(task.TaskID, task.Status == model.TaskStatusFailure, task.FailReason)
 			} else if task.Status == model.TaskStatusFailure {
-				capture.Failure("task_failed")
+				capture.Task("", true, task.FailReason)
 			}
 		}
 		public, _ := service.PublicVideoTask(c, task)

@@ -131,7 +131,7 @@ func CleanupOldDiskCacheFiles(maxAge time.Duration) error {
 
 	now := time.Now()
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if !isDiskCacheFile(entry) {
 			continue
 		}
 		info, err := entry.Info()
@@ -161,7 +161,7 @@ func GetDiskCacheInfo() (fileCount int, totalSize int64, err error) {
 	}
 
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if !isDiskCacheFile(entry) {
 			continue
 		}
 		info, err := entry.Info()

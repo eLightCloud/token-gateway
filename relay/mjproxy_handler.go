@@ -372,7 +372,7 @@ func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse 
 				Description: "task_no_found",
 			}
 		}
-		capture.Task(originTask.MjId, originTask.Status == "FAILURE")
+		capture.Task(originTask.MjId, originTask.Status == "FAILURE", "")
 		midjourneyTask := coverMidjourneyTaskDto(c, originTask)
 		respBody, err = common.Marshal(midjourneyTask)
 		if err != nil {

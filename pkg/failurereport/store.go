@@ -2,6 +2,7 @@ package failurereport
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -33,20 +34,24 @@ const (
 )
 
 type Settings struct {
-	Enabled       bool        `json:"enabled,omitempty"`
-	Mode          CaptureMode `json:"mode,omitempty"`
-	OSS           OSSSettings `json:"oss"`
-	Directory     string      `json:"directory"`
-	MaxMiB        int64       `json:"max_mib"`
-	Nodes         string      `json:"nodes"`
-	Retired       []string    `json:"retired,omitempty"`
-	ForgetRetired string      `json:"forget_retired,omitempty"`
-	remote        *remoteArchive
+	Enabled        bool        `json:"enabled,omitempty"`
+	Mode           CaptureMode `json:"mode,omitempty"`
+	OSS            OSSSettings `json:"oss"`
+	Directory      string      `json:"directory"`
+	MaxMiB         int64       `json:"max_mib"`
+	Nodes          string      `json:"nodes"`
+	Retired        []string    `json:"retired,omitempty"`
+	ForgetRetired  string      `json:"forget_retired,omitempty"`
+	OSSChangeAfter int64       `json:"oss_change_after,omitempty"`
+	BoundSpoolOnly bool        `json:"bound_spool_only,omitempty"`
+	remote         *remoteArchive
+	validUntil     *atomic.Int64
 }
 
 var configured atomic.Pointer[Settings]
 var uploadFailures atomic.Int64
 var uploadAbandoned atomic.Int64
+var corruptSpools atomic.Int64
 var configureMu sync.Mutex
 var active atomic.Pointer[destination]
 var wake = make(chan struct{}, 1)
@@ -97,15 +102,29 @@ func ParseSettings(value string) (Settings, error) {
 
 func Configure(value string) {
 	cfg, err := ParseSettings(value)
-	if err != nil {
-		return
+	if err == nil {
+		cfg.Publish(time.Now())
 	}
+}
+
+// Publish refreshes capture authorization from the time the primary DB read began.
+// Re-reading an unchanged option keeps the writer and its in-flight requests.
+func (cfg Settings) Publish(verifiedAt time.Time) {
 	configureMu.Lock()
 	defer configureMu.Unlock()
 	old := configured.Load()
-	if old != nil && old.Mode == cfg.Mode && old.OSS == cfg.OSS && old.Directory == cfg.Directory &&
-		old.MaxMiB == cfg.MaxMiB && old.Nodes == cfg.Nodes && slices.Equal(old.Retired, cfg.Retired) {
+	deadline := verifiedAt.Add(configValidity).UnixNano()
+	if old != nil && old.Mode == cfg.Mode && old.OSS == cfg.OSS && old.BoundSpoolOnly == cfg.BoundSpoolOnly && old.Directory == cfg.Directory &&
+		old.MaxMiB == cfg.MaxMiB && old.Nodes == cfg.Nodes && slices.Equal(old.Retired, cfg.Retired) &&
+		(old.validUntil == nil || time.Now().UnixNano() < old.validUntil.Load()) {
+		if old.validUntil != nil {
+			old.validUntil.Store(deadline)
+		}
 		return
+	}
+	if cfg.Mode.enabled() {
+		cfg.validUntil = new(atomic.Int64)
+		cfg.validUntil.Store(deadline)
 	}
 	if old != nil && old.OSS == cfg.OSS {
 		cfg.remote = old.remote
@@ -124,7 +143,7 @@ func Start() { start.Do(func() { go work() }) }
 
 type destination struct {
 	path           string
-	node           string
+	nodeDir        string
 	healthyUntil   atomic.Int64
 	bytes          int64
 	files          int
@@ -161,7 +180,7 @@ func openArchive(path string, create bool) (*os.Root, error) {
 	defer parent.Close()
 	const name = "relay-failure-reports"
 	if create {
-		if err = parent.Mkdir(name, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err = mkdirArchive(parent, name); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
 	}
@@ -173,10 +192,18 @@ func privateDirectory(root *os.Root, name string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+	if !info.IsDir() {
 		return nil, fs.ErrPermission
 	}
-	return root.OpenRoot(name)
+	dir, err := root.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkArchivePrivacy(dir, ".", info); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
 }
 
 func (d *destination) open(create bool) (*os.Root, error) {
@@ -185,9 +212,9 @@ func (d *destination) open(create bool) (*os.Root, error) {
 		return nil, err
 	}
 	defer base.Close()
-	node := nodeDirectory(d.node)
+	node := cmp.Or(d.nodeDir, "local")
 	if create {
-		if err = base.Mkdir(node, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err = mkdirArchive(base, node); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
 	}
@@ -197,8 +224,13 @@ func (d *destination) open(create bool) (*os.Root, error) {
 func work() {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	type location struct{ path, node string }
-	destinations := map[location]*destination{}
+	destinations := map[spoolLocation]*destination{}
+	nodeScans := map[string]*nodeSpoolScan{}
+	register := func(key spoolLocation) {
+		if destinations[key] == nil {
+			destinations[key] = &destination{path: key.path, nodeDir: key.nodeDir}
+		}
+	}
 	lastWarning := time.Time{}
 	lastBacklogLog := time.Time{}
 	partCounts := make(map[string]int)
@@ -208,7 +240,7 @@ func work() {
 	uploads := spoolUploads{jobs: jobs, pending: make(map[spoolFile]queuedUpload)}
 	enqueue := func(d *destination, name string) {
 		cfg := configured.Load()
-		if cfg != nil && cfg.remote != nil && cfg.Directory == d.path {
+		if cfg != nil && cfg.remote != nil && cfg.maintainsSpool(d.path) {
 			uploads.enqueue(spoolFile{destination: d, name: name}, cfg.remote)
 		}
 	}
@@ -219,21 +251,44 @@ func work() {
 		}
 		uploads.retry(cfg, time.Now())
 		node := localNode()
+		ownDir := nodeDirectory(node)
+		writer := spoolLocation{cfg.Directory, ownDir}
+		writing := cfg.Directory != "" && cfg.Mode.enabled() && cfg.acceptsNode(node)
+		if writing {
+			// Check the writer first. Backlog discovery on a retired volume must
+			// not consume its entire maintenance allowance before admission.
+			register(writer)
+			d := destinations[writer]
+			ready := d.maintain(cfg, true, time.Now().UTC())
+			if ready && configured.Load() == cfg {
+				active.Store(d)
+			} else {
+				active.CompareAndSwap(d, nil)
+			}
+			if !ready && time.Since(lastWarning) >= time.Minute {
+				common.SysLog("Failure report archive is paused because storage is unavailable or over budget")
+				lastWarning = time.Now()
+			}
+		}
+		for path, scan := range nodeScans {
+			if !cfg.maintainsSpool(path) {
+				scan.close()
+				delete(nodeScans, path)
+			}
+		}
 		for _, path := range append(slices.Clone(cfg.Retired), cfg.Directory) {
 			if path == "" {
 				continue
 			}
-			// The previous default wrote to local. Clean it under the same
-			// ownership lock while all new reports use the current node name.
-			for _, key := range []location{{path, node}, {path, ""}} {
-				if destinations[key] == nil {
-					destinations[key] = &destination{path: key.path, node: key.node}
-				}
+			register(spoolLocation{path, ownDir})
+			if nodeScans[path] == nil {
+				nodeScans[path] = &nodeSpoolScan{}
 			}
+			nodeScans[path].discover(path, time.Now(), register)
 		}
 		for key, d := range destinations {
 			path := key.path
-			if path != cfg.Directory && !slices.Contains(cfg.Retired, path) {
+			if !cfg.maintainsSpool(path) {
 				active.CompareAndSwap(d, nil)
 				d.resetDirectory()
 				for file := range uploads.pending {
@@ -244,32 +299,32 @@ func work() {
 				delete(destinations, key)
 				continue
 			}
-			isCurrent := path == cfg.Directory && cfg.Mode.enabled() && cfg.acceptsNode(node) && key.node == node
-			ready := d.maintain(cfg, isCurrent, time.Now().UTC())
-			if isCurrent && ready && configured.Load() == cfg {
-				active.Store(d)
-			} else {
+			if key != writer || !writing {
+				d.maintain(cfg, false, time.Now().UTC())
 				active.CompareAndSwap(d, nil)
 			}
-			if path == cfg.Directory && key.node == node && cfg.OSS != (OSSSettings{}) &&
+			if cfg.remote != nil &&
 				d.claim != nil && d.scanned && len(uploads.pending) < cap(jobs)/2 {
 				if root, err := d.open(false); err == nil {
 					d.uploadScan.discover(root, time.Now(), func(name string) { enqueue(d, name) })
 					_ = root.Close()
 				}
 			}
-			if isCurrent && !ready && time.Since(lastWarning) >= time.Minute {
-				common.SysLog("Failure report archive is paused because storage is unavailable or over budget")
-				lastWarning = time.Now()
+			if key.nodeDir != ownDir && d.canReleaseRecovery(cfg, uploads, time.Now()) {
+				d.resetDirectory()
+				delete(destinations, key)
 			}
 		}
 		now := time.Now()
-		if d := destinations[location{path: cfg.Directory, node: node}]; d != nil && d.files > 0 && now.Sub(lastBacklogLog) >= time.Minute {
+		if now.Sub(lastBacklogLog) >= time.Minute {
+			var files int
+			var bytes int64
+			for _, d := range destinations {
+				files += d.files
+				bytes += d.bytes
+			}
 			var oldest time.Time
 			for file := range uploads.pending {
-				if file.destination != d {
-					continue
-				}
 				bucket, err := bucketTime(filepath.Dir(file.name))
 				if err == nil && (oldest.IsZero() || bucket.Before(oldest)) {
 					oldest = bucket
@@ -279,14 +334,16 @@ func work() {
 			if !oldest.IsZero() {
 				age = now.Sub(oldest).Round(time.Second)
 			}
-			common.SysLog(fmt.Sprintf("Failure report spool: files=%d, bytes=%d, oldest upload queue bucket age=%s", d.files, d.bytes, age))
-			lastBacklogLog = now
+			if files > 0 {
+				common.SysLog(fmt.Sprintf("Failure report spool: files=%d, bytes=%d, oldest upload queue bucket age=%s", files, bytes, age))
+				lastBacklogLog = now
+			}
 		}
 		admissions, contention, failures := admissionMisses.Swap(0), contentionDrops.Swap(0), dropped.Swap(0)
 		cancelled, recovered, uploadErrors := cancelledRequests.Swap(0), recoveredRequests.Swap(0), uploadFailures.Swap(0)
-		abandoned := uploadAbandoned.Swap(0)
-		if admissions+contention+failures+cancelled+recovered+uploadErrors+abandoned > 0 || len(partCounts) > 0 {
-			common.SysLog(fmt.Sprintf("Failure reports: admission denied=%d, capture contention=%d, archives dropped=%d, client cancellations=%d, recovered retries=%d, upload failures=%d, uploads abandoned=%d, published parts=%v", admissions, contention, failures, cancelled, recovered, uploadErrors, abandoned, partCounts))
+		abandoned, corrupt, paused := uploadAbandoned.Swap(0), corruptSpools.Swap(0), storageMisses.Swap(0)
+		if admissions+contention+failures+cancelled+recovered+uploadErrors+abandoned+corrupt+paused > 0 || len(partCounts) > 0 {
+			common.SysLog(fmt.Sprintf("Failure reports: admission denied=%d, storage paused=%d, capture contention=%d, archives dropped=%d, client cancellations=%d, recovered retries=%d, upload failures=%d, uploads abandoned=%d, corrupt archives=%d, published parts=%v", admissions, paused, contention, failures, cancelled, recovered, uploadErrors, abandoned, corrupt, partCounts))
 			clear(partCounts)
 		}
 	}
@@ -300,7 +357,7 @@ func work() {
 			uploads.complete(result, time.Now())
 		case c := <-queue:
 			cfg := configured.Load()
-			if cfg == nil || active.Load() != c.root || !c.root.save(cfg, &c.report) {
+			if cfg != c.config || active.Load() != c.root || !c.root.save(cfg, &c.report) {
 				dropped.Add(1)
 			} else {
 				enqueue(c.root, filepath.Join(c.report.Ended.Truncate(bucketWidth).Format(bucketFormat), c.report.ID+spoolSuffix))
@@ -561,7 +618,11 @@ func (d *destination) sampleSpace(path string) {
 }
 
 func (d *destination) save(cfg *Settings, r *Report) bool {
-	if time.Now().Unix() > d.healthyUntil.Load() || !time.Now().Before(r.Ended.Add(retention)) {
+	now := time.Now()
+	if !cfg.canCapture(now) || now.Unix() > d.healthyUntil.Load() || !now.Before(r.Ended.Add(retention)) {
+		return false
+	}
+	if cfg.remote != nil && r.Destination != cfg.remote.destinationID {
 		return false
 	}
 	for _, p := range r.Parts {
@@ -599,7 +660,7 @@ func (d *destination) save(cfg *Settings, r *Report) bool {
 		return false
 	}
 	bucket := r.Ended.Truncate(bucketWidth).Format(bucketFormat)
-	if err = root.Mkdir(bucket, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err = mkdirArchive(root, bucket); err != nil && !errors.Is(err, fs.ErrExist) {
 		d.healthyUntil.Store(0)
 		return false
 	}
@@ -626,6 +687,11 @@ func (d *destination) save(cfg *Settings, r *Report) bool {
 			}
 		}
 	}()
+	if err = checkNewArchiveFile(file); err != nil {
+		_ = file.Close()
+		d.healthyUntil.Store(0)
+		return false
+	}
 	w := bufio.NewWriterSize(file, 32<<10)
 	_, _ = w.WriteString(magic)
 	_, _ = w.Write(binary.BigEndian.AppendUint32(nil, uint32(len(header))))
@@ -640,7 +706,7 @@ func (d *destination) save(cfg *Settings, r *Report) bool {
 	}
 	writeErr := w.Flush()
 	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil || configured.Load() != cfg || r.Expired() || dir.Rename(tmp, final) != nil {
+	if writeErr != nil || closeErr != nil || configured.Load() != cfg || !cfg.canCapture(time.Now()) || r.Expired() || dir.Rename(tmp, final) != nil {
 		d.healthyUntil.Store(0)
 		return false
 	}
@@ -696,8 +762,11 @@ func openRegular(dir *os.Root, name string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+	if !info.Mode().IsRegular() {
 		return nil, fs.ErrPermission
+	}
+	if err := checkArchivePrivacy(dir, name, info); err != nil {
+		return nil, err
 	}
 	return dir.Open(name)
 }

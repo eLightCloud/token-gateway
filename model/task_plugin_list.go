@@ -104,7 +104,7 @@ func TaskPageForPlatforms(userID int, platforms []constant.TaskPlatform, query T
 				continue
 			}
 			status := "failed"
-			if task.FailReason == "cancelled" {
+			if task.FailReason == constant.TaskCancelledFailReason {
 				status = "cancelled"
 			} else if task.FailReason == "expired" || strings.HasPrefix(task.FailReason, "任务超时") ||
 				strings.HasPrefix(task.FailReason, "Task timed out") || data.Status == "expired" {

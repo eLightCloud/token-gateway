@@ -51,8 +51,8 @@ func GetTask(c *gin.Context) {
 	if createdAt == 0 {
 		createdAt = task.SubmitTime
 	}
+	failurereport.FromGin(c).Task(task.TaskID, task.Status == model.TaskStatusFailure, task.FailReason)
 	task, _ = service.PublicVideoTask(c, task)
-	failurereport.From(c.Request.Context()).Task(task.TaskID, task.Status == model.TaskStatusFailure)
 	failReason := task.FailReason
 	if task.Status == model.TaskStatusSuccess && taskFailReasonIsLegacyResultURL(task.FailReason) {
 		failReason = ""
@@ -95,7 +95,7 @@ func GetDashboardTaskArtifacts(c *gin.Context) {
 }
 
 func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
-	failurereport.FromGin(c).Task(task.TaskID, task.Status == model.TaskStatusFailure)
+	failurereport.FromGin(c).Task(task.TaskID, task.Status == model.TaskStatusFailure, task.FailReason)
 	c.Header("Cache-Control", "private, no-store")
 	artifacts, err := projectTaskArtifacts(task)
 	if err != nil {
