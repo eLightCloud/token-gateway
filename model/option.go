@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -268,6 +269,10 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == failurereport.OptionKey {
+		_, err := failurereport.ParseSettings(value)
+		return err
+	}
 	if strings.EqualFold(strings.TrimSpace(key), organizationDigestOption) {
 		return common.NewMessage("Use the organization usage digest settings to update this option")
 	}
@@ -337,6 +342,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if key == failurereport.OptionKey {
+		return updateFailureReportOption(value)
+	}
 	if key == common.DeploymentDiskPathOption || key == common.DiskCachePathOption {
 		value = strings.TrimSpace(value)
 		if err := common.ValidatePerformanceDiskPath(key, value); err != nil {
@@ -797,6 +805,10 @@ func updateOptionMap(key string, value string) (err error) {
 
 // handleConfigUpdate 处理分层配置更新，返回是否已处理
 func handleConfigUpdate(key, value string) bool {
+	if key == failurereport.OptionKey {
+		failurereport.Configure(value)
+		return true
+	}
 	if key == operation_setting.ToolPriceOptionKey {
 		operation_setting.LoadToolPricesFromJSONString(value)
 		return true

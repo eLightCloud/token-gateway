@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
@@ -103,6 +105,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	defer func() {
 		if newAPIError != nil {
+			report := failurereport.FromGin(c)
+			if errors.Is(newAPIError, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled) {
+				report.Cancelled()
+			} else {
+				report.Failure("relay_response_error")
+			}
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
@@ -241,6 +249,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		// The request plugins' reply checks read the answer this attempt
 		// writes; without a reply instance nothing changes.
+		failurereport.FromGin(c).Attempt(retryParam.GetRetry(), channel.Id)
 		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
 		switch relayFormat {
 		case types.RelayFormatOpenAIRealtime:
@@ -253,6 +262,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			newAPIError = relayHandler(c, relayInfo)
 		}
 		finishReply()
+		attemptCode := ""
+		if newAPIError != nil {
+			attemptCode = string(newAPIError.GetErrorCode())
+		}
+		relay.EndFailureReportAttempt(failurereport.FromGin(c), relayInfo.StreamStatus, attemptCode)
 
 		if newAPIError == nil {
 			if newAPIError = settleChatBeforeSuccess(c); newAPIError != nil {
@@ -742,7 +756,13 @@ func executeTaskSubmissionWith(
 		c.Request.Body = io.NopCloser(bodyStorage)
 
 		stage = "submit"
+		failurereport.FromGin(c).Attempt(retryParam.GetRetry(), channel.Id)
 		result, taskErr = submit(c, relayInfo)
+		attemptCode := ""
+		if taskErr != nil {
+			attemptCode = cmp.Or(taskErr.Code, "task_failed")
+		}
+		relay.EndFailureReportAttempt(failurereport.FromGin(c), relayInfo.StreamStatus, attemptCode)
 		acceptedDualCharge = taskErr == nil && result != nil && strings.TrimSpace(result.UpstreamTaskID) != "" &&
 			relayInfo.TaskRelayInfo != nil && relayInfo.TaskRelayInfo.SeedanceEstimate != nil
 		if acceptedDualCharge {
@@ -925,6 +945,7 @@ func executeTaskSubmissionWith(
 		diagnostics.failed("settle", "billing_error", taskErr, true)
 		return nil, taskErr
 	}
+	failurereport.From(c.Request.Context()).Task(task.TaskID, task.Status == model.TaskStatusFailure)
 	perfmetrics.RecordImmediateTaskResult(relayInfo, result.Immediate)
 	if task.Status != model.TaskStatusFailure {
 		service.MarkRequestPolicySuccess(c, nil)

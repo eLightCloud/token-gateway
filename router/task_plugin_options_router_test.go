@@ -1,9 +1,13 @@
 package router
 
 import (
+	"encoding/binary"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,14 +16,20 @@ import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+var failureReportMySQLTestDSN = flag.String("failure-report-mysql-test-dsn", "", "DSN for a disposable MySQL test database")
+var failureReportPostgresTestDSN = flag.String("failure-report-postgres-test-dsn", "", "DSN for a disposable PostgreSQL test database")
 
 func TestGetTaskPluginOptionsAdminForbiddenRootAllowed(t *testing.T) {
 	wasMaster := common.IsMasterNode
@@ -137,4 +147,182 @@ func TestVideoEnhanceSettingsRequireRootOriginAndOneUseProof(t *testing.T) {
 	encoded, err := common.Marshal(audits)
 	require.NoError(t, err)
 	assert.NotContains(t, string(encoded), "not-to-be-exposed-secret")
+}
+
+func TestFailureReportAccessAndSettings(t *testing.T) {
+	type archiveDialect struct {
+		name         string
+		kind         common.DatabaseType
+		open         func() gorm.Dialector
+		versionQuery string
+	}
+	dialects := []archiveDialect{
+		{"sqlite", common.DatabaseTypeSQLite, func() gorm.Dialector { return sqlite.Open(filepath.Join(t.TempDir(), "reports.db")) }, "SELECT sqlite_version()"},
+	}
+	// These DSNs are for throwaway integration databases only.
+	if dsn := *failureReportMySQLTestDSN; dsn != "" {
+		dialects = append(dialects, archiveDialect{
+			"mysql", common.DatabaseTypeMySQL, func() gorm.Dialector { return mysql.Open(dsn) }, "SELECT VERSION()"})
+	}
+	if dsn := *failureReportPostgresTestDSN; dsn != "" {
+		dialects = append(dialects, archiveDialect{
+			"postgres", common.DatabaseTypePostgreSQL, func() gorm.Dialector { return postgres.Open(dsn) }, "SELECT VERSION()"})
+	}
+	for _, dialect := range dialects {
+		t.Run(dialect.name, func(t *testing.T) {
+			db, err := gorm.Open(dialect.open(), &gorm.Config{})
+			require.NoError(t, err)
+			sql, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = sql.Close() })
+			var version string
+			require.NoError(t, db.Raw(dialect.versionQuery).Scan(&version).Error)
+			t.Log(version)
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.Option{}, &model.SystemTask{}))
+			oldDB, oldLog := model.DB, model.LOG_DB
+			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+			oldSecret, redis := common.SessionSecret, common.RedisEnabled
+			common.OptionMapRWMutex.Lock()
+			oldOptions := common.OptionMap
+			common.OptionMap = map[string]string{}
+			common.OptionMapRWMutex.Unlock()
+			common.SessionSecret = "failure-report-auth-session-fixture"
+			common.RedisEnabled = false
+			model.DB, model.LOG_DB = db, db
+			common.SetDatabaseTypes(dialect.kind, dialect.kind)
+			t.Cleanup(func() {
+				model.DB, model.LOG_DB = oldDB, oldLog
+				common.SessionSecret, common.RedisEnabled = oldSecret, redis
+				common.SetDatabaseTypes(mainType, logType)
+				common.OptionMapRWMutex.Lock()
+				common.OptionMap = oldOptions
+				common.OptionMapRWMutex.Unlock()
+				failurereport.Configure(`{"enabled":false,"directory":"","max_mib":1024}`)
+			})
+			tokens := map[int]string{}
+			for _, role := range []int{common.RoleCommonUser, common.RoleAdminUser, common.RoleRootUser} {
+				suffix := common.NewRequestId()[31:]
+				user := model.User{Username: "fr-" + suffix, Password: "fixture", Role: role, Status: common.UserStatusEnabled, AuthVersion: 1, AffCode: suffix}
+				require.NoError(t, db.Create(&user).Error)
+				session := &model.UserSession{SID: "failure-sid-" + suffix, UserID: user.Id, Version: 1, UserAuthVersion: 1, Status: model.UserSessionStatusActive, RefreshHash: "failure-refresh-" + suffix, ExpiresAt: time.Now().Unix() + 3600}
+				require.NoError(t, model.CreateUserSession(session))
+				token, _, err := service.IssueAccessToken(service.AuthIdentity{UserID: user.Id, SessionID: session.SID, UserAuthVersion: 1, SessionVersion: 1})
+				require.NoError(t, err)
+				tokens[role] = token
+			}
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			config, err := common.Marshal(failurereport.Settings{Directory: dir, MaxMiB: 8})
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateOption(failurereport.OptionKey, string(config)))
+			var option model.Option
+			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
+			assert.Contains(t, option.Value, dir)
+			id := common.NewRequestId()
+			now := time.Now().UTC()
+			payload := "private report fixture"
+			report := failurereport.Report{ID: id, Ended: now, Failed: true, Parts: []*failurereport.Part{{Direction: failurereport.Delivered, Length: len(payload), Status: "captured"}}}
+			header, err := common.Marshal(report)
+			require.NoError(t, err)
+			path := filepath.Join(dir, "relay-failure-reports", "local", now.Truncate(15*time.Minute).Format("200601021504"))
+			require.NoError(t, os.MkdirAll(path, 0700))
+			data := append(binary.BigEndian.AppendUint32([]byte("FR01"), uint32(len(header))), header...)
+			data = append(data, payload...)
+			require.NoError(t, os.WriteFile(filepath.Join(path, id+".bin"), data, 0600))
+
+			engine := gin.New()
+			engine.Use(middleware.RequestId())
+			setFailureReportRouter(engine.Group("/api"))
+			call := func(token, query string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, "/api/failure-reports/"+id+query, nil)
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				return rec
+			}
+			assert.Equal(t, http.StatusUnauthorized, call("", "?part=0").Code)
+			for _, role := range []int{common.RoleCommonUser, common.RoleAdminUser} {
+				rec := call(tokens[role], "?part=0")
+				assert.Equal(t, http.StatusForbidden, rec.Code)
+				assert.NotContains(t, rec.Body.String(), payload)
+			}
+			root := tokens[common.RoleRootUser]
+			metadata := call(root, "")
+			assert.NotContains(t, metadata.Body.String(), payload)
+			assert.Equal(t, http.StatusNotFound, metadata.Code, metadata.Body.String())
+			assert.NotContains(t, metadata.Body.String(), payload)
+			view := call(root, "?part=0&raw=1")
+			assert.Equal(t, http.StatusNotFound, view.Code)
+			assert.NotContains(t, view.Body.String(), payload)
+			assert.Equal(t, "private, no-store", view.Header().Get("Cache-Control"))
+			assert.Equal(t, "nosniff", view.Header().Get("X-Content-Type-Options"))
+			var audit model.AuditLog
+			require.NoError(t, db.Where("request_id = ?", view.Header().Get(common.RequestIdKey)).First(&audit).Error)
+			assert.Equal(t, "failure_report.raw", audit.Action)
+			assert.False(t, audit.Success)
+			serialized, err := common.Marshal(audit)
+			require.NoError(t, err)
+			assert.Contains(t, string(serialized), id)
+			assert.NotContains(t, string(serialized), payload)
+
+			configBeforeEnabling := option.Value
+			linkedDir := filepath.Join(dir, "linked")
+			require.NoError(t, os.Symlink(dir, linkedDir))
+			capture := failurereport.Settings{
+				Mode: failurereport.CaptureAll, Directory: dir, MaxMiB: 8,
+				OSS: failurereport.OSSSettings{Region: "cn-hangzhou", Endpoint: "https://oss-cn-hangzhou-internal.aliyuncs.com", Bucket: "report-fixture"},
+			}
+			for _, invalid := range []struct{ path, message string }{
+				{filepath.Join(dir, "missing"), "Archive directory is unavailable on this node"},
+				{linkedDir, "Archive directory must not contain symbolic links"},
+			} {
+				capture.Directory = invalid.path
+				value, err := common.Marshal(capture)
+				require.NoError(t, err)
+				require.ErrorContains(t, model.UpdateOption(failurereport.OptionKey, string(value)), invalid.message)
+				require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
+				assert.Equal(t, configBeforeEnabling, option.Value)
+			}
+			capture.Directory = dir
+			enabled, err := common.Marshal(capture)
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateOption(failurereport.OptionKey, string(enabled)))
+			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
+			assert.Contains(t, option.Value, `"mode":"all"`)
+			require.NoError(t, model.UpdateOption(failurereport.OptionKey, strings.Replace(string(enabled), `"mode":"all"`, `"mode":"off"`, 1)))
+
+			current := dir
+			for i := range 16 {
+				current = filepath.Join(dir, fmt.Sprintf("rotation-%d", i))
+				value, err := common.Marshal(failurereport.Settings{Directory: current, MaxMiB: 8})
+				require.NoError(t, err)
+				require.NoError(t, model.UpdateOption(failurereport.OptionKey, string(value)))
+			}
+			clear := `{"directory":"","max_mib":8}`
+			require.ErrorContains(t, model.UpdateOption(failurereport.OptionKey, clear), "Too many previous failure report directories")
+			forget, err := common.Marshal(failurereport.Settings{ForgetRetired: current})
+			require.NoError(t, err)
+			require.ErrorContains(t, model.UpdateOption(failurereport.OptionKey, string(forget)), "Archive directory is not retired")
+			forgotten := filepath.Join(dir, "rotation-0")
+			forget, err = common.Marshal(failurereport.Settings{ForgetRetired: forgotten})
+			require.NoError(t, err)
+			// The database is authoritative even if another node's update
+			// has not reached this process's local settings cache.
+			common.OptionMapRWMutex.Lock()
+			common.OptionMap[failurereport.OptionKey] = string(config)
+			common.OptionMapRWMutex.Unlock()
+			require.NoError(t, model.UpdateOption(failurereport.OptionKey, string(forget)))
+			require.NoError(t, model.UpdateOption(failurereport.OptionKey, clear))
+			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
+			settings, err := failurereport.ParseSettings(option.Value)
+			require.NoError(t, err)
+			assert.Empty(t, settings.Directory)
+			assert.Empty(t, settings.ForgetRetired)
+			assert.Len(t, settings.Retired, 16)
+			assert.Contains(t, settings.Retired, current)
+			assert.NotContains(t, settings.Retired, forgotten)
+		})
+	}
 }

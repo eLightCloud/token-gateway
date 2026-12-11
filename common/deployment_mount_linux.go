@@ -35,7 +35,7 @@ func linuxDeploymentMount(mounts io.Reader, path string) (deploymentMount, error
 		}
 		point := unescape.Replace(fields[4])
 		if len(point) >= len(mount.point) && (point == "/" || path == point || strings.HasPrefix(path, point+"/")) {
-			mount = deploymentMount{point: point, kind: kind, id: fields[0]}
+			mount = deploymentMount{point: point, kind: kind, id: fields[0], filesystem: fields[2]}
 		}
 	}
 	if err := scanner.Err(); err != nil {

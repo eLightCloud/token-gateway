@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/gin-gonic/gin"
 )
@@ -347,6 +348,13 @@ func (b *pluginGenerationBuilder) buildInnerEngine(generation *jsplugin.RoutingG
 		return nil, "", err
 	}
 	engine.Use(importPluginDispatchState())
+	engine.Use(func(c *gin.Context) {
+		if c.FullPath() == "" {
+			c.Next()
+			return
+		}
+		middleware.ObserveFailureReport(c)
+	})
 	engine.Use(pluginRouteRecovery())
 	engine.Use(middleware.BodyStorageCleanup())
 	engine.NoMethod(func(c *gin.Context) {
@@ -405,6 +413,7 @@ func pluginRouteRecovery() gin.HandlerFunc {
 			if recover() == nil {
 				return
 			}
+			failurereport.FromGin(c).Failure("gateway_panic")
 			common.SysError(common.LogText("panic recovered in plugin route"))
 			if pinnedValue, exists := c.Get(jsplugin.ContextKeyPinnedRoute); exists {
 				if pinned, ok := pinnedValue.(jsplugin.PinnedRoute); ok && pinned.Plugin != nil && pinned.Generation != nil {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,11 +20,15 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/failurereporttest"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -74,6 +79,13 @@ func TestChatReceiptPreservesFlushErrors(t *testing.T) {
 
 func TestChatRelayReceipt(t *testing.T) {
 	require.NoError(t, i18n.Init())
+	// This fixture swaps Redis globals. Keep the unrelated metrics worker
+	// from reading them after the request has finished.
+	metricsEnabled := perf_metrics_setting.GetSetting().Enabled
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"perf_metrics_setting.enabled": "false"}))
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"perf_metrics_setting.enabled": strconv.FormatBool(metricsEnabled)}))
+	})
 	dsn := os.Getenv("RELAY_RECEIPT_TEST_DSN")
 	if dsn != "" {
 		require.Regexp(t, `^(postgres://[^@]+@127\.0\.0\.1:[0-9]+|[^@]+@tcp\(127\.0\.0\.1:[0-9]+\))/relay_receipt_test_[a-z_0-9]+(\?.*)?$`, dsn)
@@ -155,6 +167,7 @@ func TestChatRelayReceipt(t *testing.T) {
 	var upstreamCalls atomic.Int32
 	var leakedKey atomic.Bool
 	firstEntered := make(chan struct{})
+	streamRelease := make(chan struct{}, 2)
 	releaseFirst := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Idempotency-Key") != "" {
@@ -167,6 +180,15 @@ func TestChatRelayReceipt(t *testing.T) {
 		input, _ := io.ReadAll(r.Body)
 		if bytes.Contains(input, []byte(`"stream":true`)) {
 			w.Header().Set("Content-Type", "text/event-stream")
+			if bytes.Contains(input, []byte("flush fixture")) {
+				_, _ = io.WriteString(w, chunk+chunk)
+				w.(http.Flusher).Flush()
+				select {
+				case <-streamRelease:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			if bytes.Contains(input, []byte("large reply")) {
 				largeChunk := strings.Replace(chunk, "test reply", strings.Repeat("x", 256<<10), 1)
 				for range 17 {
@@ -208,8 +230,24 @@ func TestChatRelayReceipt(t *testing.T) {
 		Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-4o-mini", BaseURL: &upstream.URL, HeaderOverride: &headers}
 	require.NoError(t, channel.Insert())
 
+	var rejectReplayBody, rejectSettlement atomic.Bool
+	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register("test:reject_replay_body", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*model.RelayOperation); !ok || !rejectReplayBody.Load() {
+			return
+		}
+		values, _ := tx.Statement.Dest.(map[string]any)
+		if body, _ := values["result"].([]byte); len(body) > 0 {
+			_ = tx.AddError(errors.New("fixture rejects replay body"))
+		}
+	}))
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("test:reject_settlement", func(tx *gorm.DB) {
+		if journal, ok := tx.Statement.Dest.(*model.TaskSettlementJournal); ok && rejectSettlement.Load() && journal.Operation == model.TaskSettlementOperationSettle {
+			_ = tx.AddError(fmt.Errorf("fixture rejects settlement"))
+		}
+	}))
+
 	engine := gin.New()
-	engine.Use(middleware.RequestId())
+	engine.Use(middleware.PanicRecover(), middleware.RequestId())
 	SetRelayRouter(engine)
 	call := func(token model.Token, key, payload string) *chatReceiptRecorder {
 		recorder := &chatReceiptRecorder{ResponseRecorder: httptest.NewRecorder()}
@@ -229,6 +267,7 @@ func TestChatRelayReceipt(t *testing.T) {
 		return recorder
 	}
 
+	spool := enableFailureArchive(t)
 	original := make(chan *chatReceiptRecorder, 1)
 	go func() { original <- call(firstToken, "same-key", request) }()
 	select {
@@ -317,15 +356,7 @@ func TestChatRelayReceipt(t *testing.T) {
 		})
 	}
 
-	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register("test:reject_replay_body", func(tx *gorm.DB) {
-		if _, ok := tx.Statement.Model.(*model.RelayOperation); !ok {
-			return
-		}
-		values, _ := tx.Statement.Dest.(map[string]any)
-		if body, _ := values["result"].([]byte); len(body) > 0 {
-			_ = tx.AddError(errors.New("fixture rejects replay body"))
-		}
-	}))
+	rejectReplayBody.Store(true)
 	noReplay := call(firstToken, "no-replay-body", request)
 	require.Equal(t, http.StatusOK, noReplay.Code, noReplay.Body.String())
 	assert.Equal(t, first.Body.String(), noReplay.Body.String())
@@ -335,13 +366,18 @@ func TestChatRelayReceipt(t *testing.T) {
 	missingReplay := call(firstToken, "no-replay-body", request)
 	assert.Equal(t, http.StatusConflict, missingReplay.Code)
 	assert.Contains(t, missingReplay.Body.String(), "idempotency_response_unavailable")
-	require.NoError(t, model.DB.Callback().Update().Remove("test:reject_replay_body"))
+	for _, conflict := range []*chatReceiptRecorder{pending, missingReplay} {
+		id := conflict.Header().Get("X-Oneapi-Attempt-Id")
+		require.NotEmpty(t, id)
+		assert.NotEqual(t, conflict.Header().Get(common.RequestIdKey), id)
+		_, archived := archivedClientResponse(t, spool, id)
+		assert.Equal(t, conflict.Body.String(), archived)
+		_, _, _, err := failurereporttest.OpenSpool(spool, conflict.Header().Get(common.RequestIdKey))
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	}
+	rejectReplayBody.Store(false)
 
-	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("test:reject_settlement", func(tx *gorm.DB) {
-		if journal, ok := tx.Statement.Dest.(*model.TaskSettlementJournal); ok && journal.Operation == model.TaskSettlementOperationSettle {
-			_ = tx.AddError(fmt.Errorf("fixture rejects settlement"))
-		}
-	}))
+	rejectSettlement.Store(true)
 	failed := call(firstToken, "fault-key", request)
 	require.Equal(t, http.StatusServiceUnavailable, failed.Code)
 	assert.NotContains(t, failed.Body.String(), "test reply")
@@ -400,4 +436,121 @@ func TestChatRelayReceipt(t *testing.T) {
 	var operation model.RelayOperation
 	require.NoError(t, model.DB.First(&operation, "request_id = ?", first.Header().Get(common.RequestIdKey)).Error)
 	assert.NotContains(t, string(operation.Result), "test reply")
+
+	report, body := archivedClientResponse(t, spool, failed.Header().Get(common.RequestIdKey))
+	assert.Equal(t, failed.Body.String(), body)
+	for _, part := range report.Parts {
+		if part.Direction == failurereport.Delivered {
+			assert.Equal(t, http.StatusServiceUnavailable, part.HTTPStatus)
+		}
+	}
+	_, body = archivedClientResponse(t, spool, failedStream.Header().Get(common.RequestIdKey))
+	assert.Equal(t, failedStream.Body.String(), body)
+	rejectSettlement.Store(false)
+	jsonSuccess := call(secondToken, "", request)
+	assert.Equal(t, first.Code, jsonSuccess.Code)
+	assert.Equal(t, first.Body.String(), jsonSuccess.Body.String())
+	_, _, _, err := failurereporttest.OpenSpool(spool, jsonSuccess.Header().Get(common.RequestIdKey))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+
+	gateway := httptest.NewServer(engine)
+	defer gateway.Close()
+	readStream := func() (string, string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway.URL+"/v1/chat/completions",
+			strings.NewReader(strings.Replace(streamRequest, "hello", "flush fixture", 1)))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer sk-"+secondToken.Key)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := gateway.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		prefix := make([]byte, len("data: "))
+		_, err = io.ReadFull(resp.Body, prefix)
+		require.NoError(t, err, "the first event must arrive while upstream still waits")
+		streamRelease <- struct{}{}
+		rest, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return string(prefix) + string(rest), resp.Header.Get(common.RequestIdKey)
+	}
+	got, successID := readStream()
+	assert.Contains(t, got, "data: [DONE]")
+	_, _, _, err = failurereporttest.OpenSpool(spool, successID)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	failurereport.Configure(`{"enabled":false}`)
+	baseline, _ := readStream()
+	assert.Equal(t, baseline, got)
+}
+
+func enableFailureArchive(t *testing.T) string {
+	t.Helper()
+	path, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	config, err := common.Marshal(failurereport.Settings{Enabled: true, Directory: path, MaxMiB: 16})
+	require.NoError(t, err)
+	failurereport.Start()
+	failurereport.Configure(string(config))
+	t.Cleanup(func() { failurereport.Configure(`{"enabled":false}`) })
+	require.Eventually(t, func() bool {
+		report := failurereport.Begin(common.NewRequestId())
+		if report == nil {
+			return false
+		}
+		report.Finish()
+		return true
+	}, 5*time.Second, 10*time.Millisecond)
+	return path
+}
+
+func archivedClientResponse(t *testing.T, dir, id string) (*failurereport.Report, string) {
+	t.Helper()
+	var report *failurereport.Report
+	var body string
+	require.Eventually(t, func() bool {
+		file, result, offset, err := failurereporttest.OpenSpool(dir, id)
+		if err != nil {
+			return false
+		}
+		defer file.Close()
+		report = result
+		for _, part := range result.Parts {
+			if part.Direction != failurereport.Delivered {
+				continue
+			}
+			raw, err := io.ReadAll(io.NewSectionReader(file, offset+part.Offset, int64(part.Length)))
+			body = string(raw)
+			return err == nil
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+	return report, body
+}
+
+func TestFailureReportRecordsRecoveryResponse(t *testing.T) {
+	spool := enableFailureArchive(t)
+	engine := gin.New()
+	engine.Use(middleware.PanicRecover(), middleware.RequestId())
+	engine.POST("/fixture", middleware.RouteTag("relay"), func(c *gin.Context) {
+		_, _ = io.ReadAll(c.Request.Body)
+		panic("recovery fixture")
+	})
+	for _, route := range []string{"/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations", "/v1/realtime"} {
+		engine.Any(route, middleware.RouteTag("relay"), func(c *gin.Context) {
+			assert.Nil(t, failurereport.FromGin(c))
+			c.String(http.StatusBadRequest, "fixture error")
+		})
+	}
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/fixture", strings.NewReader("input")))
+	require.Equal(t, http.StatusInternalServerError, recorder.Code)
+	report, body := archivedClientResponse(t, spool, recorder.Header().Get(common.RequestIdKey))
+	assert.Equal(t, recorder.Body.String(), body)
+	assert.Contains(t, report.Reasons, "gateway_panic")
+	for _, route := range []string{"/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations", "/v1/realtime"} {
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, route, nil))
+		assert.Equal(t, http.StatusBadRequest, recorder.Code, route)
+	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
 	taskjsplugin "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
@@ -978,6 +979,7 @@ func retrieveTaskPluginResponse(c *gin.Context, deps pluginProtocolBridgeDeps) {
 		writeTaskPluginResponseNotFound(c, responseID, "missing")
 		return
 	}
+	failurereport.From(c.Request.Context()).Task(task.TaskID, task.Status == model.TaskStatusFailure)
 	if !task.ResultRetrievable() {
 		writeTaskPluginResponseNotFound(c, responseID, "result_discarded")
 		return

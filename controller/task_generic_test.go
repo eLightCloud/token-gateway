@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -110,6 +111,25 @@ func TestGetTaskArtifactsReturnsEmptyForLegacyTask(t *testing.T) {
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 	assert.Equal(t, task.TaskID, response.TaskID)
 	assert.Empty(t, response.Artifacts)
+}
+
+func TestFailedTaskArtifactListArchivesSuccessfulHTTPResponse(t *testing.T) {
+	spool := enableControllerFailureArchive(t)
+	task := setupGenericTaskTest(t)
+	require.NoError(t, model.DB.Model(task).Update("status", model.TaskStatusFailure).Error)
+	engine := gin.New()
+	engine.Use(middleware.RequestId(), middleware.ObserveFailureReport)
+	engine.GET("/v1/tasks/:key/artifacts", func(c *gin.Context) {
+		c.Set("id", task.UserId)
+		GetTaskArtifacts(c)
+	})
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/tasks/"+task.TaskID+"/artifacts", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	report, parts := readFailureArchive(t, spool, response.Header().Get(common.RequestIdKey))
+	assert.Contains(t, report.Reasons, "task_failed")
+	assert.Equal(t, task.TaskID, report.TaskID)
+	assert.Equal(t, response.Body.String(), parts[failurereport.Delivered])
 }
 
 func TestTaskArtifactAuthorizationKeepsForeignTasksHidden(t *testing.T) {
@@ -490,6 +510,7 @@ func TestDisabledArtifactStorePreservesPluginUpstreamContent(t *testing.T) {
 // hailuo looks the MiniMax download link up with utils.fetch; the signed OSS
 // link then gets a plain GET without the channel key, even for HEAD clients.
 func TestTaskArtifactContentFollowsHailuoRetrieveLink(t *testing.T) {
+	spool := enableControllerFailureArchive(t)
 	task := setupGenericTaskTest(t)
 	var mu sync.Mutex
 	var ossRequests []string
@@ -536,18 +557,21 @@ func TestTaskArtifactContentFollowsHailuoRetrieveLink(t *testing.T) {
 	task.PrivateData.Execution = &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{
 		Key: "hailuo", Name: "Hailuo", Version: "1.2.0", APIVersion: 1,
 	}}
+	engine := gin.New()
+	engine.Use(middleware.RequestId(), middleware.ObserveFailureReport)
+	engine.Any("/v1/tasks/:key/artifacts/:artifact_key/content", func(c *gin.Context) {
+		c.Set("id", 7)
+		TaskArtifactContent(c)
+	})
 	request := func(method, fileID string) *httptest.ResponseRecorder {
 		task.SetData(map[string]any{"file_id": fileID})
 		require.NoError(t, model.DB.Save(task).Error)
 		recorder := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(recorder)
-		c.Set("id", 7)
-		c.Params = gin.Params{{Key: "key", Value: task.TaskID}, {Key: "artifact_key", Value: "video"}}
-		c.Request = httptest.NewRequest(method, "/v1/tasks/"+task.TaskID+"/artifacts/video/content", nil)
+		req := httptest.NewRequest(method, "/v1/tasks/"+task.TaskID+"/artifacts/video/content", nil)
 		if method == http.MethodGet {
-			c.Request.Header.Set("Range", "bytes=0-3")
+			req.Header.Set("Range", "bytes=0-3")
 		}
-		TaskArtifactContent(c)
+		engine.ServeHTTP(recorder, req)
 		return recorder
 	}
 
@@ -564,6 +588,9 @@ func TestTaskArtifactContentFollowsHailuoRetrieveLink(t *testing.T) {
 	failed := request(http.MethodGet, "login-fail")
 	assert.Equal(t, http.StatusInternalServerError, failed.Code)
 	assert.Contains(t, failed.Body.String(), "artifact_plugin_error")
+
+	_, parts := readFailureArchive(t, spool, failed.Header().Get(common.RequestIdKey))
+	assert.Equal(t, failed.Body.String(), parts[failurereport.Delivered])
 
 	mu.Lock()
 	defer mu.Unlock()

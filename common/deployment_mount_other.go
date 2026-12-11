@@ -21,7 +21,7 @@ func deploymentMountAt(path string) (deploymentMount, error) {
 		relative, err := filepath.Rel(partition.Mountpoint, path)
 		if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) &&
 			len(partition.Mountpoint) >= len(mount.point) {
-			mount = deploymentMount{point: partition.Mountpoint, kind: partition.Fstype, id: partition.Device}
+			mount = deploymentMount{point: partition.Mountpoint, kind: partition.Fstype, id: partition.Device, filesystem: partition.Device}
 		}
 	}
 	return mount, nil

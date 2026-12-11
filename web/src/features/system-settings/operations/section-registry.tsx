@@ -20,6 +20,7 @@ import { SystemBehaviorSection } from '../general/system-behavior-section'
 import { EmailSettingsSection } from '../integrations/email-settings-section'
 import { MonitoringSettingsSection } from '../integrations/monitoring-settings-section'
 import { WorkerSettingsSection } from '../integrations/worker-settings-section'
+import { FailureReportSettings } from '../maintenance/failure-report-settings'
 import { LogSettingsSection } from '../maintenance/log-settings-section'
 import { PerformanceSection } from '../maintenance/performance-section'
 import { UpdateCheckerSection } from '../maintenance/update-checker-section'
@@ -106,17 +107,22 @@ const OPERATIONS_SECTIONS = [
     id: 'logs',
     titleKey: 'Log Maintenance',
     build: (settings: OperationsSettings) => (
-      <LogSettingsSection
-        defaultValues={{
-          LogConsumeEnabled: Boolean(settings.LogConsumeEnabled),
-          'log_setting.user_export_enabled':
-            settings['log_setting.user_export_enabled'] ?? true,
-          'log_setting.max_range_days':
-            settings['log_setting.max_range_days'] ?? 365,
-          'system_task_setting.retention_days':
-            settings['system_task_setting.retention_days'] ?? 30,
-        }}
-      />
+      <>
+        <LogSettingsSection
+          defaultValues={{
+            LogConsumeEnabled: Boolean(settings.LogConsumeEnabled),
+            'log_setting.user_export_enabled':
+              settings['log_setting.user_export_enabled'] ?? true,
+            'log_setting.max_range_days':
+              settings['log_setting.max_range_days'] ?? 365,
+            'system_task_setting.retention_days':
+              settings['system_task_setting.retention_days'] ?? 30,
+          }}
+        />
+        <FailureReportSettings
+          value={settings['failure_report_setting.archive']}
+        />
+      </>
     ),
   },
   {

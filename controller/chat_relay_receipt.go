@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -134,6 +135,12 @@ func replayOrClaimChat(c *gin.Context, proof *service.RelaySettlement, keys []st
 	operation, err := model.ClaimRelayOperation(model.RelayOperation{
 		KeyHash: hex.EncodeToString(keyHash[:]), RequestHash: requestHash, RequestID: id,
 	})
+	// Replays keep the original operation ID. This ID identifies the individual
+	// HTTP exchange, including conflicts and replays of stored errors.
+	if err == nil && operation.RequestHash == requestHash && operation.RequestID != id {
+		c.Header("X-Oneapi-Attempt-Id", id)
+		failurereport.FromGin(c).Replay(operation.RequestID)
+	}
 	switch {
 	case err != nil:
 		logger.LogWarn(c, "could not claim relay operation: "+err.Error())

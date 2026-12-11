@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -26,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pluginkit"
 	"github.com/QuantumNous/new-api/plugins"
@@ -180,15 +182,18 @@ func TestPluginTrailingSlashMissDoesNotRedirect(t *testing.T) {
 }
 
 func TestPluginSSEFlushesWithoutFallbackBuffering(t *testing.T) {
+	enableFailureArchive(t)
 	plugin := compileRouterPlugin(t, "stream-owner", "1.0.0", `[
 		{method: "GET", path: "/vendor/stream", type: "dynamic"}
 	]`)
 	handlers := testPluginRouteHandlers(func(c *gin.Context, _ *jsplugin.RoutingGeneration, _ jsplugin.RouteBinding) {
+		assert.NotNil(t, failurereport.FromGin(c))
 		c.Header("Content-Type", "text/event-stream")
 		_, _ = c.Writer.WriteString("data: ready\n\n")
 		c.Writer.Flush()
 	})
 	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{plugin}, handlers)
+	outer.Use(middleware.RequestId())
 	outer.NoRoute(
 		(&pluginRouteDispatcher{registry: registry}).dispatch,
 		middleware.RouteTag("web"),
@@ -863,6 +868,29 @@ func TestPluginRouteRecoverySanitizesPanicResponse(t *testing.T) {
 	assert.Equal(t, "recovered", second.Body.String())
 }
 
+func TestPluginRoutePanicAfterFlushArchivesDeliveredPrefix(t *testing.T) {
+	spool := enableFailureArchive(t)
+	plugin := compileRouterPlugin(t, "flushed-panic", "1.0.0", `[
+		{method: "GET", path: "/vendor/flushed-panic", type: "dynamic"}
+	]`)
+	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{plugin}, testPluginRouteHandlers(
+		func(c *gin.Context, _ *jsplugin.RoutingGeneration, _ jsplugin.RouteBinding) {
+			c.Header("Content-Type", "text/event-stream")
+			c.String(http.StatusOK, "data: prefix\n\n")
+			c.Writer.Flush()
+			panic("private failure fixture")
+		},
+	))
+	outer.Use(middleware.RequestId())
+	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)
+	response := performPluginRequest(outer, http.MethodGet, "/vendor/flushed-panic")
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, "data: prefix\n\n", response.Body.String())
+	report, body := archivedClientResponse(t, spool, response.Header().Get(common.RequestIdKey))
+	assert.Contains(t, report.Reasons, "gateway_panic")
+	assert.Equal(t, response.Body.String(), body)
+}
+
 func TestProductionPluginRoutePipelineRequiresTokenAuth(t *testing.T) {
 	plugin := compileRouterPlugin(t, "forced-auth", "1.0.0", `[
 		{method: "GET", path: "/vendor/protected/:task_id", type: "query", render: "native"}
@@ -919,6 +947,7 @@ func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 		}
 	}
 	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{kling}, authenticatedProductionHandlers)
+	outer.Use(middleware.RequestId())
 	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)
 
 	request := httptest.NewRequest(http.MethodGet, "/kling/v1/videos/text2video/task_native_router", nil)
@@ -930,6 +959,16 @@ func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 	assert.Contains(t, recorder.Body.String(), `"task_status":"succeed"`)
 	assert.NotContains(t, recorder.Body.String(), "private_upstream_id")
 	assert.NotContains(t, recorder.Body.String(), "secret.example")
+
+	spool := enableFailureArchive(t)
+	require.NoError(t, database.Model(&model.Task{}).Where("task_id = ?", "task_native_router").Update("status", model.TaskStatusFailure).Error)
+	failure := httptest.NewRecorder()
+	outer.ServeHTTP(failure, request.Clone(context.Background()))
+	require.Equal(t, http.StatusOK, failure.Code, failure.Body.String())
+	report, body := archivedClientResponse(t, spool, failure.Header().Get(common.RequestIdKey))
+	assert.Equal(t, failure.Body.String(), body)
+	assert.Equal(t, "task_native_router", report.TaskID)
+	assert.Contains(t, report.Reasons, "task_failed")
 }
 
 // On the built-in plugin whose vendor uses it, a native route takes the

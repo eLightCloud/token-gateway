@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/gin-gonic/gin"
 )
 
@@ -31,7 +32,7 @@ func RelayPanicRecover() gin.HandlerFunc {
 // PanicRecover is the server-wide panic recovery. Gin logs the panic stack
 // through common.ErrorLogWriter so it reaches the current log file.
 func PanicRecover() gin.HandlerFunc {
-	return gin.CustomRecoveryWithWriter(common.ErrorLogWriter, func(c *gin.Context, err any) {
+	recoverRequest := gin.CustomRecoveryWithWriter(common.ErrorLogWriter, func(c *gin.Context, err any) {
 		common.SysLog(common.LogText("panic detected: %v", err))
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": gin.H{
@@ -40,4 +41,8 @@ func PanicRecover() gin.HandlerFunc {
 			},
 		})
 	})
+	return func(c *gin.Context) {
+		defer failurereport.FinishHTTP(c)
+		recoverRequest(c)
+	}
 }

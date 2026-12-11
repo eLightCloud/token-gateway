@@ -258,6 +258,22 @@ func (s *StreamStatus) OutcomeSnapshot() StreamOutcome {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.outcomeLocked()
+}
+
+// TryOutcomeSnapshot lets optional observers skip a busy stream.
+func (s *StreamStatus) TryOutcomeSnapshot() (StreamOutcome, bool) {
+	if s == nil {
+		return StreamOutcome{}, true
+	}
+	if !s.mu.TryLock() {
+		return StreamOutcome{}, false
+	}
+	defer s.mu.Unlock()
+	return s.outcomeLocked(), true
+}
+
+func (s *StreamStatus) outcomeLocked() StreamOutcome {
 	return StreamOutcome{
 		EndReason:        s.EndReason,
 		HasErrors:        s.ErrorCount > 0,

@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/QuantumNous/new-api/relay"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -51,6 +52,7 @@ func GetTask(c *gin.Context) {
 		createdAt = task.SubmitTime
 	}
 	task, _ = service.PublicVideoTask(c, task)
+	failurereport.From(c.Request.Context()).Task(task.TaskID, task.Status == model.TaskStatusFailure)
 	failReason := task.FailReason
 	if task.Status == model.TaskStatusSuccess && taskFailReasonIsLegacyResultURL(task.FailReason) {
 		failReason = ""
@@ -93,6 +95,7 @@ func GetDashboardTaskArtifacts(c *gin.Context) {
 }
 
 func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
+	failurereport.FromGin(c).Task(task.TaskID, task.Status == model.TaskStatusFailure)
 	c.Header("Cache-Control", "private, no-store")
 	artifacts, err := projectTaskArtifacts(task)
 	if err != nil {

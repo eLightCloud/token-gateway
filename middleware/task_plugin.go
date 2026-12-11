@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	taskjsplugin "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -1490,6 +1491,7 @@ func renderTaskPluginQuery(
 	renderer string,
 	multiple bool,
 ) {
+	capture := failurereport.FromGin(c)
 	generation := uint64(0)
 	if pinned.Generation != nil {
 		generation = pinned.Generation.Number
@@ -1543,6 +1545,13 @@ func renderTaskPluginQuery(
 			)
 			abortTaskPluginRouteError(c, http.StatusNotFound)
 			return
+		}
+		if capture != nil {
+			if !multiple {
+				capture.Task(task.TaskID, task.Status == model.TaskStatusFailure)
+			} else if task.Status == model.TaskStatusFailure {
+				capture.Failure("task_failed")
+			}
 		}
 		public, _ := service.PublicVideoTask(c, task)
 		view, viewErr := service.BuildTaskPluginView(public)

@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	appmodel "github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
@@ -60,6 +61,7 @@ type responsesWSCreateRequest struct {
 }
 
 type responsesWSErrorEvent struct {
+	RequestID  string             `json:"request_id,omitempty"`
 	Type       string             `json:"type"`
 	Status     int                `json:"status"`
 	EventID    string             `json:"event_id,omitempty"`
@@ -84,6 +86,7 @@ type responsesWSControl struct {
 // Only the request worker reads or changes billing state. Socket readers pass
 // bounded messages to it; cancellation never performs an independent refund.
 type responsesWSCallState struct {
+	report   *failurereport.Capture
 	inbox    chan responsesWSMessage
 	controls chan responsesWSControl
 	done     chan struct{}
@@ -94,15 +97,16 @@ type responsesWSCallState struct {
 }
 
 type responsesWSSession struct {
-	ctx            context.Context
-	cancel         context.CancelFunc
-	client         *websocket.Conn
-	runner         ResponsesWSRequestRunner
-	request        *http.Request
-	requestID      string
-	nextEventIndex int
-	workers        sync.WaitGroup
-	closeOnce      sync.Once
+	rejectedSequence int
+	ctx              context.Context
+	cancel           context.CancelFunc
+	client           *websocket.Conn
+	runner           ResponsesWSRequestRunner
+	request          *http.Request
+	requestID        string
+	nextEventIndex   int
+	workers          sync.WaitGroup
+	closeOnce        sync.Once
 
 	clientWriteMu sync.Mutex
 	targetWriteMu sync.Mutex
@@ -147,46 +151,56 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 	}()
 
 	for {
-		_, message, err := client.ReadMessage()
+		kind, message, err := client.ReadMessage()
 		if err != nil {
 			return nil
 		}
 		envelope, streamID, err := parseResponsesWSEnvelope(message)
 		eventType := envelope.Type
 		if err != nil {
-			s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(err))
+			s.rejectBusinessMessage(kind, message, envelope.EventID, streamID, newResponsesWSInvalidRequestError(err))
 			continue
 		}
 		if eventType != responsesWSEventTypeResponseCreate {
 			// Controls are owned by the active request too. In particular a cancel
 			// arriving during authentication must not precede its upstream create.
-			state := s.getCurrent()
+			s.stateMu.Lock()
+			state := s.current
 			if eventType != "response.cancel" || state == nil {
-				s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(fmt.Errorf("unsupported websocket event %q", eventType)))
+				s.stateMu.Unlock()
+				s.rejectBusinessMessage(kind, message, envelope.EventID, streamID, newResponsesWSInvalidRequestError(fmt.Errorf("unsupported websocket event %q", eventType)))
 				continue
 			}
+			queued := false
 			select {
 			case state.controls <- responsesWSControl{body: message, eventID: envelope.EventID, streamID: streamID}:
-			case <-state.done:
+				queued = true
 			case <-s.ctx.Done():
+				s.stateMu.Unlock()
 				return nil
 			default:
-				s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
+			}
+			s.stateMu.Unlock()
+			if !queued {
+				s.rejectBusinessMessage(kind, message, envelope.EventID, streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
 			}
 			continue
 		}
 		state := &responsesWSCallState{inbox: make(chan responsesWSMessage), controls: make(chan responsesWSControl, 1), done: make(chan struct{})}
 		if !s.tryReserveCurrent(state) {
-			s.sendError(envelope.EventID, streamID, types.NewErrorWithStatusCode(errors.New("another response.create is already in progress on this websocket connection"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry()))
+			s.rejectBusinessMessage(kind, message, envelope.EventID, streamID, types.NewErrorWithStatusCode(errors.New("another response.create is already in progress on this websocket connection"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry()))
 			continue
 		}
 		requestID := fmt.Sprintf("%s-ws-%d", s.requestID, s.nextEventIndex)
 		s.nextEventIndex++
-		s.workers.Go(func() { s.runRequest(state, message, envelope, streamID, requestID) })
+		s.workers.Go(func() { s.runRequest(state, kind, message, envelope, streamID, requestID) })
 	}
 }
 
-func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []byte, envelope responsesWSCreateEvent, streamID string, requestID string) {
+func (s *responsesWSSession) runRequest(state *responsesWSCallState, kind int, message []byte, envelope responsesWSCreateEvent, streamID string, requestID string) {
+	state.report = failurereport.Begin(requestID)
+	state.report.Message(failurereport.Incoming, kind, message)
+	defer state.report.Finish()
 	create, parseErr := normalizeResponsesWSCreateEvent(message, envelope, streamID)
 	var apiErr *types.NewAPIError
 	var upstreamURLs []string
@@ -202,10 +216,13 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		// as a normal closure; shutdown itself takes neither lock.
 		outgoing := state.terminal
 		if apiErr != nil {
-			if body, err := buildResponsesWSErrorPayload(envelope.EventID, streamID, apiErr, upstreamURLs...); err == nil {
+			state.report.Failure("websocket_failed")
+			state.report.EndAttempt(string(apiErr.GetErrorCode()))
+			if body, err := buildResponsesWSErrorPayload(requestID, envelope.EventID, streamID, apiErr, upstreamURLs...); err == nil {
 				outgoing = &responsesWSMessage{kind: websocket.TextMessage, body: body}
 			}
 		}
+		terminalSent := false
 		s.clientWriteMu.Lock()
 		s.stateMu.Lock()
 		if outgoing != nil {
@@ -213,17 +230,28 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 				state.closeCode = websocket.CloseInternalServerErr
 			} else if err := s.client.WriteMessage(outgoing.kind, outgoing.body); err != nil {
 				state.closeCode = websocket.CloseInternalServerErr
+			} else {
+				terminalSent = true
 			}
 		}
 		if state.closeCode != 0 {
+			state.report.Failure("websocket_closed")
 			s.shutdown(state.closeCode, state.closeReason)
 		}
 		s.current = nil
 		close(state.done)
 		s.stateMu.Unlock()
 		s.clientWriteMu.Unlock()
+		select {
+		case control := <-state.controls:
+			state.report.Message(failurereport.Incoming, websocket.TextMessage, control.body)
+		default:
+		}
+		if terminalSent {
+			state.report.Message(failurereport.Delivered, outgoing.kind, outgoing.body)
+		}
 	}()
-	request := s.request.Clone(s.ctx)
+	request := s.request.Clone(failurereport.Attach(s.ctx, state.report))
 	request.Body = io.NopCloser(bytes.NewReader(message))
 	request.ContentLength = int64(len(message))
 	request.Header.Set("Content-Type", "application/json")
@@ -331,6 +359,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if err := service.MarkPersonalRequestDispatch(info); err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeUpdateDataError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry(), types.ErrOptionWithHideErrMsg("could not record request dispatch"))
 		}
+		state.report.Attempt(0, s.lockedChannelID)
 		if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
 			state.closeCode = websocket.CloseInternalServerErr
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -371,6 +400,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			info.RetryIndex = retry.GetRetry()
 			policy.BeginAttempt(channel, info.UsingGroup)
+			state.report.Attempt(retry.GetRetry(), channel.Id)
 			var payload []byte
 			payload, apiErr = buildResponsesWSCreatePayload(c, info, create.Request, create.Generate, create.StreamID)
 			if apiErr != nil {
@@ -383,6 +413,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			if dialErr != nil {
 				apiErr = service.NormalizeViolationFeeError(types.NewError(dialErr, types.ErrorCodeDoRequestFailed))
 				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
+				state.report.EndAttempt(string(apiErr.GetErrorCode()))
 				info.LastError = apiErr
 				decision := service.DecideRelayRetry(c, apiErr, common.RetryTimes-retry.GetRetry())
 				service.RecordPolicyFailure(c, channel.Id, apiErr, decision)
@@ -429,7 +460,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	// the client gets it; without a reply or report instance the events go
 	// out untouched.
 	socket := requestplugin.ResponsesSocket(c, info, func(message []byte) {
-		if err := s.writeClient(websocket.TextMessage, message); err != nil {
+		if err := s.writeBusinessClient(state, websocket.TextMessage, message); err != nil {
 			s.shutdown(websocket.CloseInternalServerErr, "")
 		}
 	})
@@ -448,7 +479,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			return &incoming
 		}
 		openAIErr := stopErr.ToOpenAIError(common.UpstreamAddresses(c)...)
-		body, _ := common.Marshal(&responsesWSErrorEvent{Type: "error", Status: stopErr.StatusCode, EventID: create.EventID, StreamID: create.StreamID, ResponseID: responseID, Error: &openAIErr})
+		body, _ := common.Marshal(&responsesWSErrorEvent{Type: "error", RequestID: c.GetString(common.RequestIdKey), Status: stopErr.StatusCode, EventID: create.EventID, StreamID: create.StreamID, ResponseID: responseID, Error: &openAIErr})
 		return &responsesWSMessage{kind: websocket.TextMessage, body: body}
 	}
 	// finishSocket ends the reply check of a response that ended without
@@ -482,6 +513,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			if incoming.err != nil {
 				finishSocket()
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, incoming.err)
+				state.report.Failure("scanner_error")
+				state.report.EndAttempt("scanner_error")
 				state.closeCode, state.closeReason = websocket.CloseInternalServerErr, "upstream connection closed"
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
@@ -513,6 +546,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					}
 					terminal, ambiguous, controlError := responsesWSErrorEndsRequest(rejection, create.StreamID, responseID, sentControl)
 					if !terminal {
+						if controlError {
+							state.report.Failure("websocket_control_failed")
+						}
 						// A stopped response sends nothing more before its error.
 						if stopErr != nil {
 							if controlError {
@@ -520,15 +556,20 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 							}
 							continue
 						}
-						if err := s.writeClient(incoming.kind, incoming.body); err != nil {
-							s.shutdown(websocket.CloseInternalServerErr, "")
-						}
-						// Only a control error in this stream resolves its pending control.
+						var writeErr error
 						if controlError {
+							writeErr = s.writeBusinessClient(state, incoming.kind, incoming.body)
 							sentControl = nil
+						} else {
+							writeErr = s.writeClient(incoming.kind, incoming.body)
+						}
+						if writeErr != nil {
+							s.shutdown(websocket.CloseInternalServerErr, "")
 						}
 						continue
 					}
+					state.report.Failure("websocket_response_failed")
+					state.report.EndAttempt("websocket_response_failed")
 					if accepted {
 						if rejection.Error != nil {
 							code := ""
@@ -577,6 +618,15 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 				state.terminal = terminalOf(incoming)
+				if stopErr != nil {
+					state.report.Failure("websocket_response_failed")
+					state.report.EndAttempt("websocket_response_failed")
+				} else {
+					if sentControl != nil && (event.Type == "response.cancelled" || event.Type == "response.canceled") {
+						state.report.Cancelled()
+					}
+					EndFailureReportAttempt(state.report, info.StreamStatus, "")
+				}
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
 			}
@@ -584,7 +634,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				if socket != nil && incoming.kind == websocket.TextMessage {
 					socket.Event(incoming.body)
 					stopErr = socket.Stopped()
-				} else if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+				} else if err := s.writeBusinessClient(state, incoming.kind, incoming.body); err != nil {
 					s.shutdown(websocket.CloseInternalServerErr, "")
 				}
 			}
@@ -613,12 +663,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				sentControl = body
 			}
 		case control := <-state.controls:
+			state.report.Message(failurereport.Incoming, websocket.TextMessage, control.body)
 			if stopErr != nil {
 				// The response is already ending.
 				continue
 			}
 			if pendingControl != nil || sentControl != nil {
-				s.sendError(control.eventID, control.streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
+				state.report.Failure("websocket_control_rejected")
+				s.sendObservedError(state.report, c.GetString(common.RequestIdKey), control.eventID, control.streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
 				continue
 			}
 			if !accepted {
@@ -632,10 +684,13 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		case <-idle.C:
 			finishSocket()
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, context.DeadlineExceeded)
+			state.report.Failure("timeout")
+			state.report.EndAttempt("timeout")
 			state.closeCode, state.closeReason = websocket.CloseInternalServerErr, "upstream response timed out"
 			ConsumeResponsesQuota(c, info, accumulator.Finish())
 			return nil
 		case <-s.ctx.Done():
+			state.report.Cancelled()
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, s.ctx.Err())
 			ConsumeResponsesQuota(c, info, accumulator.Finish())
 			return nil
@@ -901,13 +956,17 @@ func (s *responsesWSSession) writeClient(kind int, message []byte) error {
 	return s.client.WriteMessage(kind, message)
 }
 
-func (s *responsesWSSession) sendError(eventID, streamID string, apiErr *types.NewAPIError) {
+func (s *responsesWSSession) sendObservedError(report *failurereport.Capture, requestID, eventID, streamID string, apiErr *types.NewAPIError) {
 	if apiErr == nil {
 		return
 	}
-	payload, err := buildResponsesWSErrorPayload(eventID, streamID, apiErr)
+	payload, err := buildResponsesWSErrorPayload(requestID, eventID, streamID, apiErr)
 	if err == nil {
-		_ = s.writeClient(websocket.TextMessage, payload)
+		if s.writeClient(websocket.TextMessage, payload) == nil {
+			report.Message(failurereport.Delivered, websocket.TextMessage, payload)
+		} else {
+			report.Failure("client_write_failed")
+		}
 	}
 }
 
@@ -1066,7 +1125,7 @@ func buildResponsesWSCreateEvent(jsonData []byte, generate common.RawMessage, st
 	return event.Bytes(), nil
 }
 
-func buildResponsesWSErrorPayload(eventID, streamID string, apiErr *types.NewAPIError, upstreamURLs ...string) ([]byte, error) {
+func buildResponsesWSErrorPayload(requestID, eventID, streamID string, apiErr *types.NewAPIError, upstreamURLs ...string) ([]byte, error) {
 	if apiErr == nil {
 		return nil, errors.New("api error is nil")
 	}
@@ -1076,11 +1135,12 @@ func buildResponsesWSErrorPayload(eventID, streamID string, apiErr *types.NewAPI
 	}
 	openaiErr := apiErr.ToOpenAIError(upstreamURLs...)
 	return common.Marshal(&responsesWSErrorEvent{
-		Type:     "error",
-		Status:   status,
-		EventID:  eventID,
-		StreamID: streamID,
-		Error:    &openaiErr,
+		RequestID: requestID,
+		Type:      "error",
+		Status:    status,
+		EventID:   eventID,
+		StreamID:  streamID,
+		Error:     &openaiErr,
 	})
 }
 

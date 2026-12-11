@@ -21,12 +21,14 @@ type DeploymentDisk struct {
 	FSType     string         `json:"fs_type,omitempty"`
 	Failure    *Message       `json:"failure,omitempty"`
 	mountID    string
+	filesystem string
 }
 
 type deploymentMount struct {
-	point string
-	kind  string
-	id    string
+	point      string
+	kind       string
+	id         string
+	filesystem string
 }
 
 // InspectDeploymentDisk samples the selected directory without substituting another path.
@@ -62,6 +64,7 @@ func InspectDeploymentDisk(path string) (DeploymentDisk, error) {
 		return sample, sample.Failure
 	}
 	sample.MountPoint, sample.FSType, sample.mountID = mount.point, mount.kind, mount.id
+	sample.filesystem = mount.filesystem
 	// A missing bind mount can leave a directory in Docker's root layer.
 	if runtime.GOOS == "linux" && sample.MountPoint == "/" && sample.FSType == "overlay" && resolved != "/" && IsRunningInContainer() {
 		sample.Failure = NewMessage("Mount the deployment disk into the gateway container")
@@ -70,6 +73,11 @@ func InspectDeploymentDisk(path string) (DeploymentDisk, error) {
 	space.UsedPercent = deploymentDiskUsedPercent(space)
 	sample.Space = &space
 	return sample, nil
+}
+
+// MayShareFilesystem compares the backing filesystem, including bind mounts.
+func (d DeploymentDisk) MayShareFilesystem(other DeploymentDisk) bool {
+	return d.filesystem == "" || other.filesystem == "" || d.filesystem == other.filesystem
 }
 
 // Use the capacity available to ordinary writes, excluding reserved blocks.

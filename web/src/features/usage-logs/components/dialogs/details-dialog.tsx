@@ -119,6 +119,7 @@ import {
   RequestPluginAdminSteps,
   RequestPluginRecord,
 } from '../request-plugin-record'
+import { FailureReportDialog } from './failure-report-dialog'
 import { DetailRow, DetailSection } from './log-detail-layout'
 import { VideoEnhanceBilling } from './video-enhance-billing'
 
@@ -815,6 +816,9 @@ export function DetailsDialog(props: DetailsDialogProps) {
               value={props.log.request_id}
               mono
             />
+          )}
+          {props.isRoot && props.log.request_id && (
+            <FailureReportDialog requestId={props.log.request_id} />
           )}
           {props.log.upstream_request_id && (
             <DetailRow

@@ -19,9 +19,13 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/failurereporttest"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/QuantumNous/new-api/relay"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -278,6 +282,7 @@ func TestResponsesWSRequestRunnerSharesRedisSuccessLimitWithHTTP(t *testing.T) {
 }
 
 type responsesWSBillingTest struct {
+	requestID    string
 	engine       *gin.Engine
 	httpUpstream http.HandlerFunc
 	httpDone     chan struct{}
@@ -364,7 +369,7 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"quota": 100000, "setting": `{"billing_preference":"wallet_only"}`}).Error)
 	require.NoError(t, model.DB.Model(token).Update("remain_quota", 3000).Error)
 
-	fixture := &responsesWSBillingTest{user: user, token: token, done: make(chan struct{}), upstreamDone: make(chan struct{}), httpDone: make(chan struct{}, 1)}
+	fixture := &responsesWSBillingTest{requestID: common.NewRequestId(), user: user, token: token, done: make(chan struct{}), upstreamDone: make(chan struct{}), httpDone: make(chan struct{}, 1)}
 	redisServer := miniredis.RunT(t)
 	redisClient := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
 	common.RDB, common.RedisEnabled = redisClient, true
@@ -410,7 +415,7 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 	engine := gin.New()
 	engine.GET("/v1/responses", middleware.TokenAuth(), func(c *gin.Context) {
 		defer close(fixture.done)
-		c.Set(common.RequestIdKey, "responses-ws-billing")
+		c.Set(common.RequestIdKey, fixture.requestID)
 		ResponsesWebSocket(c)
 	})
 	engine.POST("/v1/responses", middleware.TokenAuth(), middleware.ModelRequestRateLimit(), middleware.Distribute(), func(c *gin.Context) {
@@ -619,7 +624,7 @@ func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
 	require.Len(t, logs, 2)
 	for index, expectedQuota := range []int{1000, 2000} {
 		assert.EqualValues(t, expectedQuota, logs[index].Quota)
-		assert.Equal(t, fmt.Sprintf("responses-ws-billing-ws-%d", index), logs[index].RequestId)
+		assert.Equal(t, fmt.Sprintf("%s-ws-%d", fixture.requestID, index), logs[index].RequestId)
 		assert.Equal(t, 1000, logs[index].PromptTokens)
 		assert.Equal(t, 10, logs[index].CompletionTokens)
 		assert.NotContains(t, logs[index].Other, "organization_discount")
@@ -758,7 +763,51 @@ func TestResponsesWebSocketDisconnectSettlesDeliveredOutputOnce(t *testing.T) {
 	assert.Empty(t, keys, "client cancellation must not affect model health")
 }
 
+func enableControllerFailureArchive(t *testing.T) string {
+	t.Helper()
+	path, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	archive, err := common.Marshal(failurereport.Settings{Directory: path, Enabled: true, MaxMiB: 8})
+	require.NoError(t, err)
+	failurereport.Start()
+	failurereport.Configure(string(archive))
+	t.Cleanup(func() { failurereport.Configure(`{"enabled":false}`) })
+	require.Eventually(t, func() bool {
+		report := failurereport.Begin(common.NewRequestId())
+		if report == nil {
+			return false
+		}
+		report.Finish()
+		return true
+	}, 5*time.Second, 10*time.Millisecond)
+	return path
+}
+
+func readFailureArchive(t *testing.T, dir, id string) (*failurereport.Report, map[string]string) {
+	t.Helper()
+	var report *failurereport.Report
+	parts := make(map[string]string)
+	require.Eventually(t, func() bool {
+		file, result, offset, err := failurereporttest.OpenSpool(dir, id)
+		if err != nil {
+			return false
+		}
+		defer file.Close()
+		report = result
+		for _, part := range result.Parts {
+			body, err := io.ReadAll(io.NewSectionReader(file, offset+part.Offset, int64(part.Length)))
+			if !assert.NoError(t, err) {
+				return false
+			}
+			parts[part.Direction] = string(body)
+		}
+		return true
+	}, 5*time.Second, 10*time.Millisecond)
+	return report, parts
+}
+
 func TestResponsesWebSocketCancelErrorDoesNotFinishActiveRequest(t *testing.T) {
+	spool := enableControllerFailureArchive(t)
 	complete := make(chan struct{})
 	defer close(complete)
 	allowCreated := make(chan struct{}, 1)
@@ -813,6 +862,61 @@ func TestResponsesWebSocketCancelErrorDoesNotFinishActiveRequest(t *testing.T) {
 	assert.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
 	fixture.closeAndWait(t)
 	assertResponsesWSAccounting(t, fixture, []int{1000})
+
+	report, found := readFailureArchive(t, spool, fixture.requestID+"-ws-0")
+	assert.Contains(t, report.Reasons, "websocket_control_failed")
+	assert.Len(t, found, 2)
+	assert.Contains(t, found[failurereport.Incoming], "response.cancel")
+	assert.NotContains(t, found[failurereport.Incoming], "before-acceptance")
+	assert.Contains(t, found[failurereport.Delivered], "response_not_found")
+	assert.Contains(t, found[failurereport.Delivered], "response.completed")
+
+	id, ok := conflict["request_id"].(string)
+	require.True(t, ok)
+	_, rejected := readFailureArchive(t, spool, id)
+	assert.Contains(t, rejected[failurereport.Incoming], "overlapping")
+	assert.Contains(t, rejected[failurereport.Delivered], id)
+}
+
+func TestFailureReportImageStreamSoftErrorAtEOF(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	spool := enableControllerFailureArchive(t)
+	const body = "data: {\"type\":\"upstream_error\",\"error\":{\"message\":\"image stream interrupted\"}}\n\n"
+	engine := gin.New()
+	engine.Use(middleware.RequestId(), middleware.ObserveFailureReport)
+	engine.POST("/v1/images/generations", func(c *gin.Context) {
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, IsStream: true}
+		_, err := openai.OpenaiImageStreamHandler(c, info, resp)
+		require.Nil(t, err)
+		relay.EndFailureReportAttempt(failurereport.FromGin(c), info.StreamStatus, "")
+	})
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	report, parts := readFailureArchive(t, spool, recorder.Header().Get(common.RequestIdKey))
+	assert.Contains(t, report.Reasons, "stream_failed")
+	assert.Equal(t, recorder.Body.String(), parts[failurereport.Delivered])
+}
+
+func TestFailureReportResponsesDoneWithFailedStatus(t *testing.T) {
+	spool := enableControllerFailureArchive(t)
+	const terminal = `{"type":"response.done","response":{"id":"first","status":"failed","error":{"code":"server_error","message":"failed"}}}`
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
+		if _, _, err := ws.ReadMessage(); err == nil {
+			_ = ws.WriteMessage(websocket.TextMessage, []byte(terminal))
+			_, _, _ = ws.ReadMessage()
+		}
+	})
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)))
+	assert.Equal(t, "response.done", readResponsesWSTestEvent(t, fixture.client)["type"])
+	fixture.closeAndWait(t)
+	report, parts := readFailureArchive(t, spool, fixture.requestID+"-ws-0")
+	require.Len(t, report.Attempts, 1)
+	assert.Equal(t, "server_error", report.Attempts[0].ErrorCode)
+	assert.JSONEq(t, terminal, parts[failurereport.Delivered])
 }
 
 func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing.T) {
