@@ -232,7 +232,7 @@ func LoadOptionsFromDatabase() error {
 	performanceOptions := make(map[string]string)
 	resendOptions := map[string]string{"EmailProvider": "smtp", "ResendFrom": "", "ResendApiKey": ""}
 	for _, option := range options {
-		if option.Key == failurereport.OptionKey {
+		if strings.EqualFold(strings.TrimSpace(option.Key), failurereport.OptionKey) {
 			if err := reloadFailureReportOption(); err != nil {
 				return err
 			}
@@ -283,9 +283,8 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
-	if key == failurereport.OptionKey {
-		_, err := failurereport.ParseSettings(value)
-		return err
+	if strings.EqualFold(strings.TrimSpace(key), failurereport.OptionKey) {
+		return common.NewMessage("Save failure report settings separately")
 	}
 	if strings.EqualFold(strings.TrimSpace(key), organizationDigestOption) {
 		return common.NewMessage("Use the organization usage digest settings to update this option")
@@ -357,7 +356,7 @@ func validateOptionValue(key string, value string) error {
 
 func UpdateOption(key string, value string) error {
 	if key == failurereport.OptionKey {
-		return updateFailureReportOption(value)
+		return UpdateFailureReportOption(value, false)
 	}
 	if strings.HasPrefix(key, performanceOptionPrefix) {
 		if key == common.DeploymentDiskPathOption || key == common.DiskCachePathOption {
@@ -395,12 +394,20 @@ func UpdateOption(key string, value string) error {
 		Key: key,
 	}
 	// https://gorm.io/docs/update.html#Save-All-Fields
-	DB.FirstOrCreate(&option, Option{Key: key})
+	if err := DB.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
+		return err
+	}
+	// Database collations can match more aliases than strings.EqualFold.
+	if option.Key == failurereport.OptionKey {
+		return common.NewMessage("Save failure report settings separately")
+	}
 	option.Value = value
 	// Save is a combination function.
 	// If save value does not contain primary key, it will execute Create,
 	// otherwise it will execute Update (with all fields).
-	DB.Save(&option)
+	if err := DB.Save(&option).Error; err != nil {
+		return err
+	}
 	BumpSyncTopic(SyncTopicOptions)
 	// Update OptionMap
 	return updateOptionMap(key, value)
@@ -419,7 +426,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 		if len(values) != 1 {
 			return common.NewMessage("Save failure report settings separately")
 		}
-		return updateFailureReportOption(value)
+		return UpdateFailureReportOption(value, false)
 	}
 	if _, exists := values[model_visibility.VendorRegionsOption]; exists {
 		return common.NewMessage("Manage vendor regions from Vendor management")
@@ -481,6 +488,9 @@ func UpdateOptionsBulk(values map[string]string) error {
 			option := Option{Key: k}
 			if err := tx.FirstOrCreate(&option, Option{Key: k}).Error; err != nil {
 				return err
+			}
+			if option.Key == failurereport.OptionKey {
+				return common.NewMessage("Save failure report settings separately")
 			}
 			option.Value = v
 			if err := tx.Save(&option).Error; err != nil {

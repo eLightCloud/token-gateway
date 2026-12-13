@@ -163,7 +163,7 @@ func TestSecurityProofBindsIdentityAndOperation(t *testing.T) {
 }
 
 func TestSensitiveIntegrationProofUsesExistingIdentityScopeAndExpiryRules(t *testing.T) {
-	for _, scope := range []string{VerificationScopeVideoEnhanceSettings, VerificationScopeVantageIntegrationSettings} {
+	for _, scope := range []string{VerificationScopeVideoEnhanceSettings, VerificationScopeVantageIntegrationSettings, VerificationScopeFailureReportSettings} {
 		t.Run(scope, func(t *testing.T) {
 			user := setupAuthSessionTestDB(t)
 			useTestSessionSecret(t)

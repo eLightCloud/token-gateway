@@ -293,7 +293,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		if err != nil {
 			return VerificationBinding{}, err
 		}
-	case VerificationScopeVantageIntegrationSettings, VerificationScopeVideoEnhanceSettings, VerificationScopePasskeyRegister, VerificationScopePasskeyDelete, VerificationScopeTwoFASetup,
+	case VerificationScopeFailureReportSettings, VerificationScopeVantageIntegrationSettings, VerificationScopeVideoEnhanceSettings, VerificationScopePasskeyRegister, VerificationScopePasskeyDelete, VerificationScopeTwoFASetup,
 		VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete:
 		if len(fields) != 0 {
@@ -358,7 +358,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
 		}
-	case VerificationScopePlatformWalletRefund, VerificationScopeEmailDeliverySettings, VerificationScopeEmailDeliveryTest, VerificationScopeResendDeliverySettings, VerificationScopeVantageIntegrationSettings, VerificationScopeVideoEnhanceSettings, VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
+	case VerificationScopeFailureReportSettings, VerificationScopePlatformWalletRefund, VerificationScopeEmailDeliverySettings, VerificationScopeEmailDeliveryTest, VerificationScopeResendDeliverySettings, VerificationScopeVantageIntegrationSettings, VerificationScopeVideoEnhanceSettings, VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 		VerificationScopeAccountBind, VerificationScopeAccountUnbind,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
@@ -416,7 +416,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		}
 	}
 
-	if (IsEmailDeliveryVerificationScope(scope) || scope == VerificationScopeChannelKeyRead || scope == VerificationScopeVideoEnhanceSettings || scope == VerificationScopeVantageIntegrationSettings || scope == VerificationScopePlatformWalletRefund) && state.Role != common.RoleRootUser {
+	if (IsEmailDeliveryVerificationScope(scope) || scope == VerificationScopeFailureReportSettings || scope == VerificationScopeChannelKeyRead || scope == VerificationScopeVideoEnhanceSettings || scope == VerificationScopeVantageIntegrationSettings || scope == VerificationScopePlatformWalletRefund) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {

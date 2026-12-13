@@ -47,10 +47,13 @@ func (s Settings) acceptsNode(node string) bool {
 }
 
 type OSSSettings struct {
-	Region   string `json:"region"`
-	Endpoint string `json:"endpoint"`
-	Bucket   string `json:"bucket"`
-	Prefix   string `json:"prefix"`
+	Region                string `json:"region"`
+	Endpoint              string `json:"endpoint"`
+	Bucket                string `json:"bucket"`
+	Prefix                string `json:"prefix"`
+	AuthMode              string `json:"auth_mode,omitempty"`
+	CredentialsConfigured bool   `json:"credentials_configured,omitempty"`
+	accessKey             ossAccessKey
 }
 
 var regionName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)+$`)
@@ -64,7 +67,7 @@ func (s OSSSettings) valid() bool {
 	return len(s.Region) <= 64 && regionName.MatchString(s.Region) &&
 		bucketName.MatchString(s.Bucket) && len(s.Prefix) <= 256 &&
 		(s.Prefix == "" || prefixName.MatchString(s.Prefix)) &&
-		s.Endpoint == "https://oss-"+s.Region+"-internal.aliyuncs.com"
+		s.validConnection()
 }
 
 func (s OSSSettings) key(id string) string {
@@ -87,7 +90,7 @@ func newRemoteArchive(settings OSSSettings) *remoteArchive {
 		return nil
 	}
 	cfg := oss.LoadDefaultConfig().WithRegion(settings.Region).WithEndpoint(settings.Endpoint).
-		WithCredentialsProvider(newECSCredentials()).WithRetryMaxAttempts(1)
+		WithCredentialsProvider(settings.credentialsProvider()).WithRetryMaxAttempts(1)
 	return &remoteArchive{settings: settings, store: oss.NewClient(cfg), destinationID: settings.destinationID()}
 }
 
@@ -98,14 +101,10 @@ func OpenRemote(ctx context.Context, id string) (io.ReaderAt, *Report, int64, er
 		return nil, nil, 0, fs.ErrNotExist
 	}
 	cfg := configured.Load()
-	var remote *remoteArchive
-	if cfg != nil {
-		remote = cfg.remote
-	}
-	if remote == nil {
+	if cfg == nil {
 		return nil, nil, 0, fs.ErrNotExist
 	}
-	return remote.open(ctx, id)
+	return cfg.openReport(ctx, id)
 }
 
 func (r *remoteArchive) open(ctx context.Context, id string) (io.ReaderAt, *Report, int64, error) {
@@ -138,6 +137,9 @@ func (r *remoteArchive) open(ctx context.Context, id string) (io.ReaderAt, *Repo
 	report, offset, err := DecodeArchive(file, int64(len(data)), id, time.Now())
 	if err != nil {
 		return nil, nil, 0, err
+	}
+	if report.Destination != "" && report.Destination != r.destinationID {
+		return nil, nil, 0, fs.ErrNotExist
 	}
 	report.Destination = ""
 	return file, report, offset, nil
@@ -181,7 +183,7 @@ func archiveEnd(file io.Reader) time.Time {
 	return header.Ended
 }
 
-func (j uploadJob) compress(encoder *zstd.Encoder) ([]byte, int64, time.Time, error) {
+func (j *uploadJob) compress(encoder *zstd.Encoder, cfg *Settings) ([]byte, int64, time.Time, error) {
 	root, err := j.destination.open(false)
 	if err != nil {
 		return nil, 0, time.Time{}, err
@@ -219,12 +221,8 @@ func (j uploadJob) compress(encoder *zstd.Encoder) ([]byte, int64, time.Time, er
 	if err != nil {
 		return nil, info.Size(), time.Time{}, err
 	}
-	if report.Destination != "" {
-		if report.Destination != j.remote.destinationID {
-			return nil, info.Size(), time.Time{}, errCorruptSpool
-		}
-	} else if cfg := configured.Load(); cfg != nil && cfg.BoundSpoolOnly {
-		// Unbound records predate the first migration and belong to the old OSS.
+	j.remote = cfg.archiveForSpool(report.Destination, time.Now())
+	if j.remote == nil {
 		return nil, info.Size(), time.Time{}, errCorruptSpool
 	}
 	return encoder.EncodeAll(data, nil), info.Size(), report.Ended.Add(retention), nil
@@ -262,7 +260,7 @@ func uploadOnce(job uploadJob, encoder *zstd.Encoder, requests, bandwidth *rate.
 	if cfg == nil || cfg.remote != job.remote || !cfg.maintainsSpool(job.destination.path) {
 		return result
 	}
-	data, size, expires, err := job.compress(encoder)
+	data, size, expires, err := job.compress(encoder, cfg)
 	result.bytes = size
 	if err != nil {
 		result.corrupt = errors.Is(err, errCorruptSpool)
@@ -276,8 +274,7 @@ func uploadOnce(job uploadJob, encoder *zstd.Encoder, requests, bandwidth *rate.
 	if err = bandwidth.WaitN(ctx, len(data)); err != nil {
 		return result
 	}
-	cfg = configured.Load()
-	if cfg == nil || cfg.remote != job.remote || !cfg.maintainsSpool(job.destination.path) {
+	if configured.Load() != cfg || cfg.archiveForSpool(job.remote.destinationID, time.Now()) != job.remote {
 		return result
 	}
 	requestCtx, stop := context.WithTimeout(ctx, 15*time.Second)

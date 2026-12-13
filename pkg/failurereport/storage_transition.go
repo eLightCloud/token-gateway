@@ -18,24 +18,27 @@ func (s *Settings) canCapture(now time.Time) bool {
 // A slow general options sync must not leave a healthy node stuck with an expired setting.
 func NeedsConfigRefresh(now time.Time) bool {
 	cfg := configured.Load()
-	return cfg != nil && cfg.validUntil != nil && now.Add(ConfigRefreshInterval).UnixNano() >= cfg.validUntil.Load()
+	if cfg == nil {
+		return false
+	}
+	for _, old := range cfg.prior {
+		if old.Until <= now.Unix() {
+			return true
+		}
+	}
+	return cfg.validUntil != nil && now.Add(ConfigRefreshInterval).UnixNano() >= cfg.validUntil.Load()
 }
 
 // ApplyStorageTransition derives the migration state from the locked, persisted
 // option. The client cannot shorten retention or re-enable unbound legacy files.
 func (s *Settings) ApplyStorageTransition(previous Settings, now time.Time) error {
-	changedOSS := previous.OSS != s.OSS
-	if previous.Mode.enabled() && (changedOSS || previous.Directory != s.Directory) {
-		return common.NewMessage("Turn off report capture before changing storage")
+	changedOSS := !previous.OSS.sameDestination(s.OSS)
+	if previous.Mode.enabled() && previous.Directory != s.Directory {
+		return common.NewMessage("Turn off report capture before changing the archive directory")
 	}
 	hadOSS := previous.OSS != (OSSSettings{})
-	if hadOSS && changedOSS {
-		if previous.OSSChangeAfter == 0 {
-			return common.NewMessage("Save the current OSS settings with capture off to start the 48-hour retention period")
-		}
-		if now.Unix() < previous.OSSChangeAfter {
-			return common.NewMessage("Keep the current OSS destination until the 48-hour report retention period ends")
-		}
+	if err := s.retainArchives(previous, now); err != nil {
+		return err
 	}
 	s.BoundSpoolOnly = previous.BoundSpoolOnly || hadOSS && changedOSS
 	s.OSSChangeAfter = previous.OSSChangeAfter
@@ -54,6 +57,11 @@ func (s *Settings) ApplyStorageTransition(previous Settings, now time.Time) erro
 }
 
 func (s OSSSettings) destinationID() string {
-	sum := sha256.Sum256([]byte(s.Endpoint + "/" + s.Bucket + "/" + s.Prefix))
+	// Both networks reach the same objects. Preserve the ID on existing internal spools.
+	endpoint := s.Endpoint
+	if s.PublicNetwork() {
+		endpoint = "https://oss-" + s.Region + "-internal.aliyuncs.com"
+	}
+	sum := sha256.Sum256([]byte(endpoint + "/" + s.Bucket + "/" + s.Prefix))
 	return hex.EncodeToString(sum[:])
 }

@@ -520,7 +520,9 @@ func (b observedBody) finishRead(err error) {
 		}
 		return
 	}
-	if !errors.Is(err, context.Canceled) {
+	// An upstream read error may be recovered by a subsequent relay attempt.
+	// Only the final relay outcome decides whether to keep those exchanges.
+	if p.Direction == Incoming && !errors.Is(err, context.Canceled) {
 		c.report.Failed = true
 		c.report.addReason(p.Direction + "_read_failed")
 	}

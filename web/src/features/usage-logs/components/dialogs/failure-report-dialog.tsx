@@ -9,10 +9,14 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 
 type ReportPart = {
   direction: string
+  attempt?: number
+  channel?: number
   http_status?: number
   media_type?: string
   status: string
@@ -79,6 +83,8 @@ function ReportContents(props: { requestId?: string; at?: number }) {
   const archiveId = report.data?.id ?? id
   const directions: Record<string, string> = {
     client_request: t('Client to gateway'),
+    upstream_request: t('Gateway to upstream'),
+    upstream_response: t('Upstream to gateway'),
     client_response: t('Gateway to client'),
   }
   const statuses: Record<string, string> = {
@@ -197,11 +203,10 @@ function ReportContents(props: { requestId?: string; at?: number }) {
       ))}
       {report.data?.parts.map((part, index) => (
         <PartView
-          key={`${archiveId}-${part.direction}-${part.offset}-${part.media_type}`}
+          key={`${archiveId}-${part.attempt}-${part.direction}-${part.offset}-${part.media_type}`}
           part={part}
           index={index}
           url={`/api/failure-reports/${encodeURIComponent(archiveId)}`}
-
           title={directions[part.direction]}
           status={statuses[part.status]}
         />
@@ -217,7 +222,18 @@ function PartView(props: {
   title: string
   status: string
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const heading = [
+    props.title,
+    props.part.attempt &&
+      t('Attempt {{number}}', {
+        number: formatNumber(props.part.attempt, locale),
+      }),
+    props.part.channel && `#${props.part.channel}`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
   const [open, setOpen] = useState(false)
   const [raw, setRaw] = useState(false)
   const [downloading, setDownloading] = useState(false)
@@ -260,10 +276,10 @@ function PartView(props: {
   }
 
   return (
-    <section className='space-y-2 rounded-md border p-3'>
+    <section aria-label={heading} className='space-y-2 rounded-md border p-3'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div>
-          <h3 className='text-sm font-medium'>{props.title}</h3>
+          <h3 className='text-sm font-medium'>{heading}</h3>
           <p className='text-muted-foreground text-xs'>
             {[props.status, props.part.http_status].filter(Boolean).join(' · ')}
           </p>

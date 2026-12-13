@@ -243,6 +243,7 @@ func TestPerformanceOptionAtomicSave(t *testing.T) {
 }
 
 func TestFailureReportAccessAndSettings(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-failure-report-stable-encryption-secret")
 	for _, dialect := range settingsTestDialects(t) {
 		t.Run(dialect.name, func(t *testing.T) {
 			db, err := gorm.Open(dialect.open(), &gorm.Config{})
@@ -253,7 +254,7 @@ func TestFailureReportAccessAndSettings(t *testing.T) {
 			var version string
 			require.NoError(t, db.Raw(dialect.versionQuery).Scan(&version).Error)
 			t.Log(version)
-			require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.Option{}, &model.SystemTask{}))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.Option{}, &model.SystemTask{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}))
 			oldDB, oldLog := model.DB, model.LOG_DB
 			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
 			oldSecret, redis := common.SessionSecret, common.RedisEnabled
@@ -308,6 +309,9 @@ func TestFailureReportAccessAndSettings(t *testing.T) {
 			engine := gin.New()
 			engine.Use(middleware.RequestId())
 			setFailureReportRouter(engine.Group("/api"))
+			options := engine.Group("/api/option", middleware.RootAuth())
+			options.PUT("/", controller.UpdateOption)
+			options.GET("/", controller.GetOptions)
 			call := func(token, query string) *httptest.ResponseRecorder {
 				req := httptest.NewRequest(http.MethodGet, "/api/failure-reports/"+id+query, nil)
 				if token != "" {
@@ -389,25 +393,129 @@ func TestFailureReportAccessAndSettings(t *testing.T) {
 			require.Equal(t, failurereport.CaptureOff, stoppedSettings.Mode)
 			require.GreaterOrEqual(t, stoppedSettings.OSSChangeAfter, now.Add(48*time.Hour).Unix())
 
+			// Moving between the networks of one bucket keeps the original deadline.
+			const origin = "https://gateway.example"
+			save := func(token, browserOrigin, proof, value string) *httptest.ResponseRecorder {
+				t.Helper()
+				body, err := common.Marshal(model.Option{Key: failurereport.OptionKey, Value: value})
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPut, origin+"/api/option/", strings.NewReader(string(body)))
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set("Origin", browserOrigin)
+				req.Header.Set("X-Security-Proof", proof)
+				req.Header.Set("Content-Type", "application/json")
+				res := httptest.NewRecorder()
+				engine.ServeHTTP(res, req)
+				return res
+			}
+			identity, err := service.ParseAccessToken(root)
+			require.NoError(t, err)
+			binding, err := service.BindVerificationOperation(service.VerificationOperation{Scope: service.VerificationScopeFailureReportSettings})
+			require.NoError(t, err)
+			newProof := func() string {
+				t.Helper()
+				proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
+				require.NoError(t, err)
+				return proof
+			}
+			public := strings.Replace(localOption, "-internal.aliyuncs.com", ".aliyuncs.com", 1)
+			public = strings.Replace(public, `"oss":{`, `"oss":{"auth_mode":"access_key",`, 1)
+			withKeys := strings.Replace(public, `"oss":{`, `"oss":{"access_key_id":"fixture-oss-id","access_key_secret":"fixture-oss-secret",`, 1)
+			proof := newProof()
+			assert.Equal(t, http.StatusForbidden, save(tokens[common.RoleAdminUser], origin, proof, withKeys).Code)
+			assert.Equal(t, http.StatusForbidden, save(root, "https://foreign.example", proof, withKeys).Code)
+			assert.Equal(t, http.StatusForbidden, save(root, origin, "", withKeys).Code)
+			require.Error(t, model.UpdateOption(strings.ToUpper(failurereport.OptionKey), withKeys))
+			alias := strings.Replace(failurereport.OptionKey, "a", "á", 1)
+			var matches int64
+			require.NoError(t, db.Model(&model.Option{}).Where(&model.Option{Key: alias}).Count(&matches).Error)
+			if matches > 0 { // Accent-insensitive database collation.
+				require.Error(t, model.UpdateOption(alias, withKeys))
+				require.Error(t, model.UpdateOptionsBulk(map[string]string{alias: withKeys}))
+			}
+			require.ErrorIs(t, model.UpdateOptionsBulk(map[string]string{failurereport.OptionKey: withKeys}), model.ErrArchiveVerificationRequired)
+			saved := save(root, origin, proof, withKeys)
+			require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+			require.Contains(t, saved.Body.String(), `"success":true`)
+			assert.Contains(t, save(root, origin, proof, withKeys).Body.String(), "SECURITY_PROOF_CONSUMED")
+			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
+			assert.Contains(t, option.Value, "encrypted_oss_key")
+			require.NoError(t, model.LoadOptionsFromDatabase())
+			get := httptest.NewRequest(http.MethodGet, origin+"/api/option/", nil)
+			get.Header.Set("Authorization", "Bearer "+root)
+			settingsResponse := httptest.NewRecorder()
+			engine.ServeHTTP(settingsResponse, get)
+			assert.Contains(t, settingsResponse.Body.String(), "credentials_configured")
+			assert.NotContains(t, settingsResponse.Body.String(), "encrypted_oss_key")
+			var audits []model.AuditLog
+			require.NoError(t, db.Find(&audits).Error)
+			auditJSON, err := common.Marshal(audits)
+			require.NoError(t, err)
+			for _, output := range []string{option.Value, settingsResponse.Body.String(), saved.Body.String(), string(auditJSON)} {
+				assert.NotContains(t, output, "fixture-oss-id")
+				assert.NotContains(t, output, "fixture-oss-secret")
+			}
+			partial := strings.Replace(withKeys, "fixture-oss-secret", "", 1)
+			assert.Contains(t, save(root, origin, newProof(), partial).Body.String(), `"success":false`)
+			assert.Contains(t, save(root, origin, newProof(), public).Body.String(), `"success":true`)
+			assert.Equal(t, http.StatusForbidden, save(root, origin, "", localOption).Code)
+			publicRole := strings.Replace(public, `"auth_mode":"access_key"`, `"auth_mode":"ecs"`, 1)
+			assert.Contains(t, save(root, origin, newProof(), publicRole).Body.String(), `"success":true`)
+			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
+			assert.NotContains(t, option.Value, "encrypted_oss_key")
+			assert.Contains(t, save(root, origin, newProof(), public).Body.String(), `"success":false`)
+			assert.Contains(t, save(root, origin, newProof(), localOption).Body.String(), `"success":true`)
+			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
+			require.Equal(t, localOption, option.Value, "returning to ECS discards the static credentials")
+
 			next := stoppedSettings
 			next.OSS.Bucket = "replacement-fixture"
 			next.OSSChangeAfter = 1 // A client cannot override the server's deadline.
 			change, err := common.Marshal(next)
 			require.NoError(t, err)
-			require.ErrorContains(t, model.UpdateOptionsBulk(map[string]string{failurereport.OptionKey: string(change)}), "48-hour")
+			require.ErrorIs(t, model.UpdateOptionsBulk(map[string]string{failurereport.OptionKey: string(change)}), model.ErrArchiveVerificationRequired)
 			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
 			require.Equal(t, localOption, option.Value)
-			// Advance only the persisted deadline to exercise the post-retention transition.
-			stoppedSettings.OSSChangeAfter = time.Now().Add(-time.Second).Unix()
-			expired, err := common.Marshal(stoppedSettings)
-			require.NoError(t, err)
-			require.NoError(t, db.Model(&option).Update("value", string(expired)).Error)
-			require.NoError(t, model.UpdateOption(failurereport.OptionKey, string(change)))
+			// Re-enable capture with static credentials, then move to a new bucket
+			// without stopping. Only the server can retain the old key and deadline.
+			activePublic := strings.Replace(withKeys, `"mode":"off"`, `"mode":"errors"`, 1)
+			require.Contains(t, save(root, origin, newProof(), activePublic).Body.String(), `"success":true`)
+			changed := strings.Replace(public, "report-fixture", next.OSS.Bucket, 1)
+			assert.Contains(t, save(root, origin, newProof(), changed).Body.String(), `"success":false`)
+			require.Contains(t, save(root, origin, newProof(), string(change)).Body.String(), `"success":true`)
 			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
-			rotated, err := failurereport.ParseSettings(option.Value)
+			assert.Contains(t, option.Value, "retained_oss")
+			assert.Contains(t, option.Value, "encrypted_oss_key")
+			assert.NotContains(t, option.Value, "fixture-oss-secret")
+			rotated, err := failurereport.ParseStoredSettings(option.Value)
 			require.NoError(t, err)
 			assert.Equal(t, next.OSS, rotated.OSS)
 			assert.True(t, rotated.BoundSpoolOnly)
+			require.NoError(t, model.LoadOptionsFromDatabase())
+			common.OptionMapRWMutex.RLock()
+			published := common.OptionMap[failurereport.OptionKey]
+			common.OptionMapRWMutex.RUnlock()
+			assert.NotContains(t, published, "retained_oss")
+			assert.NotContains(t, published, "report-fixture")
+			assert.NotContains(t, published, "encrypted_oss_key")
+			var stored struct {
+				Prior []struct {
+					Until int64 `json:"until"`
+				} `json:"retained_oss"`
+			}
+			require.NoError(t, common.UnmarshalJsonStr(option.Value, &stored))
+			require.Len(t, stored.Prior, 1)
+			require.Greater(t, stored.Prior[0].Until, now.Add(48*time.Hour).Unix())
+			expired := strings.Replace(option.Value, fmt.Sprintf(`"until":%d`, stored.Prior[0].Until), `"until":1`, 1)
+			require.NoError(t, db.Model(&option).Update("value", expired).Error)
+			require.NoError(t, model.LoadOptionsFromDatabase())
+			require.NoError(t, db.First(&option, model.Option{Key: failurereport.OptionKey}).Error)
+			assert.NotContains(t, option.Value, "retained_oss")
+			assert.NotContains(t, option.Value, "encrypted_oss_key")
+			assert.Contains(t, option.Value, next.OSS.Bucket)
+			withoutBucket, err := common.Marshal(failurereport.Settings{Directory: dir, MaxMiB: 8})
+			require.NoError(t, err)
+			require.Contains(t, save(root, origin, newProof(), string(withoutBucket)).Body.String(), `"success":true`)
 
 			current := dir
 			for i := range 16 {

@@ -45,6 +45,8 @@ type Settings struct {
 	OSSChangeAfter int64       `json:"oss_change_after,omitempty"`
 	BoundSpoolOnly bool        `json:"bound_spool_only,omitempty"`
 	remote         *remoteArchive
+	prior          []priorArchive
+	expiredHistory bool
 	validUntil     *atomic.Int64
 }
 
@@ -79,6 +81,10 @@ func ParseSettings(value string) (Settings, error) {
 	if cfg.Mode != CaptureOff && cfg.Mode != CaptureErrors && cfg.Mode != CaptureAll {
 		return cfg, common.NewMessage("Invalid failure report capture mode")
 	}
+	cfg.OSS.CredentialsConfigured = false
+	if cfg.OSS.AuthMode == "ecs" {
+		cfg.OSS.AuthMode = ""
+	}
 	if !cfg.OSS.valid() {
 		return cfg, common.NewMessage("Invalid failure report OSS configuration")
 	}
@@ -101,7 +107,7 @@ func ParseSettings(value string) (Settings, error) {
 }
 
 func Configure(value string) {
-	cfg, err := ParseSettings(value)
+	cfg, err := ParseStoredSettings(value)
 	if err == nil {
 		cfg.Publish(time.Now())
 	}
@@ -114,7 +120,7 @@ func (cfg Settings) Publish(verifiedAt time.Time) {
 	defer configureMu.Unlock()
 	old := configured.Load()
 	deadline := verifiedAt.Add(configValidity).UnixNano()
-	if old != nil && old.Mode == cfg.Mode && old.OSS == cfg.OSS && old.BoundSpoolOnly == cfg.BoundSpoolOnly && old.Directory == cfg.Directory &&
+	if old != nil && old.Mode == cfg.Mode && old.OSS == cfg.OSS && cfg.samePriorArchives(old) && old.BoundSpoolOnly == cfg.BoundSpoolOnly && old.Directory == cfg.Directory &&
 		old.MaxMiB == cfg.MaxMiB && old.Nodes == cfg.Nodes && slices.Equal(old.Retired, cfg.Retired) &&
 		(old.validUntil == nil || time.Now().UnixNano() < old.validUntil.Load()) {
 		if old.validUntil != nil {
@@ -130,6 +136,9 @@ func (cfg Settings) Publish(verifiedAt time.Time) {
 		cfg.remote = old.remote
 	} else {
 		cfg.remote = newRemoteArchive(cfg.OSS)
+	}
+	for i := range cfg.prior {
+		cfg.prior[i].remote = newRemoteArchive(cfg.prior[i].OSS)
 	}
 	configured.Store(&cfg)
 	active.Store(nil)
@@ -240,7 +249,7 @@ func work() {
 	uploads := spoolUploads{jobs: jobs, pending: make(map[spoolFile]queuedUpload)}
 	enqueue := func(d *destination, name string) {
 		cfg := configured.Load()
-		if cfg != nil && cfg.remote != nil && cfg.maintainsSpool(d.path) {
+		if cfg != nil && (cfg.remote != nil || len(cfg.prior) > 0) && cfg.maintainsSpool(d.path) {
 			uploads.enqueue(spoolFile{destination: d, name: name}, cfg.remote)
 		}
 	}
@@ -303,7 +312,7 @@ func work() {
 				d.maintain(cfg, false, time.Now().UTC())
 				active.CompareAndSwap(d, nil)
 			}
-			if cfg.remote != nil &&
+			if (cfg.remote != nil || len(cfg.prior) > 0) &&
 				d.claim != nil && d.scanned && len(uploads.pending) < cap(jobs)/2 {
 				if root, err := d.open(false); err == nil {
 					d.uploadScan.discover(root, time.Now(), func(name string) { enqueue(d, name) })

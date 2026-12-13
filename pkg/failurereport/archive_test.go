@@ -54,7 +54,18 @@ func TestFailureReportCaptureAndExpiry(t *testing.T) {
 	id := common.NewRequestId()
 	operationID := common.NewRequestId()
 	original := `{ "prompt": "hello", "response_format": "b64_json" }`
+	forwarded := `{"model":"provider-model","prompt":"hello"}`
+	rejected := `{"error":{"message":"invalid model"}}`
 	final := "gateway failure\n"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		payload, err := io.ReadAll(req.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, forwarded, string(payload))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, rejected)
+	}))
+	defer upstream.Close()
 	engine := gin.New()
 	engine.POST("/relay", func(c *gin.Context) { ObserveHTTP(c, id) }, func(c *gin.Context) {
 		storage, err := common.GetBodyStorage(c)
@@ -67,6 +78,15 @@ func TestFailureReportCaptureAndExpiry(t *testing.T) {
 		capture := FromGin(c)
 		capture.Replay(operationID)
 		capture.Attempt(0, 17)
+		req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, upstream.URL, strings.NewReader(forwarded))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := capture.DoUpstream(req, upstream.Client().Do)
+		require.NoError(t, err)
+		payload, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		assert.Equal(t, rejected, string(payload))
 		capture.EndAttempt("bad_response")
 		c.String(503, final)
 	})
@@ -88,13 +108,23 @@ func TestFailureReportCaptureAndExpiry(t *testing.T) {
 	require.NoError(t, err)
 	defer f.Close()
 	assert.Equal(t, []AttemptResult{{Number: 1, Channel: 17, ErrorCode: "bad_response"}}, report.Attempts)
-	expected := map[string]string{Incoming: original, Delivered: final}
+	expected := map[string]string{Incoming: original, UpstreamRequest: forwarded, UpstreamResponse: rejected, Delivered: final}
 	require.Len(t, report.Parts, len(expected))
 	for _, part := range report.Parts {
 		got, err := io.ReadAll(io.NewSectionReader(f, start+part.Offset, int64(part.Length)))
 		require.NoError(t, err)
 		assert.Equal(t, expected[part.Direction], string(got), part.Direction)
+		assert.Equal(t, "captured", part.Status)
+		if part.Direction == UpstreamRequest || part.Direction == UpstreamResponse {
+			assert.Equal(t, 1, part.Attempt)
+			assert.Equal(t, 17, part.Channel)
+		}
+		if part.Direction == UpstreamResponse {
+			assert.Equal(t, http.StatusBadRequest, part.HTTPStatus)
+		}
+		delete(expected, part.Direction)
 	}
+	assert.Empty(t, expected)
 	_, _, err = readHeaderAtStart(f, id, report.Ended.Add(retention))
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.NoError(t, f.Close())
@@ -108,6 +138,55 @@ func TestFailureReportCaptureAndExpiry(t *testing.T) {
 	_, err = os.Stat(f.Name())
 	assert.ErrorIs(t, err, os.ErrNotExist)
 	assert.Zero(t, dest.files)
+}
+
+func TestFailureReportUpstreamRetryKeepsBodiesSeparate(t *testing.T) {
+	capture := &Capture{}
+	t.Cleanup(func() { retained.Add(-int64(capture.budget)) })
+	capture.Attempt(0, 17)
+	req, err := http.NewRequest(http.MethodPost, "https://example.invalid", strings.NewReader("first"))
+	require.NoError(t, err)
+	resp, err := capture.DoUpstream(req, func(r *http.Request) (*http.Response, error) {
+		assert.EqualValues(t, 5, r.ContentLength)
+		require.NotNil(t, r.GetBody)
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		assert.Equal(t, "first", string(body))
+		require.NoError(t, r.Body.Close())
+		return &http.Response{StatusCode: 502, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}, nil
+	})
+	require.NoError(t, err)
+	_, err = io.ReadAll(resp.Body)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.NoError(t, resp.Body.Close())
+	capture.EndAttempt("bad_response")
+
+	capture.Attempt(1, 21)
+	next, err := http.NewRequest(http.MethodGet, "https://example.invalid", http.NoBody)
+	require.NoError(t, err)
+	resp, err = capture.DoUpstream(next, func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, http.NoBody, r.Body)
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"text/event-stream; charset=utf-8"}},
+			Body:       io.NopCloser(strings.NewReader("data: [DONE]\n\n")),
+		}, nil
+	})
+	require.NoError(t, err)
+	_, err = io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	capture.EndAttempt("")
+	assert.False(t, capture.report.Failed)
+	parts := capture.report.Parts
+	require.Len(t, parts, 4)
+	assert.Equal(t, "first", string(parts[0].head))
+	assert.Equal(t, "read_failed", parts[1].Status)
+	assert.Equal(t, 17, parts[1].Channel)
+	assert.Equal(t, "no_body", parts[2].Status)
+	assert.Equal(t, 2, parts[3].Attempt)
+	assert.Equal(t, 21, parts[3].Channel)
+	assert.Equal(t, "data: [DONE]\n\n", string(parts[3].head))
 }
 
 func openTestSpool(dest *destination, id string, ended time.Time) (*os.File, *Report, int64, error) {
@@ -866,9 +945,30 @@ func TestFailureReportRecoversSpoolAndDeletesOnlyAfterVerifiedUpload(t *testing.
 
 func TestFailureReportUploadsOnlyToOriginalOSSDestination(t *testing.T) {
 	isolateArchiveIO(t)
+	t.Setenv("CRYPTO_SECRET", "report-storage-test-secret-32-bytes")
+	const public = `{"mode":"off","oss":{"auth_mode":"access_key","region":"cn-hongkong","bucket":"original","prefix":"archive","endpoint":"https://oss-cn-hongkong.aliyuncs.com","access_key_id":"fixture-access-id","access_key_secret":"fixture-secret"}}`
+	request, err := ParseSettings(public)
+	require.NoError(t, err)
+	require.NoError(t, request.OSS.ResolveCredentials(public, OSSSettings{}))
+	stored, err := request.StoredValue()
+	require.NoError(t, err)
+	restored, err := ParseStoredSettings(stored)
+	require.NoError(t, err)
+	_, err = ParseStoredSettings(strings.Replace(stored, "original", "other-bucket", 1))
+	require.ErrorContains(t, err, "decrypt")
+	internal := OSSSettings{Region: "cn-hongkong", Bucket: "original", Prefix: "archive", Endpoint: "https://oss-cn-hongkong-internal.aliyuncs.com"}
+	assert.Equal(t, internal.destinationID(), restored.OSS.destinationID())
+	for _, invalid := range []string{"http://oss-cn-hongkong.aliyuncs.com", "https://oss-cn-beijing.aliyuncs.com", "https://oss-cn-hongkong.aliyuncs.com.example.org", internal.Endpoint} {
+		_, err := ParseSettings(strings.Replace(public, request.OSS.Endpoint, invalid, 1))
+		require.ErrorContains(t, err, "Invalid failure report OSS configuration")
+	}
 	var objects sync.Map
 	var putCount atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Authorization"), "fixture-access-id") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		switch r.Method {
 		case http.MethodPut:
 			putCount.Add(1)
@@ -892,8 +992,8 @@ func TestFailureReportUploadsOnlyToOriginalOSSDestination(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := oss.NewClient(oss.LoadDefaultConfig().WithRegion("cn-hangzhou").WithEndpoint(server.URL).
-		WithUsePathStyle(true).WithCredentialsProvider(credentials.NewAnonymousCredentialsProvider()).WithRetryMaxAttempts(1))
+	client := oss.NewClient(oss.LoadDefaultConfig().WithRegion(restored.OSS.Region).WithEndpoint(server.URL).
+		WithUsePathStyle(true).WithCredentialsProvider(restored.OSS.credentialsProvider()).WithRetryMaxAttempts(1))
 
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -908,19 +1008,32 @@ func TestFailureReportUploadsOnlyToOriginalOSSDestination(t *testing.T) {
 	require.True(t, dest.save(&legacy, unbound))
 
 	original := legacy
-	original.OSS = OSSSettings{Region: "cn-hangzhou", Endpoint: server.URL, Bucket: "original", Prefix: "archive"}
+	original.Mode = CaptureErrors
+	original.OSS = restored.OSS
 	original.remote = newRemoteArchive(original.OSS)
 	original.remote.store = client
 	configured.Store(&original)
+	const incoming = `{"messages":[{"role":"invalid-test-role","content":"archive-marker"}]}`
+	const delivered = `{"error":{"message":"invalid role"}}`
 	captureReport := func(cfg *Settings) *Report {
 		t.Helper()
-		capture := Begin(common.NewRequestId())
-		require.NotNil(t, capture)
-		capture.Finish()
+		id := common.NewRequestId()
+		engine := gin.New()
+		engine.POST("/relay", func(c *gin.Context) { ObserveHTTP(c, id) }, func(c *gin.Context) {
+			_, err := io.ReadAll(c.Request.Body)
+			require.NoError(t, err)
+			c.Data(http.StatusBadRequest, "application/json", []byte(delivered))
+		})
+		req := httptest.NewRequest(http.MethodPost, "/relay", strings.NewReader(incoming))
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		require.Equal(t, http.StatusBadRequest, res.Code)
 		require.NotEmpty(t, queue)
 		staged := <-queue
 		t.Cleanup(func() { retained.Add(-int64(staged.budget)); pending.Add(-int64(staged.budget)) })
-		require.Same(t, capture, staged)
+		require.Equal(t, id, staged.report.ID)
+		require.True(t, staged.report.Failed)
 		require.True(t, dest.save(cfg, &staged.report))
 		return &staged.report
 	}
@@ -944,6 +1057,39 @@ func TestFailureReportUploadsOnlyToOriginalOSSDestination(t *testing.T) {
 	}
 	require.EqualValues(t, 2, putCount.Load())
 
+	// Change a live destination, reload its encrypted history as a restart
+	// would, and drain a pending file only to its original object prefix.
+	moved := original
+	moved.OSS.Prefix = "changed"
+	require.NoError(t, moved.ApplyStorageTransition(original, now))
+	encoded, err := moved.StoredValue()
+	require.NoError(t, err)
+	assert.NotContains(t, encoded, "fixture-secret")
+	reloaded, err := ParseStoredSettings(encoded)
+	require.NoError(t, err)
+	require.Len(t, reloaded.prior, 1)
+	reloaded.Publish(now)
+	snapshot := configured.Load()
+	snapshot.remote.store = client
+	snapshot.prior[0].remote.store = client
+	require.True(t, upload(bound, snapshot.remote).uploaded)
+	_, wrongLocation := objects.Load("/original/" + moved.OSS.key(bound.ID))
+	assert.False(t, wrongLocation)
+	file, archived, offset, err := OpenRemote(t.Context(), bound.ID)
+	require.NoError(t, err)
+	require.Len(t, archived.Parts, 2)
+	expected := map[string]string{Incoming: incoming, Delivered: delivered}
+	for _, part := range archived.Parts {
+		content, err := io.ReadAll(io.NewSectionReader(file, offset+part.Offset, int64(part.Length)))
+		require.NoError(t, err)
+		assert.Equal(t, expected[part.Direction], string(content))
+		delete(expected, part.Direction)
+	}
+	assert.Empty(t, expected)
+	snapshot.prior[0].Until = now.Add(-time.Second).Unix()
+	_, _, _, err = OpenRemote(t.Context(), bound.ID)
+	require.Error(t, err)
+
 	disabled := original
 	disabled.Mode = CaptureOff
 	require.NoError(t, disabled.ApplyStorageTransition(original, now.Add(-72*time.Hour)))
@@ -958,14 +1104,15 @@ func TestFailureReportUploadsOnlyToOriginalOSSDestination(t *testing.T) {
 		assert.False(t, result.uploaded)
 		assert.True(t, result.corrupt)
 	}
-	assert.EqualValues(t, 2, putCount.Load(), "neither stale spool may issue a PUT to the new bucket")
+	assert.EqualValues(t, 3, putCount.Load(), "neither stale spool may issue a PUT to the new bucket")
+	active.Store(dest)
 	next.Mode = CaptureAll
 	fresh := captureReport(&next)
 	require.True(t, upload(fresh, next.remote).uploaded)
 	_, metadata, _, err := OpenRemote(t.Context(), fresh.ID)
 	require.NoError(t, err)
 	assert.Equal(t, fresh.ID, metadata.ID)
-	assert.EqualValues(t, 3, putCount.Load())
+	assert.EqualValues(t, 4, putCount.Load())
 }
 
 func TestFailureReportECSCredentialsRequireMetadataToken(t *testing.T) {

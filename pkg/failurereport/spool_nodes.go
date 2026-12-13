@@ -68,5 +68,5 @@ func (d *destination) canReleaseRecovery(cfg *Settings, uploads spoolUploads, no
 			return false
 		}
 	}
-	return d.claim == nil || (d.scanned && (d.files == 0 || cfg.remote == nil || now.Before(d.uploadScan.next) || len(uploads.pending) >= cap(uploads.jobs)/2))
+	return d.claim == nil || (d.scanned && (d.files == 0 || (cfg.remote == nil && len(cfg.prior) == 0) || now.Before(d.uploadScan.next) || len(uploads.pending) >= cap(uploads.jobs)/2))
 }

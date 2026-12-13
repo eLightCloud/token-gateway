@@ -17,9 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useId, useMemo } from 'react'
+import { useId, useMemo } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import * as z from 'zod'
 
 import {
@@ -45,6 +46,7 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
+import { FailureReportSettings } from './failure-report-settings'
 import { HistoryLogCleanup } from './history-log-cleanup'
 import { ServerLogFiles } from './server-log-files'
 
@@ -62,6 +64,7 @@ const logSettingsSchema = z.object({
 type LogSettingsFormValues = z.infer<typeof logSettingsSchema>
 
 type LogSettingsSectionProps = {
+  archive?: string
   defaultValues: {
     LogConsumeEnabled: boolean
     'log_setting.user_export_enabled': boolean
@@ -93,14 +96,15 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
   )
   const form = useForm<LogSettingsFormValues>({
     resolver: zodResolver(logSettingsSchema),
-    defaultValues: formDefaults,
+    values: formDefaults,
+    resetOptions: { keepDirtyValues: true },
   })
 
-  useEffect(() => {
-    form.reset(formDefaults)
-  }, [formDefaults, form])
-
-  const onSubmit = async (values: LogSettingsFormValues) => {
+  const saving = updateOption.isPending || form.formState.isSubmitting
+  const onSubmit = async (
+    values: LogSettingsFormValues,
+    saveReport?: () => Promise<boolean>
+  ) => {
     const changes = [
       ['LogConsumeEnabled', values.LogConsumeEnabled],
       [
@@ -113,21 +117,30 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
         values.system_task_setting.retention_days,
       ],
     ] as const
-    for (const [key, value] of changes) {
-      if (value === props.defaultValues[key]) continue
-      await updateOption.mutateAsync({ key, value })
+    const edits = changes.filter(
+      ([key, value]) => value !== props.defaultValues[key]
+    )
+    if (!edits.length && !saveReport) {
+      toast.info(t('No changes to save'))
+      return
+    }
+    if (saveReport && !(await saveReport())) return
+    for (const [key, value] of edits) {
+      try {
+        await updateOption.mutateAsync({ key, value })
+      } catch {
+        // useUpdateOption already reports the failed write.
+        return
+      }
     }
   }
 
   return (
     <SettingsSection title={t('Log Maintenance')} className='gap-6'>
       <Form {...form}>
-        <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
-          <SettingsPageFormActions
-            onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
-            saveLabel='Save log settings'
-          />
+        <SettingsForm
+          onSubmit={form.handleSubmit((values) => onSubmit(values))}
+        >
           <div
             role='group'
             aria-labelledby={recordingTitleId}
@@ -268,6 +281,18 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
       <Separator />
 
       <ServerLogFiles />
+
+      <FailureReportSettings
+        value={props.archive}
+        savingLogs={saving}
+        renderActions={(pending, saveReport) => (
+          <SettingsPageFormActions
+            onSave={form.handleSubmit((values) => onSubmit(values, saveReport))}
+            isSaving={saving || pending}
+            saveLabel='Save log settings'
+          />
+        )}
+      />
     </SettingsSection>
   )
 }

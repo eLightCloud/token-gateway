@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AxiosError } from 'axios'
 import { toast } from 'sonner'
@@ -9,6 +9,73 @@ import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 
 import { FailureReportDialog } from '../failure-report-dialog'
+
+test('shows both directions per upstream attempt and opens the selected response', async () => {
+  const user = userEvent.setup()
+  const captured = { status: 'captured', length: 12 }
+  const first = { ...captured, attempt: 1, channel: 37 }
+  const retry = { ...captured, attempt: 2, channel: 42 }
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce({
+      data: {
+        id: 'failed-request',
+        parts: [
+          { ...captured, direction: 'client_request', offset: 0 },
+          { ...first, direction: 'upstream_request', offset: 12 },
+          {
+            ...first,
+            direction: 'upstream_response',
+            offset: 24,
+            http_status: 503,
+          },
+          { ...retry, direction: 'upstream_request', offset: 36 },
+          {
+            ...retry,
+            direction: 'upstream_response',
+            offset: 48,
+            http_status: 400,
+          },
+          { ...captured, direction: 'client_response', offset: 60 },
+        ],
+      },
+    })
+    .mockResolvedValueOnce({
+      data: new TextEncoder().encode('{"code":400}').buffer,
+    })
+  const queryClient = new QueryClient()
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <FailureReportDialog requestId='failed-request' />
+    </QueryClientProvider>
+  )
+  try {
+    await user.click(screen.getByRole('button', { name: 'Failure report' }))
+    await screen.findByText('failed-request')
+    for (const name of [
+      'Client to gateway',
+      'Gateway to upstream · Attempt 1 · #37',
+      'Upstream to gateway · Attempt 1 · #37',
+      'Gateway to upstream · Attempt 2 · #42',
+      'Gateway to client',
+    ]) {
+      expect(screen.getByRole('heading', { name })).toBeVisible()
+    }
+    const response = within(
+      screen.getByRole('region', {
+        name: 'Upstream to gateway · Attempt 2 · #42',
+      })
+    )
+    expect(response.getByText('Available · 400')).toBeVisible()
+    await user.click(response.getByRole('button', { name: 'View' }))
+    expect(await response.findByText('{"code":400}')).toBeVisible()
+    expect(get.mock.calls[1]?.[1]?.params).toMatchObject({ part: 4 })
+  } finally {
+    view.unmount()
+    queryClient.clear()
+    get.mockRestore()
+  }
+})
 
 test('requests the original body only after the explicit action', async () => {
   const user = userEvent.setup()

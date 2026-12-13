@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/failurereport"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 )
@@ -35,7 +36,7 @@ func (client ChannelBillHTTPClient) Do(req *http.Request) (*http.Response, error
 		}}
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	}
-	resp, err := client.Client.Do(req)
+	resp, err := failurereport.FromGin(client.Context).DoUpstream(req, client.Client.Do)
 	if client.Context != nil {
 		// Replace an earlier attempt's identifier even when this attempt has none.
 		client.Context.Set(common.UpstreamRequestIdKey, channelBillUpstreamRequestID(resp))

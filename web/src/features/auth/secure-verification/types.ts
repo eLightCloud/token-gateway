@@ -35,6 +35,7 @@ export type SecurityProofScope =
   | 'email.delivery.test.send'
   | 'vantage.integration.settings.write'
   | 'video.enhance.settings.write'
+  | 'failure.report.settings.write'
   | 'channel.key.read'
   | 'billing.wallet_refund.approve'
   | 'passkey.register'

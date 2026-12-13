@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { formatTimestamp } from '@/lib/format'
+import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 
 import {
   SettingsForm,
@@ -14,29 +14,38 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { ReportStorageFields } from './failure-report-oss'
+import { useReportStorage, type ReportStorage } from './use-report-storage'
 
 const failureReportOption = 'failure_report_setting.archive'
 
 type ArchiveSettings = {
   mode: 'off' | 'errors' | 'all'
-  oss: { region: string; endpoint: string; bucket: string; prefix: string }
+  oss: ReportStorage
   directory: string
   max_mib: number
   nodes: string
   retired: string[]
-  ossChangeAfter: number
 }
 
-export function FailureReportSettings(props: { value: unknown }) {
-  const { retired, ossChangeAfter, ...initial } = parseArchiveSettings(
-    props.value
-  )
+type RenderLogActions = (
+  pending: boolean,
+  saveReport?: () => Promise<boolean>
+) => ReactNode
+
+export function FailureReportSettings(props: {
+  value: unknown
+  savingLogs?: boolean
+  renderActions?: RenderLogActions
+}) {
+  const { retired, ...initial } = parseArchiveSettings(props.value)
   return (
     <ArchiveForm
       key={JSON.stringify(initial)}
       initial={initial}
       retired={retired}
-      ossChangeAfter={ossChangeAfter}
+      savingLogs={props.savingLogs}
+      renderActions={props.renderActions}
     />
   )
 }
@@ -44,12 +53,18 @@ export function FailureReportSettings(props: { value: unknown }) {
 function parseArchiveSettings(value: unknown): ArchiveSettings {
   const defaults: ArchiveSettings = {
     mode: 'off',
-    oss: { region: '', endpoint: '', bucket: '', prefix: '' },
+    oss: {
+      region: '',
+      endpoint: '',
+      bucket: '',
+      prefix: '',
+      auth_mode: 'ecs',
+      credentials_configured: false,
+    },
     directory: '',
     max_mib: 1024,
     nodes: '',
     retired: [],
-    ossChangeAfter: 0,
   }
   try {
     const parsed = typeof value === 'string' ? JSON.parse(value) : value
@@ -65,16 +80,15 @@ function parseArchiveSettings(value: unknown): ArchiveSettings {
     }
     return {
       mode,
-      ossChangeAfter:
-        typeof parsed.oss_change_after === 'number'
-          ? parsed.oss_change_after
-          : 0,
       oss: {
         region: typeof parsed.oss?.region === 'string' ? parsed.oss.region : '',
         endpoint:
           typeof parsed.oss?.endpoint === 'string' ? parsed.oss.endpoint : '',
         bucket: typeof parsed.oss?.bucket === 'string' ? parsed.oss.bucket : '',
         prefix: typeof parsed.oss?.prefix === 'string' ? parsed.oss.prefix : '',
+        auth_mode:
+          parsed.oss?.auth_mode === 'access_key' ? 'access_key' : 'ecs',
+        credentials_configured: parsed.oss?.credentials_configured === true,
       },
       directory: typeof parsed.directory === 'string' ? parsed.directory : '',
       max_mib: typeof parsed.max_mib === 'number' ? parsed.max_mib : 1024,
@@ -89,53 +103,55 @@ function parseArchiveSettings(value: unknown): ArchiveSettings {
 }
 
 function ArchiveForm(props: {
-  initial: Omit<ArchiveSettings, 'retired' | 'ossChangeAfter'>
+  initial: Omit<ArchiveSettings, 'retired'>
   retired: string[]
-  ossChangeAfter: number
+  savingLogs?: boolean
+  renderActions?: RenderLogActions
 }) {
   const { t } = useTranslation()
   const [values, setValues] = useState(props.initial)
   const [retiredDirectory, setRetiredDirectory] = useState('')
   const update = useUpdateOption()
+  const storage = useReportStorage(props.initial.oss)
+  const pending = update.isPending || storage.form.formState.isSubmitting
+  const formRef = useRef<HTMLFormElement>(null)
+  const dirty =
+    storage.form.formState.isDirty ||
+    values.mode !== props.initial.mode ||
+    values.directory !== props.initial.directory ||
+    values.nodes !== props.initial.nodes ||
+    values.max_mib !== props.initial.max_mib
   const id = useId()
-  let storageNotice = ''
-  if (props.initial.mode !== 'off') {
-    storageNotice = t('Turn off report capture before changing storage')
-  } else if (props.initial.oss.bucket && !props.ossChangeAfter) {
-    storageNotice = t(
-      'Save the current OSS settings with capture off to start the 48-hour retention period'
-    )
-  } else if (props.ossChangeAfter * 1000 > Date.now()) {
-    storageNotice = t('You can change the OSS destination after {{time}}.', {
-      time: formatTimestamp(props.ossChangeAfter),
-    })
+  async function saveReport() {
+    // A page action lives outside the form, so run native constraints as well.
+    if (pending || props.savingLogs || !formRef.current?.reportValidity()) {
+      return false
+    }
+    let saved = false
+    await storage.form.handleSubmit(async (oss) => {
+      saved = await storage.save(values, oss)
+    })()
+    return saved
   }
   return (
     <SettingsSection title={t('Failure report')}>
+      {props.renderActions?.(pending, dirty ? saveReport : undefined)}
       <p className='text-muted-foreground text-sm'>
         {t('Request reports are available for 48 hours')}
       </p>
       <SettingsForm
+        ref={formRef}
+        autoComplete='off'
         onSubmit={(event) => {
           event.preventDefault()
-          update.mutate({
-            key: failureReportOption,
-            value: JSON.stringify({
-              ...values,
-              oss: Object.fromEntries(
-                Object.entries(values.oss).map(([key, value]) => [
-                  key,
-                  value.trim(),
-                ])
-              ),
-            }),
-          })
+          void saveReport()
         }}
       >
         <div className='space-y-2'>
           <Label htmlFor={`${id}-mode`}>{t('Report capture mode')}</Label>
           <NativeSelect
             id={`${id}-mode`}
+            disabled={pending}
             value={values.mode}
             onChange={(event) =>
               setValues({
@@ -165,6 +181,7 @@ function ArchiveForm(props: {
             <Label htmlFor={`${id}-path`}>{t('Archive directory')}</Label>
             <Input
               id={`${id}-path`}
+              disabled={pending}
               aria-describedby={`${id}-path-description`}
               value={values.directory}
               required={values.mode !== 'off'}
@@ -177,9 +194,13 @@ function ArchiveForm(props: {
               id={`${id}-path-description`}
               className='text-muted-foreground text-xs'
             >
-              {t(
-                'Use an existing directory without symbolic links on each capture node'
-              )}
+              {props.initial.mode !== 'off'
+                ? t(
+                    'Turn off report capture before changing the archive directory'
+                  )
+                : t(
+                    'Use an existing directory without symbolic links on each capture node'
+                  )}
             </p>
           </div>
           <div className='space-y-2'>
@@ -188,6 +209,7 @@ function ArchiveForm(props: {
             </Label>
             <Input
               id={`${id}-size`}
+              disabled={pending}
               type='number'
               required
               min={1}
@@ -202,6 +224,7 @@ function ArchiveForm(props: {
             <Label htmlFor={`${id}-nodes`}>{t('Capture node names')}</Label>
             <Input
               id={`${id}-nodes`}
+              disabled={pending}
               value={values.nodes}
               maxLength={1024}
               onChange={(event) =>
@@ -216,43 +239,28 @@ function ArchiveForm(props: {
             </p>
           </div>
         </SettingsFormGrid>
-        <fieldset className='space-y-3' disabled={props.initial.mode !== 'off'}>
+        <fieldset className='space-y-3' disabled={pending}>
           <legend className='text-sm font-medium'>{t('OSS storage')}</legend>
-          {storageNotice && (
-            <p className='text-muted-foreground text-xs'>{storageNotice}</p>
+          {props.initial.oss.bucket && (
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'After switching storage, keep the original OSS location accessible for 48 hours to view previous reports.'
+              )}
+            </p>
           )}
-          <SettingsFormGrid>
-            {(
-              [
-                ['region', t('OSS region')],
-                ['endpoint', t('OSS internal endpoint')],
-                ['bucket', t('OSS bucket')],
-                ['prefix', t('OSS object prefix')],
-              ] as const
-            ).map(([field, label]) => (
-              <div key={field} className='space-y-2'>
-                <Label htmlFor={`${id}-${field}`}>{label}</Label>
-                <Input
-                  id={`${id}-${field}`}
-                  value={values.oss[field]}
-                  required={values.mode !== 'off' && field !== 'prefix'}
-                  onChange={(event) =>
-                    setValues({
-                      ...values,
-                      oss: { ...values.oss, [field]: event.target.value },
-                    })
-                  }
-                />
-              </div>
-            ))}
-          </SettingsFormGrid>
+          <ReportStorageFields
+            form={storage.form}
+            initial={props.initial.oss}
+            required={values.mode !== 'off'}
+          />
         </fieldset>
         <div>
-          <Button type='submit' disabled={update.isPending}>
+          <Button type='submit' disabled={pending || props.savingLogs}>
             {t('Save changes')}
           </Button>
         </div>
       </SettingsForm>
+      <SecureVerificationDialog {...storage.dialogProps} />
       {props.retired.length > 0 && (
         <div className='space-y-2'>
           <h3 className='text-sm font-medium'>
