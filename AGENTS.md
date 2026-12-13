@@ -44,6 +44,10 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 ## Rules
 
+### Test Environment Deployment (Hard Constraint)
+
+Read [.agents/rules/deployment.md](.agents/rules/deployment.md) before updating or deploying the test environment. Edit and test code locally, commit it, and push it to Git first. The test server must pull the pushed commit with `git pull --ff-only`. Never edit source code on the test server or copy local source files or patches there. Verify the target commit and a clean working tree before building and after deployment.
+
 ### Local Extension Boundaries (Hard Constraints)
 
 - **Minimal-intrusion feature work:** The main implementation of every feature addition or enhancement MUST live in new, dedicated files or modules. Existing new-api files may receive only the narrowest unavoidable integration changes, such as imports, registration, routing, or a call site. Modest duplication is preferable to refactoring, moving, or expanding upstream code merely for reuse.
