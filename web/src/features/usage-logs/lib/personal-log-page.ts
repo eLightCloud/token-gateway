@@ -1,5 +1,10 @@
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useId, useState } from 'react'
+import {
+  isCancelledError,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
+import { useEffect, useId, useState } from 'react'
 import { toast } from 'sonner'
 
 import { api } from '@/lib/api'
@@ -15,12 +20,18 @@ import { buildQueryParams } from './query-params'
 import { buildApiParams } from './utils'
 
 type PersonalLogPage = {
+  snapshot?: string
   items: UsageLog[]
   record_keys: string[]
   next_cursor: string
 }
 
-type PersonalLogScroll = { scope: string; cursors: string[]; version: number }
+type PersonalLogScroll = {
+  scope: string
+  cursors: string[]
+  version: number
+  snapshot?: string
+}
 
 function isPersonalLogPageUnavailable(error: unknown): boolean {
   const status = getServerErrorStatus(error)
@@ -35,6 +46,8 @@ function isPersonalLogPageUnavailable(error: unknown): boolean {
 }
 
 export function usePersonalLogPage(config: {
+  isAdmin?: boolean
+  snapshot?: string
   enabled: boolean
   asOf?: number
   role?: number
@@ -45,18 +58,34 @@ export function usePersonalLogPage(config: {
 }) {
   const client = useQueryClient()
   const session = useId()
-  const params = buildApiParams({ ...config, page: 1, isAdmin: false })
-  if (!config.searchParams.startTime && !config.searchParams.endTime) {
-    delete params.start_timestamp
-    delete params.end_timestamp
-  }
+  const isAdmin = Boolean(config.isAdmin)
+  const params = buildApiParams({
+    ...config,
+    page: 1,
+    isAdmin,
+    personalLatest: !isAdmin,
+    snapshot: undefined,
+  })
   delete params.p
   const search = buildQueryParams({ ...params })
-  const scope = `${session}:${config.userId}:${config.role}:${search}`
+  const endpoint = isAdmin ? '/api/log/page' : '/api/log/self/page'
+  const viewer = `${endpoint}:${config.userId}:${config.role}`
+  const scope = `${session}:${viewer}:${search}`
+  // fetchQuery preloads the next page without a mounted observer. Cancel it
+  // explicitly when the viewer switches scope or starts another search.
+  useEffect(
+    () => () => {
+      void client.cancelQueries({
+        queryKey: ['personal-log-page', scope],
+        type: 'inactive',
+      })
+    },
+    [client, scope]
+  )
   const [saved, setSaved] = useState<PersonalLogScroll>()
   const [moving, setMoving] = useState(false)
-  const [unavailableFor, setUnavailableFor] = useState<number>()
-  const unavailable = unavailableFor != null && unavailableFor === config.userId
+  const [unavailableFor, setUnavailableFor] = useState<string>()
+  const unavailable = unavailableFor === viewer
   const scroll =
     saved?.scope === scope
       ? saved
@@ -67,19 +96,22 @@ export function usePersonalLogPage(config: {
     return queryOptions({
       queryKey: ['personal-log-page', scope, target.version, cursor],
       queryFn: async ({ signal }) => {
-        const url = `/api/log/self/page?${search}&cursor=${encodeURIComponent(cursor)}`
+        const query = new URLSearchParams(search)
+        query.set('cursor', cursor)
+        const snapshot = target.snapshot ?? config.snapshot
+        if (!cursor && snapshot) query.set('snapshot', snapshot)
         let page: PersonalLogPage
         try {
           const response = await api.get<{
             success: boolean
             data: PersonalLogPage
-          }>(url, { signal })
+          }>(`${endpoint}?${query}`, { signal, disableDuplicate: true })
           page = requireServerSuccess(response.data).data
         } catch (error) {
           if (signal.aborted || !isPersonalLogPageUnavailable(error)) {
             throw error
           }
-          setUnavailableFor(config.userId)
+          setUnavailableFor(viewer)
           return null
         }
         return {
@@ -88,6 +120,7 @@ export function usePersonalLogPage(config: {
             record_key: page.record_keys[index],
           })),
           nextCursor: page.next_cursor,
+          snapshot: page.snapshot,
         }
       },
       retry: false,
@@ -107,13 +140,14 @@ export function usePersonalLogPage(config: {
       const page = await client.fetchQuery(optionsFor(target))
       if (page) setSaved(target)
     } catch (error) {
+      if (isCancelledError(error)) return
       toast.error(getServerErrorMessage(error, 'Failed to load logs'))
     } finally {
       setMoving(false)
     }
   }
 
-  const latest = { ...scroll, cursors: [''], version: scroll.version + 1 }
+  const latest = { scope, cursors: [''], version: scroll.version + 1 }
   const next = query.data?.nextCursor
   return {
     query,
@@ -126,7 +160,13 @@ export function usePersonalLogPage(config: {
     previous: () =>
       void move({ ...scroll, cursors: scroll.cursors.slice(0, -1) }),
     next: () => {
-      if (next) void move({ ...scroll, cursors: [...scroll.cursors, next] })
+      if (next) {
+        void move({
+          ...scroll,
+          snapshot: query.data?.snapshot,
+          cursors: [...scroll.cursors, next],
+        })
+      }
     },
   }
 }

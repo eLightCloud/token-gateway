@@ -1324,6 +1324,35 @@ func TestOrganizationUsageOptimizationContracts(t *testing.T) {
 			require.NoError(t, verifyOrganizationUsageConservation(&payload))
 		}
 	})
+	t.Run("usage_model_index_maintenance", func(t *testing.T) {
+		setupOrganizationUsageTest(t)
+		seedOrganizationUsageLog(t, 950, "preserved", 1, 42, 7, 3, 1)
+		ctx, kind := context.Background(), common.LogDatabaseType()
+		require.ErrorContains(t, MaintainUsageLogModelIndex(ctx, LOG_DB, kind, "verify"), "missing")
+		assert.False(t, LOG_DB.Migrator().HasIndex(&Log{}, usageLogModelIndex))
+		require.NoError(t, LOG_DB.Exec("CREATE INDEX "+usageLogModelIndex+" ON logs (model_name, id, created_at)").Error)
+		require.ErrorContains(t, MaintainUsageLogModelIndex(ctx, LOG_DB, kind, "prepare"), "refusing")
+		columns, err := logIndexOrderedColumns(LOG_DB, usageLogModelIndex, kind)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"model_name", "id", "created_at"}, columns)
+		require.NoError(t, LOG_DB.Migrator().DropIndex(&Log{}, usageLogModelIndex))
+
+		require.NoError(t, LOG_DB.Exec("CREATE INDEX local_log_search ON logs (model_name, created_at, id, type)").Error)
+		require.NoError(t, MaintainUsageLogModelIndex(ctx, LOG_DB, kind, "prepare"))
+		assert.False(t, LOG_DB.Migrator().HasIndex(&Log{}, usageLogModelIndex), "reuse a compatible existing index")
+		require.NoError(t, LOG_DB.Migrator().DropIndex(&Log{}, "local_log_search"))
+		for range 2 {
+			require.NoError(t, MaintainUsageLogModelIndex(ctx, LOG_DB, kind, "prepare"))
+			require.NoError(t, MaintainUsageLogModelIndex(ctx, LOG_DB, kind, "verify"))
+		}
+		columns, err = logIndexOrderedColumns(LOG_DB, usageLogModelIndex, kind)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"model_name", "created_at", "id"}, columns)
+		var log Log
+		require.NoError(t, LOG_DB.Where("model_name = ?", "preserved").Take(&log).Error)
+		assert.Equal(t, 42, log.Quota)
+		require.NoError(t, LOG_DB.Migrator().DropIndex(&Log{}, usageLogModelIndex))
+	})
 	t.Run("explicit_time_index_maintenance", func(t *testing.T) {
 		setupOrganizationUsageTest(t)
 		seedOrganizationUsageLog(t, 950, "preserved", 1, 42, 7, 3, 1)

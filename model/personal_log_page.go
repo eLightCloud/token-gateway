@@ -29,6 +29,7 @@ type PersonalLogPage struct {
 	Logs         []*Log
 	RecordKeys   []string
 	NextCursor   string
+	Snapshot     string
 	ResellerKind string
 }
 

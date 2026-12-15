@@ -6,6 +6,7 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 
 export function PersonalLogStatsAction(props: {
   busy: boolean
+  disabled?: boolean
   error: Error | null
   onCalculate: () => void
   children: ReactNode
@@ -16,7 +17,7 @@ export function PersonalLogStatsAction(props: {
       <Button
         variant='outline'
         size='sm'
-        disabled={props.busy}
+        disabled={props.busy || props.disabled}
         onClick={props.onCalculate}
       >
         {t('Calculate statistics for selected range')}

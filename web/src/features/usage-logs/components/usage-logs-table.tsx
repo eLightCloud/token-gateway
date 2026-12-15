@@ -49,7 +49,7 @@ import {
 import { shouldShowBillingSource } from '../lib/billing-source'
 import { useColumnsByCategory } from '../lib/columns'
 import { parseLogOther } from '../lib/format'
-import { usePersonalLogPage } from '../lib/personal-log-page'
+import { UsageLogRead, useUsageLogPaging } from '../lib/usage-log-paging'
 import {
   UsageLogSnapshot,
   useUsageLogSnapshot,
@@ -57,8 +57,8 @@ import {
 import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
-import { PersonalLogPager } from './personal-log-pager'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
+import { UsageLogPagination } from './usage-log-pagination'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
 import { useLogsViewScope, type LogsViewAccess } from './usage-logs-provider'
 
@@ -110,17 +110,18 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const userId = useAuthStore((state) => state.auth.user?.id)
   const role = useAuthStore((state) => state.auth.user?.role)
   const snapshot = useUsageLogSnapshot(userId, role, viewAccess, searchParams)
-  const asOf = logCategory === 'common' ? snapshot.asOf : undefined
-  const personalFirstPage =
-    logCategory === 'common' && !isAdmin && (searchParams.page ?? 1) <= 1
+  const isCommon = logCategory === 'common'
+  const asOf = isCommon ? snapshot.asOf : undefined
+  const firstPage = isCommon && (searchParams.page ?? 1) <= 1
+  const personalFirstPage = firstPage && !isAdmin
   const { data: status, isLoading: statusLoading } = useQuery({
     ...statusQueryOptions,
     enabled: personalFirstPage,
   })
   const cursorAvailable =
-    personalFirstPage &&
+    firstPage &&
     userId != null &&
-    status?.personal_log_cursor_enabled === true
+    (isAdmin || status?.personal_log_cursor_enabled === true)
   const resellerKind = useAuthStore((state) => state.auth.user?.reseller_kind)
   const { data: showBillingSource = false } = useQuery({
     queryKey: ['usage-log-billing-source', isAdmin, userId],
@@ -187,18 +188,21 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     ],
   })
 
-  const personalPage = usePersonalLogPage({
+  const paging = useUsageLogPaging({
     asOf,
+    isAdmin,
     role,
     enabled: cursorAvailable,
     userId,
     pageSize: pagination.pageSize,
     searchParams,
-    columnFilters,
   })
-  const cursorMode = cursorAvailable && !personalPage.unavailable
+  const { cursorMode, page: cursorPage } = paging
+  const queryFilters = isCommon ? [] : columnFilters
   const legacyPage = useQuery({
     enabled: !cursorMode && !(personalFirstPage && statusLoading),
+    ...(isCommon && { retry: false, staleTime: Infinity }),
+    ...(cursorMode && { meta: { errorToast: false } }),
     queryKey: [
       'logs',
       logCategory,
@@ -208,19 +212,24 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       asOf,
       pagination.pageIndex + 1,
       pagination.pageSize,
-      columnFilters,
-      searchParams,
+      queryFilters,
+      isCommon ? snapshot.filters : searchParams,
+      paging.snapshot,
+      paging.personalLatest,
       t,
     ],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const result = await fetchLogsByCategory({
         asOf,
+        signal,
+        snapshot: paging.snapshot,
+        personalLatest: paging.personalLatest,
         logCategory,
         isAdmin,
         page: pagination.pageIndex + 1,
         pageSize: pagination.pageSize,
         searchParams,
-        columnFilters,
+        columnFilters: queryFilters,
       })
 
       if (!result?.success) {
@@ -244,7 +253,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   })
 
   const logs =
-    (cursorMode ? personalPage.query.data?.rows : legacyPage.data?.items) || []
+    (cursorMode ? cursorPage.query.data?.rows : legacyPage.data?.items) || []
   const columns = useColumnsByCategory(
     logCategory,
     isAdmin,
@@ -252,10 +261,10 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     showBillingSource
   )
   const isLoadingData = cursorMode
-    ? personalPage.query.isLoading
+    ? cursorPage.query.isLoading
     : legacyPage.isLoading || (personalFirstPage && statusLoading)
   const isFetching = cursorMode
-    ? personalPage.query.isFetching || personalPage.moving
+    ? cursorPage.query.isFetching || cursorPage.moving
     : legacyPage.isFetching
 
   const { table } = useDataTable({
@@ -286,16 +295,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
         : undefined,
   })
 
-  const isCommon = logCategory === 'common'
-  const manualStats =
-    isCommon &&
-    !isAdmin &&
-    (cursorAvailable ||
-      personalPage.unavailable ||
-      (personalFirstPage && statusLoading))
-  const listError = cursorMode
-    ? personalPage.query.error
-    : personalPage.unavailable && legacyPage.error
+  const listError = cursorMode ? cursorPage.query.error : legacyPage.error
   const emptyTitle = listError ? t('Failed to load logs') : t('No Logs Found')
   const emptyDescription = listError
     ? getServerErrorMessage(listError, t('Failed to load logs'))
@@ -308,16 +308,15 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       table={table}
       compactPagination={isMobile && isCommon}
       paginationContent={
-        (cursorMode && (
-          <PersonalLogPager
-            pageSize={pagination.pageSize}
-            busy={isFetching}
-            canGoBack={personalPage.canGoBack}
-            canGoNext={personalPage.canGoNext}
+        ((cursorMode || paging.numbered) && (
+          <UsageLogPagination
+            paging={paging}
+            table={table}
+            compact={isMobile}
+            busy={isFetching || legacyPage.isFetching}
+            countError={legacyPage.error}
             onRefresh={snapshot.refresh}
-            onPrevious={personalPage.previous}
-            onNext={personalPage.next}
-            onPageSizeChange={(size) => table.setPageSize(size)}
+            onCount={() => void paging.showNumbers(legacyPage.refetch)}
           />
         )) ||
         undefined
@@ -345,9 +344,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
         isCommon ? (
           <CommonLogsFilterBar
             table={table}
-            personalCursor={cursorMode}
+            personalCursor={paging.personalLatest}
+            cursorMode={cursorMode}
             onRefreshSnapshot={snapshot.refresh}
-            manualStats={manualStats}
           />
         ) : (
           <TaskLogsFilterBar table={table} logCategory={logCategory} />
@@ -381,6 +380,19 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     />
   )
   return (
-    <UsageLogSnapshot.Provider value={asOf}>{page}</UsageLogSnapshot.Provider>
+    <UsageLogSnapshot.Provider value={asOf}>
+      <UsageLogRead.Provider
+        value={{
+          snapshot: paging.snapshot,
+          ready:
+            !isFetching &&
+            !legacyPage.isFetching &&
+            !listError &&
+            !isLoadingData,
+        }}
+      >
+        {page}
+      </UsageLogRead.Provider>
+    </UsageLogSnapshot.Provider>
   )
 }

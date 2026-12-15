@@ -536,6 +536,10 @@ func TestPlatformBillingDetailsAndExportRequireRootSession(t *testing.T) {
 	ordinary := createMiddlewarePATUser(t, "bill-common", "channel-bill-common-fixture")
 	ordinarySession, err := service.CreateLoginSession(ordinary.Id, "password", "127.0.0.1", "channel-bill-test")
 	require.NoError(t, err)
+	admin := createMiddlewarePATUser(t, "bill-admin", "channel-bill-admin-fixture")
+	require.NoError(t, model.DB.Model(admin).Update("role", common.RoleAdminUser).Error)
+	adminSession, err := service.CreateLoginSession(admin.Id, "password", "127.0.0.1", "channel-bill-test")
+	require.NoError(t, err)
 	identity, internal, err := service.ParseDashboardAccessToken(rootSession.AccessToken)
 	require.NoError(t, err)
 	require.True(t, internal)
@@ -546,12 +550,14 @@ func TestPlatformBillingDetailsAndExportRequireRootSession(t *testing.T) {
 	const costRequest = "/api/reconciliation/transactions/channel-bill/attempts/fixture-attempt/cost"
 	const expense = "/api/reconciliation/transactions/customer-bill/expense-log"
 	const transactions = "/api/reconciliation/transactions/customer-bill/transactions/export"
+	const monthly = "/api/reconciliation/transactions/monthly-export"
 	const issue = "/api/reconciliation/transactions/customer-bill/issue"
 	reachable := func(c *gin.Context) { c.Status(http.StatusNoContent) }
 	router.POST(path, RootAuth(), reachable)
 	router.GET(cost, RootAuth(), reachable)
 	router.GET(expense, RootAuth(), reachable)
 	router.GET(transactions, RootAuth(), reachable)
+	router.GET(monthly, RootAuth(), reachable)
 	router.POST(issue, RootAuth(), reachable)
 	router.POST(cost, RootAuth(), reachable)
 	for _, test := range []struct {
@@ -560,6 +566,7 @@ func TestPlatformBillingDetailsAndExportRequireRootSession(t *testing.T) {
 	}{
 		{name: "root session", token: rootSession.AccessToken, status: http.StatusNoContent},
 		{name: "ordinary session", token: ordinarySession.AccessToken, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{name: "admin session", token: adminSession.AccessToken, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
 		{name: "root scoped token", token: scoped, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED"},
 		{name: "root legacy token", token: legacy, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED"},
 		{name: "expired root session token", token: issueExpiredDashboardAccessToken(t, identity), status: http.StatusUnauthorized},
@@ -568,6 +575,7 @@ func TestPlatformBillingDetailsAndExportRequireRootSession(t *testing.T) {
 		for _, operation := range []struct{ method, path string }{
 			{http.MethodPost, path}, {http.MethodGet, costRequest}, {http.MethodPost, costRequest},
 			{http.MethodGet, expense}, {http.MethodGet, transactions}, {http.MethodPost, issue},
+			{http.MethodGet, monthly},
 		} {
 			t.Run(test.name+"/"+operation.method+" "+operation.path, func(t *testing.T) {
 				request := httptest.NewRequest(operation.method, operation.path, nil)

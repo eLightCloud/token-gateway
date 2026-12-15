@@ -53,6 +53,6 @@ func GetPersonalLogPage(c *gin.Context) {
 	}
 	common.ApiSuccess(c, gin.H{
 		"items": projectLogsForReseller(page.ResellerKind, page.Logs), "record_keys": page.RecordKeys,
-		"next_cursor": page.NextCursor, "has_more": page.NextCursor != "",
+		"next_cursor": page.NextCursor, "has_more": page.NextCursor != "", "snapshot": page.Snapshot,
 	})
 }

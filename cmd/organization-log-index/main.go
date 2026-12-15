@@ -20,7 +20,7 @@ import (
 func main() {
 	kind := flag.String("database-type", "postgres", "sqlite, mysql or postgres")
 	dsnEnv := flag.String("dsn-env", "LOG_INDEX_DSN", "environment variable containing the target log database DSN")
-	candidate := flag.String("candidate", "time", "time, source-header, wallet-structured, wallet-unmarked, wallet-legacy or invoice-discount (PostgreSQL 9.6+; covering candidates require 11+)")
+	candidate := flag.String("candidate", "time", "time, usage-model (verify or prepare), source-header, wallet-structured, wallet-unmarked, wallet-legacy or invoice-discount (PostgreSQL 9.6+; covering candidates require 11+)")
 	phase := flag.String("phase", "verify", "prepare, verify, activate, recover; optional candidates also support drop; plan/load comparison is manual")
 	timeout := flag.Duration("timeout", 5*time.Minute, "maintenance execution deadline")
 	flag.Parse()
@@ -63,6 +63,9 @@ func run(kind, dsn, phase string, timeout time.Duration, candidate string) error
 	defer pool.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if candidate == "usage-model" {
+		return model.MaintainUsageLogModelIndex(ctx, db, common.DatabaseType(kind), phase)
+	}
 	if candidate == "source-header" {
 		return model.MaintainOrganizationLogSourceIndex(ctx, db, common.DatabaseType(kind), phase)
 	}

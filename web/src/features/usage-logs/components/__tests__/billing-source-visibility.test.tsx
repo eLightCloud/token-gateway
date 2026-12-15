@@ -86,6 +86,12 @@ async function renderLogs(props: {
           : [],
         all_subscriptions: [{ subscription: { status: 'expired' } }],
       }
+    } else if (url.startsWith('/api/log/page?')) {
+      data = {
+        items: records,
+        record_keys: ['first', 'second'],
+        next_cursor: '',
+      }
     } else if (
       url.startsWith('/api/log?') ||
       url.startsWith('/api/log/self?')

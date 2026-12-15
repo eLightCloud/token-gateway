@@ -12,6 +12,7 @@ func registerBillingStatementRoutes(api *gin.RouterGroup) {
 	platform.GET("", controller.BillingStatementHandler(model.BillingStatementPlatform, false))
 	platform.GET("/export", controller.BillingStatementHandler(model.BillingStatementPlatform, true))
 	platform.GET("/overview", controller.PlatformBillOverview)
+	platform.GET("/monthly-export", controller.ExportMonthlyBill)
 	platform.GET("/customer-bill", controller.PlatformCustomerBill)
 	platform.GET("/customer-bill/customers", controller.PlatformCustomerBillDirectory)
 	platform.GET("/customer-bill/history", controller.PlatformCustomerBillHistory)

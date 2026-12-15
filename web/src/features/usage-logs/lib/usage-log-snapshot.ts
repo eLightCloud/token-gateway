@@ -9,20 +9,17 @@ export function useUsageLogSnapshot(
   search: Record<string, unknown>
 ) {
   // Page changes and page-size changes keep the same published order versions.
-  const key = JSON.stringify([
-    userId,
-    role,
-    scope,
-    { ...search, page: undefined, pageSize: undefined },
-  ])
+  const filters = { ...search, page: undefined, pageSize: undefined }
+  const key = JSON.stringify([userId, role, scope, filters])
   const [snapshot, setSnapshot] = useState(() => ({
     key,
     asOf: Date.now() * 1000,
   }))
   if (snapshot.key !== key) {
-    setSnapshot({ key, asOf: Date.now() * 1000 })
+    setSnapshot({ key, asOf: Math.max(Date.now() * 1000, snapshot.asOf + 1) })
   }
   return {
+    filters,
     asOf: snapshot.asOf,
     refresh: () =>
       setSnapshot({

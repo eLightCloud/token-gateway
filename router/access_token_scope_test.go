@@ -148,6 +148,7 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	for _, key := range []string{
 		"GET /api/organization/current/members/candidates",
 		"GET /api/reconciliation/transactions", "GET /api/reconciliation/transactions/export",
+		"GET /api/reconciliation/transactions/monthly-export",
 		"GET /api/reconciliation/transactions/customer-bill/expense-log",
 		"GET /api/reconciliation/transactions/customer-bill/transactions/export",
 		"POST /api/reconciliation/transactions/channel-bill/export/prepare",

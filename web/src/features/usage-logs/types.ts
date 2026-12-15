@@ -525,6 +525,7 @@ export interface TaskArtifactsResponse {
 
 export interface GetLogsParams {
   view?: 'usage'
+  snapshot?: string
   as_of?: number
   p?: number
   page_size?: number
@@ -553,6 +554,8 @@ export interface GetLogsResponse {
 
 export interface GetLogStatsParams {
   view?: 'usage'
+  snapshot?: string
+  rates_only?: boolean
   as_of?: number
   type?: number
   username?: string
@@ -606,6 +609,9 @@ export interface GetTaskLogsParams {
  * Configuration for fetching logs by category
  */
 export interface FetchLogsConfig {
+  snapshot?: string
+  personalLatest?: boolean
+  signal?: AbortSignal
   asOf?: number
   logCategory: LogCategory
   isAdmin: boolean

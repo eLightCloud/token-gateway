@@ -116,7 +116,7 @@ interface CommonLogsFilterBarProps<TData> {
   table: Table<TData>
   personalCursor?: boolean
   onRefreshSnapshot?: () => void
-  manualStats?: boolean
+  cursorMode?: boolean
 }
 
 export function CommonLogsFilterBar<TData>(
@@ -132,7 +132,7 @@ export function CommonLogsFilterBar<TData>(
   const refreshSnapshot = props.onRefreshSnapshot
   const personalCursor = Boolean(props.personalCursor)
   const fetchingLogs = useIsFetching({
-    queryKey: [personalCursor ? 'personal-log-page' : 'logs'],
+    queryKey: [props.cursorMode ? 'personal-log-page' : 'logs'],
   })
   const { data: adminGroups } = useQuery({
     queryKey: ['groups'],
@@ -223,33 +223,34 @@ export function CommonLogsFilterBar<TData>(
 
   const handleApply = useCallback(
     (nextFilters: CommonLogFilters = filters) => {
-      const filterParams = buildSearchParams(nextFilters, 'common')
-      navigate({
+      const filterParams = {
+        ...buildSearchParams(nextFilters, 'common'),
+        type: [logType],
+      }
+      const navigation = navigate({
         to: '/usage-logs/$section',
         params: { section: 'common' },
         search: {
           ...filterParams,
-          type: [logType],
           page: 1,
-          ...(personalCursor && { pageSize: searchParams.pageSize }),
+          pageSize: searchParams.pageSize,
         },
       })
       if (refreshSnapshot) {
-        refreshSnapshot()
+        // A changed search receives a fresh snapshot from the route. Refreshing
+        // before it commits would send the previous filters a second time.
+        if (
+          buildSearchSourceKey(filterParams) ===
+          buildSearchSourceKey(searchParams)
+        ) {
+          void navigation.then(refreshSnapshot)
+        }
         return
       }
       queryClient.invalidateQueries({ queryKey: ['logs'] })
       queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
     },
-    [
-      filters,
-      logType,
-      navigate,
-      personalCursor,
-      refreshSnapshot,
-      queryClient,
-      searchParams.pageSize,
-    ]
+    [filters, logType, navigate, refreshSnapshot, queryClient, searchParams]
   )
 
   const handleReset = useCallback(() => {
@@ -268,28 +269,26 @@ export function CommonLogsFilterBar<TData>(
       logType: LOG_TYPE_ALL_VALUE,
     })
 
-    navigate({
+    const navigation = navigate({
       to: '/usage-logs/$section',
       params: { section: 'common' },
       search: {
         page: 1,
         ...resetSearch,
-        ...(personalCursor && { pageSize: searchParams.pageSize }),
+        pageSize: searchParams.pageSize,
       },
     })
     if (refreshSnapshot) {
-      refreshSnapshot()
+      if (
+        buildSearchSourceKey(resetSearch) === buildSearchSourceKey(searchParams)
+      ) {
+        void navigation.then(refreshSnapshot)
+      }
       return
     }
     queryClient.invalidateQueries({ queryKey: ['logs'] })
     queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
-  }, [
-    navigate,
-    personalCursor,
-    refreshSnapshot,
-    queryClient,
-    searchParams.pageSize,
-  ])
+  }, [navigate, personalCursor, refreshSnapshot, queryClient, searchParams])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -333,12 +332,7 @@ export function CommonLogsFilterBar<TData>(
     'Only used to find historical logs. New records are available in Audit Logs.'
   )
 
-  const statsBar = (
-    <CommonLogsStats
-      manual={props.manualStats}
-      personalCursor={personalCursor}
-    />
-  )
+  const statsBar = <CommonLogsStats personalCursor={personalCursor} />
   const sensitiveToggle = (
     <Tooltip>
       <TooltipTrigger

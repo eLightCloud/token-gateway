@@ -140,6 +140,11 @@ func TestSeedanceUsageLogProjection(t *testing.T) {
 				require.EqualValues(t, 1, n)
 				require.Len(t, rows, 1)
 				assert.Equal(t, 120, rows[0].Quota)
+				if dialect != "clickhouse" {
+					page, err := ReadAdminSeedanceUsagePage(ctx, query, 1, "")
+					require.NoError(t, err)
+					assert.Equal(t, rows, page.Logs)
+				}
 			}
 			require.NoError(t, migrateSeedanceUsageReadModel(db))
 			refund := raw
@@ -188,11 +193,23 @@ func TestSeedanceUsageLogProjection(t *testing.T) {
 			stats, err := SumSeedanceUsageLogs(ctx, query)
 			require.NoError(t, err)
 			assert.Equal(t, Stat{Quota: 100, Rpm: 1, Tpm: 12345}, stats)
+			if dialect == "clickhouse" {
+				_, err := ReadAdminSeedanceUsagePage(ctx, query, 1, "")
+				require.ErrorContains(t, err, "Personal log pagination is unavailable")
+			} else {
+				t.Run("admin_cursor", func(t *testing.T) {
+					testUsagePageCursor(t, query, raw)
+				})
+			}
 			earlier := query
 			earlier.Filter.EndTimestamp = at - 1
 			stats, err = SumSeedanceUsageLogs(ctx, earlier)
 			require.NoError(t, err)
 			assert.Equal(t, Stat{Rpm: 1, Tpm: 12345}, stats)
+			earlier.Filter.StartTimestamp, earlier.Filter.EndTimestamp = at-3600, at-1800
+			stats, err = SumSeedanceUsageLogs(ctx, earlier)
+			require.NoError(t, err)
+			assert.Equal(t, Stat{Rpm: 1, Tpm: 12345}, stats, "disjoint history and rate windows")
 			principal := query
 			principal.Self = true
 			principal.Role = common.RoleCommonUser
@@ -276,6 +293,11 @@ func TestSeedanceUsageLogProjection(t *testing.T) {
 			assert.Equal(t, 100, rows[0].Quota)
 			assert.Contains(t, rows[0].Other, "source_price_unavailable")
 			assert.Equal(t, 12345, rows[0].CompletionTokens)
+			if dialect != "clickhouse" {
+				page, err := ReadPersonalSeedanceUsagePage(ctx, query, 2, 86400, "")
+				require.NoError(t, err)
+				assert.Equal(t, rows, page.Logs)
+			}
 			principal.ViewerID = query.ViewerID
 			principal.AsOf = rev.PublishedAt
 			rows, _, err = ListSeedanceUsageLogs(ctx, principal, 0, 10)
@@ -294,6 +316,11 @@ func TestSeedanceUsageLogProjection(t *testing.T) {
 			for _, row := range rows {
 				assert.Equal(t, 120, row.Quota)
 				assert.NotContains(t, row.Other, "seedance_usage_stage")
+			}
+			if dialect != "clickhouse" {
+				page, err := ReadPersonalSeedanceUsagePage(ctx, query, 2, 86400, "")
+				require.NoError(t, err)
+				assert.Equal(t, rows, page.Logs)
 			}
 			// A retained adjustment cannot resurrect its expired source
 			// receipt, even when the revision and operation mapping survive.
@@ -319,6 +346,60 @@ func TestSeedanceUsageLogProjection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testUsagePageCursor(t *testing.T, q SeedanceUsageQuery, anchor Log) {
+	t.Helper()
+	ctx := t.Context()
+	// Same time, larger ID. The raw row must come before both stages.
+	row := Log{UserId: 18, Type: LogTypeConsume, CreatedAt: anchor.CreatedAt, RequestId: anchor.RequestId, Quota: 7}
+	require.NoError(t, LOG_DB.Create(&row).Error)
+	t.Cleanup(func() { require.NoError(t, LOG_DB.Delete(&row).Error) })
+	q.Filter.Type = LogTypeUnknown
+	rows, n, err := ListSeedanceUsageLogs(ctx, q, 0, 10)
+	require.NoError(t, err)
+	// The standalone refund is newer than the three consume rows.
+	require.EqualValues(t, 4, n)
+	first, err := ReadAdminSeedanceUsagePage(ctx, q, 3, "")
+	require.NoError(t, err)
+	assert.Equal(t, rows[:3], first.Logs)
+	require.NotEmpty(t, first.NextCursor)
+	next, err := ReadAdminSeedanceUsagePage(ctx, q, 3, first.NextCursor)
+	require.NoError(t, err)
+	assert.Equal(t, rows[3:], next.Logs)
+	assert.Empty(t, next.NextCursor)
+	assert.Equal(t, first.Snapshot, next.Snapshot)
+	assert.NotEqual(t, first.RecordKeys[2], next.RecordKeys[0])
+	expired := q
+	expired.AsOf = time.Now().Add(-2 * time.Hour).UnixMicro()
+	expired.cursorMaxID = &row.Id
+	expired.Snapshot = expired.usageSnapshot()
+	_, err = SumSeedanceUsageLogs(ctx, expired)
+	require.ErrorContains(t, err, "Invalid or expired log cursor")
+	_, err = ReadAdminSeedanceUsagePage(ctx, q, 2, first.NextCursor)
+	require.Error(t, err)
+	q.Self = true
+	_, err = ReadPersonalSeedanceUsagePage(ctx, q, 3, 0, first.NextCursor)
+	require.Error(t, err)
+	q.Self = false
+	q.Role = common.RoleAdminUser
+	q.Filter.Username = anchor.Username
+	q.Filter.ModelName = "seedance-%"
+	q.Filter.StartTimestamp, q.Filter.EndTimestamp = anchor.CreatedAt, anchor.CreatedAt
+	page, err := ReadAdminSeedanceUsagePage(ctx, q, 10, "")
+	require.NoError(t, err)
+	require.Len(t, page.Logs, 1)
+	assert.Equal(t, 100, page.Logs[0].Quota)
+	assert.NotContains(t, page.Logs[0].Other, "seedance_generation_quota")
+	q.Filter.Type = LogTypeRefund
+	q.Filter.EndTimestamp++
+	page, err = ReadAdminSeedanceUsagePage(ctx, q, 10, "")
+	require.NoError(t, err)
+	require.Len(t, page.Logs, 1)
+	assert.Equal(t, 7, page.Logs[0].Quota)
+	q.Role = common.RoleCommonUser
+	_, err = ReadAdminSeedanceUsagePage(ctx, q, 10, "")
+	require.Error(t, err)
 }
 
 func testSeedanceUsagePublication(t *testing.T, primary, logs *gorm.DB) {

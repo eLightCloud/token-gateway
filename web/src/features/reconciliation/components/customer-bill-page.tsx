@@ -36,6 +36,7 @@ import { CustomerBillOverview } from './customer-bill-overview'
 import { CustomerBillPicker } from './customer-bill-picker'
 import { CustomerBillReconciliationNotice } from './customer-bill-reconciliation-notice'
 import { CustomerBillTransactions } from './customer-bill-transactions'
+import { MonthlyBillExportButton } from './monthly-bill-export-button'
 
 const route = getRouteApi('/_authenticated/reconciliation/')
 
@@ -146,10 +147,11 @@ function CustomerBillContent(props: {
   }
 
   return (
-    <SectionPageLayout>
+    <SectionPageLayout stackActionsOnMobile>
       <SectionPageLayout.Title>{t('Customer bill')}</SectionPageLayout.Title>
       {!showHistory && !props.agentId && (
         <SectionPageLayout.Actions>
+          <MonthlyBillExportButton kind='customer' from={props.from} />
           <CustomerBillExportButton
             bill={bill}
             allowIssue={!query.isFetching && !query.isError}

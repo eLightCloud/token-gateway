@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -17,7 +18,16 @@ func seedanceUsageQuery(c *gin.Context, self bool, filter model.LogFilter) model
 	if now := time.Now().UnixMicro(); asOf <= 0 || asOf > now {
 		asOf = now
 	}
-	return model.SeedanceUsageQuery{Filter: filter, ViewerID: c.GetInt("id"), Role: c.GetInt("role"), Self: self, AsOf: asOf}
+	q := model.SeedanceUsageQuery{
+		Filter: filter, ViewerID: c.GetInt("id"), Role: c.GetInt("role"),
+		Self: self, AsOf: asOf, Snapshot: c.Query("snapshot"),
+	}
+	// The numbered list, stats and exports already applied limitLogTimeRange.
+	// Re-anchor its implicit start to the same instant as the personal page.
+	if self && q.Role < common.RoleAdminUser && q.Snapshot != "" && filter.StartTimestamp != 0 && c.Query("start_timestamp") == "" {
+		q.DefaultRangeSeconds = operation_setting.GetLogSetting().MaxRangeSeconds()
+	}
+	return q
 }
 
 func respondSeedanceUsagePage(c *gin.Context, ctx context.Context, self bool, filter model.LogFilter, page *common.PageInfo) {
@@ -42,9 +52,15 @@ func respondSeedanceUsagePage(c *gin.Context, ctx context.Context, self bool, fi
 func respondSeedanceUsageStats(c *gin.Context, ctx context.Context, self bool, start int64) {
 	filter := logFilterFromQuery(c, !self)
 	filter.StartTimestamp = start
-	stat, err := model.SumSeedanceUsageLogs(ctx, seedanceUsageQuery(c, self, filter))
+	query := seedanceUsageQuery(c, self, filter)
+	query.RatesOnly = c.Query("rates_only") == "true"
+	stat, err := model.SumSeedanceUsageLogs(ctx, query)
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if query.RatesOnly {
+		common.ApiSuccess(c, gin.H{"rpm": stat.Rpm, "tpm": stat.Tpm})
 		return
 	}
 	common.ApiSuccess(c, stat)

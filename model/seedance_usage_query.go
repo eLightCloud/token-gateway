@@ -19,13 +19,17 @@ import (
 // SeedanceUsageQuery is exclusively the usage-console projection. The caller
 // supplies the authenticated role and identity, never a client-selected role.
 type SeedanceUsageQuery struct {
-	Filter       LogFilter
-	ViewerID     int
-	Role         int
-	Self         bool
-	AsOf         int64
-	resellerKind string
-	cursorMaxID  *int
+	Filter              LogFilter
+	ViewerID            int
+	Role                int
+	Self                bool
+	AsOf                int64
+	Snapshot            string
+	RatesOnly           bool
+	DefaultRangeSeconds int64
+	statsUntil          int64
+	resellerKind        string
+	cursorMaxID         *int
 }
 
 type seedanceVisibleLog struct {
@@ -46,6 +50,11 @@ func (q *SeedanceUsageQuery) scope(ctx context.Context) error {
 		return errors.New("invalid log viewer")
 	}
 	now := time.Now().UnixMicro()
+	if q.Snapshot != "" {
+		if err := q.restoreUsageSnapshot(now); err != nil {
+			return err
+		}
+	}
 	if q.AsOf <= 0 || q.AsOf > now {
 		q.AsOf = now
 	}
@@ -81,6 +90,9 @@ func (q SeedanceUsageQuery) visibleRelation(ctx context.Context, rawOnly bool) (
 	raw, err := q.Filter.apply(raw)
 	if err != nil {
 		return nil, err
+	}
+	if q.statsUntil > 0 {
+		raw = raw.Where("(logs.created_at <= ? OR logs.created_at >= ?)", q.statsUntil, cutoff-60)
 	}
 	if rawOnly || (q.Filter.Type != LogTypeUnknown && q.Filter.Type != LogTypeConsume && q.Filter.Type != LogTypeRefund) {
 		return db.Table("(?) AS presented", raw), nil
@@ -134,6 +146,9 @@ func (q SeedanceUsageQuery) visibleRelation(ctx context.Context, rawOnly bool) (
 	}
 	if q.Filter.EndTimestamp != 0 {
 		projection = projection.Where("v.origin_at <= ?", q.Filter.EndTimestamp)
+	}
+	if q.statsUntil > 0 {
+		projection = projection.Where("(v.origin_at <= ? OR v.origin_at >= ?)", q.statsUntil, cutoff-60)
 	}
 	// part 0 is an unmodified raw row, 1/2 are the two root-only stages,
 	// 3 is the net consumer charge, and 4 a root charge awaiting evidence.
@@ -388,6 +403,11 @@ func SumSeedanceUsageLogs(ctx context.Context, q SeedanceUsageQuery) (Stat, erro
 		until = asOf
 	}
 	recent := asOf - 60
+	if q.RatesOnly {
+		from, until = recent, asOf
+	} else if until < recent {
+		q.statsUntil = until
+	}
 	q.Filter.StartTimestamp, q.Filter.EndTimestamp = min(from, recent), asOf
 	var totals Stat
 	err := q.read(ctx, func(rel *gorm.DB) error {
@@ -414,6 +434,10 @@ func ReadPersonalSeedanceUsagePage(ctx context.Context, q SeedanceUsageQuery, si
 	if !q.Self || !supportsPersonalLogCursor() {
 		return PersonalLogPage{}, common.NewMessage("Personal log pagination is unavailable")
 	}
+	return readSeedanceUsagePage(ctx, q, size, maxRange, cursor)
+}
+
+func readSeedanceUsagePage(ctx context.Context, q SeedanceUsageQuery, size int, maxRange int64, cursor string) (PersonalLogPage, error) {
 	size = min(max(size, 1), 100)
 	if err := q.scope(ctx); err != nil {
 		return PersonalLogPage{}, err
@@ -423,6 +447,9 @@ func ReadPersonalSeedanceUsagePage(ctx context.Context, q SeedanceUsageQuery, si
 		return PersonalLogPage{}, err
 	}
 	scope := fmt.Sprintf("%d:%d:%d:%d:%x", q.ViewerID, q.Role, size, maxRange, sha256.Sum256(scopeJSON))
+	if !q.Self {
+		scope = "all:" + scope
+	}
 	now := time.Now().UnixMicro()
 	state := seedanceLogCursor{Scope: scope, AsOf: q.AsOf}
 	if cursor != "" {
@@ -435,11 +462,20 @@ func ReadPersonalSeedanceUsagePage(ctx context.Context, q SeedanceUsageQuery, si
 		if err != nil || common.Unmarshal(data, &state) != nil || state.Scope != scope || state.AsOf > now || now-state.AsOf > time.Hour.Microseconds() || state.AsOf <= 0 || state.BeforeID <= 0 || state.BeforeID > state.MaxID || state.BeforeAt < 0 || state.Part < 0 || state.Part > 4 {
 			return PersonalLogPage{}, invalid
 		}
+		if q.cursorMaxID != nil && (state.AsOf != q.AsOf || state.MaxID != *q.cursorMaxID) {
+			return PersonalLogPage{}, invalid
+		}
 		q.AsOf = state.AsOf
+	} else if q.cursorMaxID != nil {
+		state.MaxID = *q.cursorMaxID
 	} else {
 		// A buffered raw log can arrive later with a past created_at. Freeze
 		// the original ID boundary alongside the publication timestamp.
-		err := LOG_DB.WithContext(ctx).Model(&Log{}).Where("user_id = ?", q.ViewerID).Select("COALESCE(MAX(id),0)").Scan(&state.MaxID).Error
+		bound := LOG_DB.WithContext(ctx).Model(&Log{})
+		if q.Self {
+			bound = bound.Where("user_id = ?", q.ViewerID)
+		}
+		err := bound.Select("COALESCE(MAX(id),0)").Scan(&state.MaxID).Error
 		if err != nil {
 			return PersonalLogPage{}, err
 		}
@@ -451,17 +487,14 @@ func ReadPersonalSeedanceUsagePage(ctx context.Context, q SeedanceUsageQuery, si
 	if maxRange > 0 && q.Filter.StartTimestamp == 0 {
 		q.Filter.StartTimestamp = min(q.Filter.EndTimestamp, q.AsOf/1_000_000) - maxRange
 	}
-	var scanned []seedanceVisibleLog
-	err = q.read(ctx, func(rel *gorm.DB) error {
-		if cursor != "" {
-			rel = rel.Where("(view_at < ? OR (view_at = ? AND (id < ? OR (id = ? AND view_part > ?))))", state.BeforeAt, state.BeforeAt, state.BeforeID, state.BeforeID, state.Part)
-		}
-		return rel.Order(q.rowOrder()).Limit(size + 1).Scan(&scanned).Error
-	})
+	scanned, err := q.usagePageRows(ctx, state, size+1, false)
+	if err != nil && missingSeedanceUsageTables(err) {
+		scanned, err = q.usagePageRows(ctx, state, size+1, true)
+	}
 	if err != nil {
 		return PersonalLogPage{}, err
 	}
-	page := PersonalLogPage{}
+	page := PersonalLogPage{Snapshot: q.usageSnapshot()}
 	if len(scanned) > size {
 		scanned = scanned[:size]
 		last := scanned[size-1]

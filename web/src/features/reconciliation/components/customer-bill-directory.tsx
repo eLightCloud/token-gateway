@@ -23,6 +23,7 @@ import {
 import { formatCustomerBillUSD } from '../customer-bill-money'
 import { BillMonthPicker } from './bill-month-picker'
 import { BillPerspectiveNav } from './bill-perspective-nav'
+import { MonthlyBillExportButton } from './monthly-bill-export-button'
 import { PlatformBillOverview } from './platform-bill-overview'
 
 const route = getRouteApi('/_authenticated/reconciliation/')
@@ -229,6 +230,9 @@ export function CustomerBillDirectory(props: {
   return (
     <SectionPageLayout fixedContent>
       <SectionPageLayout.Title>{t('Customer bill')}</SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <MonthlyBillExportButton kind='customer' from={start} />
+      </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='flex h-full min-h-0 flex-col items-start gap-4'>
           <BillPerspectiveNav

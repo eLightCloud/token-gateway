@@ -38,6 +38,7 @@ import {
   ChannelBillPagination,
   ChannelBillTotalsBar,
 } from './channel-bill-tables'
+import { MonthlyBillExportButton } from './monthly-bill-export-button'
 
 const route = getRouteApi('/_authenticated/reconciliation/')
 
@@ -185,10 +186,11 @@ function ChannelBillContent(props: { from: number; until: number }) {
     : undefined
 
   return (
-    <SectionPageLayout>
+    <SectionPageLayout stackActionsOnMobile>
       <SectionPageLayout.Title>{t('Channel bill')}</SectionPageLayout.Title>
       {!history && (
         <SectionPageLayout.Actions>
+          <MonthlyBillExportButton kind='channel' from={props.from} />
           <BillingExportButton
             report={report}
             disabled={!report || query.isFetching || query.isError}

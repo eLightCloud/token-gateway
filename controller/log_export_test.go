@@ -304,6 +304,102 @@ func TestPersonalLogPageRequiresUsageRead(t *testing.T) {
 	assert.Contains(t, allowed.Body.String(), `"success":true`)
 }
 
+func TestAdminUsagePageAccessAndSnapshot(t *testing.T) {
+	admin, _ := setupAccessTokenAudit(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.SeedanceUsageRevision{}, &model.SeedanceUsageOperation{}))
+	const path = "/api/log/page"
+	router := gin.New()
+	router.GET(path, middleware.DisableCache(), middleware.AdminAuth(), GetAdminLogPage)
+	allowed, _ := createScopedAccessToken(t, admin.Id, 0, "log:read")
+	own, _ := createScopedAccessToken(t, admin.Id, 0, "usage:read")
+	expired, _ := createScopedAccessToken(t, admin.Id, time.Now().Unix()-100, "log:read")
+	member := model.User{Username: "usage-member", AffCode: "use-member", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(&member).Error)
+	memberToken, _ := createScopedAccessToken(t, member.Id, 0, "log:read")
+	const query = "view=usage&page_size=1&username=alice&channel=9"
+	for _, tc := range []struct {
+		token  string
+		status int
+	}{{"", http.StatusUnauthorized}, {expired, http.StatusUnauthorized}, {own, http.StatusForbidden}, {memberToken, http.StatusForbidden}} {
+		response := accessTokenRequest(router, http.MethodGet, path+"?"+query+"&role=100", tc.token, "", "")
+		assert.Equal(t, tc.status, response.Code)
+	}
+	at := common.GetTimestamp() - 5
+	require.NoError(t, model.DB.Create(&[]model.Log{
+		{UserId: member.Id, Username: "alice", ChannelId: 9, CreatedAt: at, Type: model.LogTypeConsume, Quota: 3, PromptTokens: 17, RequestId: "old"},
+		{UserId: member.Id, Username: "alice", ChannelId: 9, CreatedAt: at, Type: model.LogTypeConsume, Quota: 4, CompletionTokens: 6, RequestId: "new"},
+		{UserId: member.Id, Username: "alice", ChannelId: 8, CreatedAt: at, Type: model.LogTypeConsume, Quota: 99, RequestId: "excluded"},
+	}).Error)
+	first := accessTokenRequest(router, http.MethodGet, path+"?"+query, allowed, "", "")
+	require.Equal(t, http.StatusOK, first.Code)
+	assert.Contains(t, first.Header().Get("Cache-Control"), "no-store")
+	var response struct {
+		Success bool
+		Data    struct {
+			Items    []model.Log
+			Snapshot string
+			Next     string `json:"next_cursor"`
+			Total    *int
+		}
+	}
+	require.NoError(t, common.Unmarshal(first.Body.Bytes(), &response))
+	require.True(t, response.Success)
+	require.Len(t, response.Data.Items, 1)
+	assert.Equal(t, "new", response.Data.Items[0].RequestId)
+	assert.Nil(t, response.Data.Total)
+	require.NotEmpty(t, response.Data.Next)
+	require.NotEmpty(t, response.Data.Snapshot)
+	require.NoError(t, model.DB.Create(&model.Log{UserId: member.Id, Username: "alice", ChannelId: 9, CreatedAt: at - 1, Type: model.LogTypeConsume, Quota: 99, RequestId: "late"}).Error)
+	fixed := query + "&snapshot=" + response.Data.Snapshot
+	next := callLogHandler(t, GetAdminLogPage, admin.Id, admin.Role, fixed+"&cursor="+response.Data.Next)[0]
+	require.Equal(t, true, next["success"], next)
+	data := next["data"].(map[string]any)
+	assert.Equal(t, false, data["has_more"])
+	assert.Equal(t, "old", data["items"].([]any)[0].(map[string]any)["request_id"])
+	assert.Equal(t, response.Data.Snapshot, data["snapshot"])
+	assert.EqualValues(t, 2, callLogHandler(t, GetAllLogs, admin.Id, admin.Role, fixed)[0]["data"].(map[string]any)["total"])
+	rates := callLogHandler(t, GetLogsStat, admin.Id, admin.Role, fixed+"&rates_only=true&end_timestamp=1")[0]
+	assert.Equal(t, map[string]any{"rpm": float64(2), "tpm": float64(23)}, rates["data"])
+	totals := callLogHandler(t, GetLogsStat, admin.Id, admin.Role, fixed)[0]
+	assert.Equal(t, map[string]any{"quota": float64(7), "rpm": float64(2), "tpm": float64(23)}, totals["data"])
+	assert.Equal(t, []any{"new", "old"}, exportedRequestIds(callLogHandler(t, ExportAllLogs, admin.Id, admin.Role, fixed)))
+	for _, rejected := range []map[string]any{
+		callLogHandler(t, GetAdminLogPage, admin.Id, admin.Role, query+"&cursor="+response.Data.Next+"x")[0],
+		callLogHandler(t, GetAdminLogPage, admin.Id, admin.Role, query+"&model_name=changed&cursor="+response.Data.Next)[0],
+		callLogHandler(t, GetAdminLogPage, admin.Id, common.RoleRootUser, fixed)[0],
+		callLogHandler(t, GetLogsStat, admin.Id+1, admin.Role, fixed)[0],
+		callLogHandler(t, GetUserLogs, admin.Id, admin.Role, fixed)[0],
+		callLogHandler(t, GetAllLogs, admin.Id, admin.Role, fixed+"x")[0],
+	} {
+		assert.Equal(t, false, rejected["success"])
+		assert.Equal(t, "Invalid or expired log cursor", rejected["message_key"])
+	}
+}
+
+func TestPersonalUsageSnapshotKeepsDefaultRange(t *testing.T) {
+	t.Setenv("PERSONAL_LOG_CURSOR_ENABLED", "true")
+	user, _ := setupAccessTokenAudit(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SeedanceUsageRevision{}, &model.SeedanceUsageOperation{}))
+	at := common.GetTimestamp() - 300
+	start := at - operation_setting.GetLogSetting().MaxRangeSeconds()
+	require.NoError(t, model.DB.Create(&[]model.Log{
+		{UserId: user.Id, CreatedAt: start - 1, Type: model.LogTypeConsume, Quota: 11},
+		{UserId: user.Id, CreatedAt: start, Type: model.LogTypeConsume, Quota: 5},
+	}).Error)
+	query := fmt.Sprintf("view=usage&as_of=%d", at*1_000_000)
+	first := callLogHandler(t, GetPersonalLogPage, user.Id, common.RoleCommonUser, query)[0]
+	require.Equal(t, true, first["success"], first)
+	data := first["data"].(map[string]any)
+	require.Len(t, data["items"], 1)
+	query += "&snapshot=" + data["snapshot"].(string)
+	list := callLogHandler(t, GetUserLogs, user.Id, common.RoleCommonUser, query)[0]
+	require.Equal(t, true, list["success"], list)
+	assert.EqualValues(t, 1, list["data"].(map[string]any)["total"])
+	stats := callLogHandler(t, GetLogsSelfStat, user.Id, common.RoleCommonUser, query)[0]
+	require.Equal(t, true, stats["success"], stats)
+	assert.EqualValues(t, 5, stats["data"].(map[string]any)["quota"])
+}
+
 func TestOldAndNewLogRoutesShareHeavyBudget(t *testing.T) {
 	t.Setenv("PERSONAL_LOG_CURSOR_ENABLED", "true")
 	db, _ := newAuditTestDatabase(t, "sqlite", "")

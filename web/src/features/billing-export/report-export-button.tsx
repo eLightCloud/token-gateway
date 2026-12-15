@@ -13,6 +13,7 @@ export type BillingExportReport = {
   title: string
   description?: string
   file: string
+  format?: 'CSV' | 'ZIP'
   range: string
   url: string
   cutoff?: string
@@ -182,12 +183,14 @@ export function BillingExportButton(props: {
             >
               {report.files.map((option, index) => (
                 <option key={option.url} value={index}>
-                  {option.file} · CSV
+                  {option.file} · {report.format ?? 'CSV'}
                 </option>
               ))}
             </NativeSelect>
           ) : (
-            <>{selected?.file} · CSV</>
+            <>
+              {selected?.file} · {report?.format ?? 'CSV'}
+            </>
           )}
         </dd>
         <dt className='text-muted-foreground'>{t('Date range')}</dt>

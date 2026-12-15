@@ -169,6 +169,8 @@ export function buildBaseParams(config: {
  */
 export function buildApiParams(config: {
   asOf?: number
+  personalLatest?: boolean
+  snapshot?: string
   page: number
   pageSize: number
   searchParams: Record<string, unknown>
@@ -196,6 +198,7 @@ export function buildApiParams(config: {
   // Build base params from search params
   const params: GetLogsParams = {
     ...(config.asOf !== undefined && { view: 'usage', as_of: config.asOf }),
+    ...(config.snapshot && { snapshot: config.snapshot }),
     p: page,
     page_size: pageSize,
     ...(searchParams.type ? { type: processType(searchParams.type) } : {}),
@@ -214,7 +217,9 @@ export function buildApiParams(config: {
     ...(searchParams.upstreamRequestId
       ? { upstream_request_id: String(searchParams.upstreamRequestId) }
       : {}),
-    ...buildTimeRangeParams(searchParams, false, config.asOf),
+    ...(!config.personalLatest || searchParams.startTime || searchParams.endTime
+      ? buildTimeRangeParams(searchParams, false, config.asOf)
+      : {}),
   }
 
   // Override with column filters if present
@@ -258,19 +263,13 @@ export function buildApiParams(config: {
 export async function fetchLogsByCategory(
   config: FetchLogsConfig
 ): Promise<GetLogsResponse> {
-  const { logCategory, isAdmin, page, pageSize, searchParams, columnFilters } =
-    config
+  const { logCategory, isAdmin, page, pageSize, searchParams } = config
 
   if (logCategory === 'common') {
-    const params = buildApiParams({
-      asOf: config.asOf,
-      page,
-      pageSize,
-      searchParams,
-      columnFilters,
-      isAdmin,
-    })
-    return isAdmin ? await getAllLogs(params) : await getUserLogs(params)
+    const params = buildApiParams(config)
+    return isAdmin
+      ? await getAllLogs(params, config.signal)
+      : await getUserLogs(params, config.signal)
   }
 
   // For drawing and task logs

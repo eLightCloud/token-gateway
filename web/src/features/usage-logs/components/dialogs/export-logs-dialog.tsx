@@ -32,6 +32,7 @@ import {
   getLogCsvRow,
   toCsvLine,
 } from '../../lib/export'
+import { UsageLogRead } from '../../lib/usage-log-paging'
 import { UsageLogSnapshot } from '../../lib/usage-log-snapshot'
 import { buildApiParams, getDefaultTimeRange } from '../../lib/utils'
 import { CompactDateTimeRangePicker } from '../compact-date-time-range-picker'
@@ -42,6 +43,7 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const DEFAULT_MAX_RANGE_DAYS = 365
 
 export function ExportLogsDialog() {
+  const { snapshot } = useContext(UsageLogRead)
   const asOf = useContext(UsageLogSnapshot)
   const { t } = useTranslation()
   const searchParams = route.useSearch()
@@ -117,6 +119,7 @@ export function ExportLogsDialog() {
             {
               ...buildApiParams({
                 asOf,
+                snapshot,
                 page: 1,
                 pageSize: 1,
                 searchParams,
