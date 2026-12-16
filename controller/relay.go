@@ -353,17 +353,27 @@ var upgrader = websocket.Upgrader{
 }
 
 func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam) (*model.Channel, *types.NewAPIError) {
-	if info.ChannelMeta == nil || (info.PersonalPricing.RestrictsChannels() && len(c.GetStringSlice("use_channel")) == 0) {
+	// Billing can initialize ChannelMeta before dispatch, and auto groups can
+	// reset the retry counter. Only an actual attempt consumes the selection.
+	if len(c.GetStringSlice("use_channel")) == 0 {
+		channelID := c.GetInt("channel_id")
+		if channelID <= 0 {
+			if info.PersonalPricing.RestrictsChannels() {
+				return nil, service.PricingChannelUnavailable(c, info.OriginModelName)
+			}
+			return nil, types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": info.UsingGroup, "Model": info.OriginModelName})), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
 		autoBan := c.GetBool("auto_ban")
 		autoBanInt := 1
 		if !autoBan {
 			autoBanInt = 0
 		}
 		channel := &model.Channel{
-			Id:      c.GetInt("channel_id"),
-			Type:    c.GetInt("channel_type"),
-			Name:    c.GetString("channel_name"),
-			AutoBan: &autoBanInt,
+			Id:          channelID,
+			ChannelInfo: model.ChannelInfo{IsMultiKey: common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey)},
+			Type:        c.GetInt("channel_type"),
+			Name:        c.GetString("channel_name"),
+			AutoBan:     &autoBanInt,
 		}
 		service.RequestPolicy(c).BeginAttempt(channel, info.UsingGroup)
 		return channel, nil

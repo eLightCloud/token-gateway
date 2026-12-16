@@ -1,7 +1,7 @@
 ---
 status: current
 owner: Dev Team
-last-reviewed: 2026-11-24
+last-reviewed: 2026-12-16
 ---
 
 # 90-ui-ux — 目标说明
@@ -17,6 +17,7 @@ last-reviewed: 2026-11-24
 基础组织管理、Billing 和 Logs 已上线；Invoice 消费汇总、Root 组织实时模型计价、历史归属调整与 Root 只读 Token 账单界面已实现，发布状态见 [路线图](../50-planning/路线图.md)。
 
 - [组织管理与组织账单 UI 设计](./组织管理与组织账单UI设计.md)
+- [企业级 API 平台 UI/UX 整体优化分析](./企业级API平台UI-UX整体优化分析.md)：首页、控制台、API Keys 和模型价格的现状评估、目标信息架构、响应式要求与分阶段实施建议（待实施）。
 - [Token 账单 UI 设计](./Token账单UI设计.md)
 - [默认前端品牌与视觉设计](./默认前端品牌与视觉设计.md)
 - [页面清单](./页面清单.md)
