@@ -20,16 +20,18 @@ func checkSeedanceAssetSchema(db *gorm.DB) error {
 	if !db.Migrator().HasTable(&SeedanceAssetSchemaVersion{}) && !db.Migrator().HasTable(&SeedanceAsset{}) && !db.Migrator().HasTable(&SeedanceAssetLibrary{}) {
 		return nil
 	}
-	var marker SeedanceAssetSchemaVersion
-	if err := db.First(&marker, 1).Error; err != nil {
-		return fmt.Errorf("Seedance asset channel migration is incomplete: %w", err)
+	for _, version := range []int{1, 2} {
+		var marker SeedanceAssetSchemaVersion
+		if err := db.First(&marker, version).Error; err != nil {
+			return fmt.Errorf("Seedance asset migration %d is incomplete: %w", version, err)
+		}
 	}
 	return nil
 }
 
 // Run while legacy asset writers are drained. MySQL DDL commits independently;
 // the schema marker is only published after backfill and both index changes.
-func migrateSeedanceAssetChannels(db *gorm.DB) error {
+func migrateSeedanceAssetChannelsV1(db *gorm.DB) error {
 	if err := db.AutoMigrate(&SeedanceAssetSchemaVersion{}, &SeedanceChannelAssetGroup{}); err != nil {
 		return err
 	}

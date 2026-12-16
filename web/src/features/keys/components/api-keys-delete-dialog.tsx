@@ -73,6 +73,11 @@ export function ApiKeysDeleteDialog() {
             {t('This will permanently delete API key')}{' '}
             <span className='font-semibold'>{currentRow?.name}</span>
             {t('. This action cannot be undone.')}
+            <span className='mt-2 block'>
+              {t(
+                'You can still manage existing assets in My assets after deletion. Other API keys cannot use them.'
+              )}
+            </span>
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

@@ -95,6 +95,17 @@ function sidebarFor(admin?: object, user?: object, canConfigure = true) {
 }
 
 describe('security sidebar visibility', () => {
+  it.each([true, false])(
+    'My assets follows the API key menu setting when enabled is %s',
+    (token) => {
+      const { result } = sidebarFor({ console: { enabled: true, token } })
+      expect(
+        result.current
+          .flatMap((group) => group.items)
+          .some((item) => item.title === 'My assets')
+      ).toBe(token)
+    }
+  )
   it('old configurations show Security & Access immediately after Profile and keep API Keys', () => {
     const { result } = sidebarFor(
       { personal: { enabled: true, personal: true, topup: true } },

@@ -53,6 +53,7 @@ import {
 import { apiKeySchema, type ApiKey } from '../../types'
 import { ApiKeyQuotaCell } from '../api-key-quota-cell'
 import { useApiKeysColumns } from '../api-keys-columns'
+import { ApiKeysDeleteDialog } from '../api-keys-delete-dialog'
 import { ApiKeysProvider } from '../api-keys-provider'
 import { ApiKeysTable } from '../api-keys-table'
 
@@ -298,6 +299,7 @@ function KeysPage() {
   return (
     <ApiKeysProvider>
       <ApiKeysTable />
+      <ApiKeysDeleteDialog />
       <Toaster />
     </ApiKeysProvider>
   )
@@ -348,6 +350,26 @@ async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
   await screen.findByText(currentKey.name)
   return { post, put }
 }
+
+it.each(['row', 'selection'])(
+  'explains asset retention before deleting a key from the %s',
+  async (source) => {
+    await renderKeysPage()
+    const user = userEvent.setup()
+    if (source === 'row') {
+      await user.click(screen.getByRole('button', { name: 'Open menu' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+    } else {
+      await user.click(screen.getByRole('checkbox', { name: 'Select row' }))
+      await user.click(
+        await screen.findByRole('button', { name: 'Delete selected API keys' })
+      )
+    }
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+      'You can still manage existing assets in My assets after deletion. Other API keys cannot use them.'
+    )
+  }
+)
 
 it('combines creation and last use while keeping expiry, models and IP restrictions separate', async () => {
   await renderKeysPage()

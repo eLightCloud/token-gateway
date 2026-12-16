@@ -25,6 +25,7 @@ import {
   CreditCard,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   FlaskConical,
   Key,
   LayoutDashboard,
@@ -137,6 +138,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('API Keys'),
             url: '/keys',
             icon: Key,
+          },
+          {
+            title: t('My assets'),
+            url: '/seedance-assets',
+            configUrls: ['/keys'],
+            icon: FolderOpen,
           },
           {
             title: t('Usage Logs'),

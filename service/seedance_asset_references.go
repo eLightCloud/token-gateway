@@ -117,14 +117,14 @@ func seedanceRequestAssets(c *gin.Context, request any, channelID int, rewrite b
 	if len(refs) == 0 {
 		return request, 0, nil
 	}
-	ctx, userID := c.Request.Context(), c.GetInt("id")
+	ctx, owner := c.Request.Context(), SeedanceRequestOwner(c)
 	ids := make(map[string][]byte)
 	sourceChannelID := 0
 	for _, ref := range refs {
 		if _, seen := ids[ref.id]; seen {
 			continue
 		}
-		asset, err := model.GetSeedanceAsset(ctx, userID, ref.id)
+		asset, err := model.GetSeedanceAsset(ctx, owner, ref.id)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, 0, ErrSeedanceAssetNotFound

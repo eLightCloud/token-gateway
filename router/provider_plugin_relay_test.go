@@ -232,9 +232,12 @@ func TestSeedanceArkOwnedAssetSubmission(t *testing.T) {
 		return "vendor-group", nil
 	})
 	require.NoError(t, err)
-	own, err := model.CreateSeedanceAsset(t.Context(), h.userID, channel.Id, "vendor-image", "reference", "Image", "Active")
+	owner := model.SeedanceAssetOwner{UserID: h.userID, TokenID: h.tokenID}
+	own, err := model.CreateSeedanceAsset(t.Context(), owner, channel.Id, "vendor-image", "reference", "Image", "Active")
 	require.NoError(t, err)
-	foreign, err := model.CreateSeedanceAsset(t.Context(), h.userID+1, channel.Id, "other-image", "private", "Image", "Active")
+	foreign, err := model.CreateSeedanceAsset(t.Context(), model.SeedanceAssetOwner{UserID: h.userID + 1, TokenID: h.tokenID + 1}, channel.Id, "other-image", "private", "Image", "Active")
+	require.NoError(t, err)
+	sibling, err := model.CreateSeedanceAsset(t.Context(), model.SeedanceAssetOwner{UserID: h.userID, TokenID: h.tokenID + 2}, channel.Id, "sibling-image", "private", "Image", "Active")
 	require.NoError(t, err)
 
 	// Count writes as well as the net charge so a reserve followed by a refund
@@ -280,8 +283,9 @@ func TestSeedanceArkOwnedAssetSubmission(t *testing.T) {
 		require.Equal(t, status, rec.Code, rec.Body.String())
 		assert.Equal(t, message, gjson.Get(rec.Body.String(), "error.message").String())
 	}
-	pending, err := model.CreateSeedanceAsset(t.Context(), h.userID, channel.Id, "vendor-pending", "reference", "Image", "Processing")
+	pending, err := model.CreateSeedanceAsset(t.Context(), owner, channel.Id, "vendor-pending", "reference", "Image", "Processing")
 	require.NoError(t, err)
+	assertRejection(sibling.PublicID, "en", http.StatusNotFound, "Asset was not found.")
 	assertRejection(foreign.PublicID, "en", http.StatusNotFound, "Asset was not found.")
 	assertRejection(foreign.PublicID, "zh-CN", http.StatusNotFound, "未找到素材。")
 	assertRejection("ast_00000000000000000000000000000000", "zh-CN", http.StatusNotFound, "未找到素材。")

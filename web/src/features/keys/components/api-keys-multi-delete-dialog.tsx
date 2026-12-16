@@ -83,6 +83,11 @@ export function ApiKeysMultiDeleteDialog<TData>({
           })}{' '}
           <br />
           {t('This action cannot be undone.')}
+          <span className='mt-2 block'>
+            {t(
+              'You can still manage existing assets in My assets after deletion. Other API keys cannot use them.'
+            )}
+          </span>
         </>
       }
       confirmText={t('Delete')}

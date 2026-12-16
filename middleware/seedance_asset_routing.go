@@ -17,6 +17,10 @@ import (
 // upstream write. A nonzero source constrains CRUD to its immutable owner
 // channel; an upload may instead refer to another owned asset for placement.
 func SelectSeedanceAssetChannel(c *gin.Context, publicModel, sameChannelAs string, source int) (int, error) {
+	return selectSeedanceAssetChannel(c, publicModel, sameChannelAs, source, nil, nil)
+}
+
+func selectSeedanceAssetChannel(c *gin.Context, publicModel, sameChannelAs string, source int, groups []string, catalog map[string]struct{}) (int, error) {
 	limited := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
 	value, _ := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
 	limits, _ := value.(map[string]bool)
@@ -24,7 +28,7 @@ func SelectSeedanceAssetChannel(c *gin.Context, publicModel, sameChannelAs strin
 		return 0, service.ErrSeedanceAssetAccessDenied
 	}
 	if sameChannelAs != "" {
-		anchor, err := model.SeedanceAssetRoutingAnchor(c.Request.Context(), c.GetInt("id"), sameChannelAs)
+		anchor, err := model.SeedanceAssetRoutingAnchor(c.Request.Context(), service.SeedanceRequestOwner(c), sameChannelAs)
 		if err != nil {
 			return 0, err
 		}
@@ -43,10 +47,12 @@ func SelectSeedanceAssetChannel(c *gin.Context, publicModel, sameChannelAs strin
 		}
 		source = pin.ChannelId
 	}
-	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-	groups := []string{group}
-	if group == "auto" {
-		groups = service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+	if groups == nil {
+		group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+		groups = []string{group}
+		if group == "auto" {
+			groups = service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+		}
 	}
 	routes, err := model.SeedanceAssetRoutes(c.Request.Context(), groups, publicModel, source)
 	if err != nil {
@@ -93,7 +99,13 @@ func SelectSeedanceAssetChannel(c *gin.Context, publicModel, sameChannelAs strin
 				}
 			}
 			allowed[id] = true
+			if catalog != nil {
+				catalog[name] = struct{}{}
+			}
 		}
+	}
+	if catalog != nil {
+		return 0, nil
 	}
 	if len(allowed) == 0 {
 		if source != 0 {

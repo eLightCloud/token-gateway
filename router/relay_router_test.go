@@ -26,15 +26,45 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestSeedanceAssetDashboardBeforeInitialization(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSession{}, &model.VantageAccountBinding{}))
+	user := model.User{Username: "assetviewer", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default"}
+	require.NoError(t, model.DB.Create(&user).Error)
+	login, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "test")
+	require.NoError(t, err)
+	engine := gin.New()
+	registerSeedanceDashboardRoutes(engine.Group("/api"))
+	// A follower may start before the primary has created the asset tables.
+	// Keep the dashboard's retry action available instead of redirecting to /500.
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusOK} {
+		req := httptest.NewRequest(http.MethodGet, "/api/seedance/assets?p=1&page_size=20", nil)
+		req.Header.Set("Authorization", "Bearer "+login.AccessToken)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		require.Equal(t, status, w.Code, w.Body.String())
+		if status == http.StatusServiceUnavailable {
+			assert.Contains(t, w.Body.String(), "The asset library has not been initialized")
+			assert.NotContains(t, w.Body.String(), "seedance_assets")
+			require.NoError(t, model.DB.AutoMigrate(&model.SeedanceAsset{}))
+		} else {
+			assert.Contains(t, w.Body.String(), `"total":0`)
+		}
+	}
+}
+
 func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, i18n.Init())
 	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.SeedanceChannelAssetGroup{}, &model.SeedanceAsset{}))
 	users := map[string]int{}
+	owners := map[string]model.SeedanceAssetOwner{}
 	for _, key := range []string{"assetalice", "assetbob"} {
-		u := model.User{Username: key, AffCode: key, Status: common.UserStatusEnabled, Group: "default", Quota: 100}
+		u := model.User{Username: key, AffCode: key, Status: common.UserStatusEnabled, Role: common.RoleCommonUser, Group: "default", Quota: 100}
 		require.NoError(t, model.DB.Create(&u).Error)
-		require.NoError(t, model.DB.Create(&model.Token{UserId: u.Id, Key: key, Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+		token := model.Token{UserId: u.Id, Key: key, Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+		require.NoError(t, model.DB.Create(&token).Error)
+		owners[key] = model.SeedanceAssetOwner{UserID: u.Id, TokenID: token.Id}
 		users[key] = u.Id
 	}
 	var groupCalls, createCalls, totalCalls atomic.Int32
@@ -105,12 +135,18 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	engine := gin.New()
 	SetTaskRouter(engine)
 	const assets = "/v1/seedance/assets"
+	const dashboard = "/api/seedance/assets"
+	registerSeedanceDashboardRoutes(engine.Group("/api"))
 	call := func(method, route, key, body string, want int) string {
+		t.Helper()
 		req := httptest.NewRequest(method, route, strings.NewReader(body))
 		if key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if strings.HasPrefix(route, dashboard) && method != http.MethodGet {
+			req.Header.Set("Origin", "http://example.com")
+		}
 		resp := httptest.NewRecorder()
 		engine.ServeHTTP(resp, req)
 		require.Equal(t, want, resp.Code, resp.Body.String())
@@ -167,30 +203,52 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	private := model.Channel{Group: "private", Type: ch.Type, Key: "vendor-secret", Status: ch.Status, BaseURL: ch.BaseURL, Models: "private-Seedance", Setting: ch.Setting}
 	require.NoError(t, private.Insert())
 	limitedKey := "assetlimited"
-	require.NoError(t, model.DB.Create(&model.Token{UserId: users["assetalice"], Key: limitedKey, Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: secondModel}).Error)
+	limited := model.Token{UserId: users["assetalice"], Key: limitedKey, Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: secondModel}
+	require.NoError(t, model.DB.Create(&limited).Error)
+	owners[limitedKey] = model.SeedanceAssetOwner{UserID: limited.UserId, TokenID: limited.Id}
+	const sibling = "assetsibling"
+	siblingToken := model.Token{UserId: users["assetalice"], Key: sibling, Name: "Studio", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+	require.NoError(t, model.DB.Create(&siblingToken).Error)
+	before = totalCalls.Load()
+	for _, key := range []string{sibling, limitedKey} {
+		require.JSONEq(t, `{"items":[],"total":0}`, call("GET", assets+"?status=Processing", key, "", 200))
+		call("GET", own, key, "", 404)
+		call("PATCH", own, key, `{"name":"unauthorized"}`, 404)
+		call("DELETE", own, key, "", 404)
+	}
+	call("POST", assets, sibling, `{"same_channel_as":"`+asset.PublicID+`","url":"data:image/png;base64,YQ=="}`, 404)
+	call("GET", assets+"?token_id=1", sibling, "", 400)
+	call("POST", assets, sibling, `{"token_id":1,"url":"data:image/png;base64,YQ=="}`, 400)
+	require.Equal(t, before, totalCalls.Load())
 	assert.Contains(t, call("POST", assets, "assetalice", upload, 400), "asset.model_required")
 	withModel := `{"url":"data:image/png;base64,YQ==","model":`
 	call("POST", assets, "assetalice", withModel+`"chat-only"}`, 503)
 	call("POST", assets, "assetalice", withModel+`"private-Seedance"}`, 503)
 	call("POST", assets, limitedKey, withModel+`"studio-Seedance-3.0"}`, 403)
-	call("GET", own, limitedKey, "", 403)
 	call("POST", assets, "assetbob", withModel+`"studio-Seedance-3.0","same_channel_as":"`+asset.PublicID+`"}`, 404)
 	call("POST", assets, "assetalice", withModel+`"studio-Seedance-4.0","same_channel_as":"`+asset.PublicID+`"}`, 409)
 	// A Processing asset is sufficient for upload placement. Video use waits for Active.
 	var anchored, otherAsset model.SeedanceAsset
 	require.NoError(t, common.UnmarshalJsonStr(call("POST", assets, "assetalice", withModel+`"studio-Seedance-3.0","same_channel_as":"`+asset.PublicID+`"}`, 201), &anchored))
 	require.NoError(t, common.UnmarshalJsonStr(call("POST", assets, limitedKey, withModel+`"studio-Seedance-4.0"}`, 201), &otherAsset))
-	saved, err := model.GetSeedanceAsset(t.Context(), users["assetalice"], anchored.PublicID)
+	saved, err := model.GetSeedanceAsset(t.Context(), owners["assetalice"], anchored.PublicID)
 	require.NoError(t, err)
 	assert.Equal(t, ch.Id, saved.ChannelID)
-	saved, err = model.GetSeedanceAsset(t.Context(), users["assetalice"], otherAsset.PublicID)
+	saved, err = model.GetSeedanceAsset(t.Context(), owners[limitedKey], otherAsset.PublicID)
 	require.NoError(t, err)
 	assert.Equal(t, second.Id, saved.ChannelID)
 	assert.EqualValues(t, 2, groupCalls.Load())
 	assert.Contains(t, call("GET", assets+"/"+otherAsset.PublicID, limitedKey, "", 200), `"Active"`)
+	require.NoError(t, common.UnmarshalJsonStr(call("GET", assets, limitedKey, "", 200), &list))
+	require.Equal(t, 1, list.Total)
+	require.Len(t, list.Items, 1)
+	require.Equal(t, otherAsset.PublicID, list.Items[0].PublicID)
+	require.NoError(t, model.DB.Model(&limited).Update("model_limits", "unrelated").Error)
+	call("GET", assets+"/"+otherAsset.PublicID, limitedKey, "", 403)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest("POST", "/", nil)
 	ctx.Set("id", users["assetalice"])
+	ctx.Set("token_id", owners["assetalice"].TokenID)
 	reference := json.RawMessage(`{"model":"studio-Seedance-3.0","content":[{"type":"text","text":"asset://leave-this-in-the-prompt"},{"type":"image_url","image_url":{"url":"asset://` + asset.PublicID + `"}}],"seed":9007199254740993}`)
 	_, err = service.SeedanceRequestAssetChannel(ctx, reference)
 	require.ErrorIs(t, err, service.ErrSeedanceAssetInactive)
@@ -200,6 +258,14 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	assert.Equal(t, ch.Id, channelID)
 	mixed := json.RawMessage(`{"content":[{"image_url":{"url":"asset://` + asset.PublicID + `"}},{"image_url":{"url":"asset://` + otherAsset.PublicID + `"}}]}`)
 	_, err = service.SeedanceRequestAssetChannel(ctx, mixed)
+	require.ErrorIs(t, err, service.ErrSeedanceAssetNotFound)
+	_, err = service.ResolveSeedanceAssetReferences(ctx, mixed, ch.Id)
+	require.ErrorIs(t, err, service.ErrSeedanceAssetNotFound)
+	var differentChannel model.SeedanceAsset
+	require.NoError(t, common.UnmarshalJsonStr(call("POST", assets, "assetalice", withModel+`"studio-Seedance-4.0"}`, 201), &differentChannel))
+	call("GET", assets+"/"+differentChannel.PublicID, "assetalice", "", 200)
+	mixed = json.RawMessage(strings.Replace(string(mixed), otherAsset.PublicID, differentChannel.PublicID, 1))
+	_, err = service.SeedanceRequestAssetChannel(ctx, mixed)
 	require.ErrorIs(t, err, service.ErrSeedanceAssetChannel)
 	_, err = service.ResolveSeedanceAssetReferences(ctx, reference, ch.Id+1)
 	require.ErrorIs(t, err, service.ErrSeedanceAssetChannel)
@@ -207,6 +273,7 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, strings.Replace(string(reference), asset.PublicID, "asset-private-1", 1), string(resolved.(json.RawMessage)))
 	ctx.Set("id", users["assetbob"])
+	ctx.Set("token_id", owners["assetbob"].TokenID)
 	_, err = service.SeedanceRequestAssetChannel(ctx, reference)
 	require.Equal(t, 404, service.SeedanceAssetErrorStatus(err))
 	_, err = service.SeedanceRequestAssetChannel(ctx, resolved)
@@ -215,6 +282,117 @@ func TestSeedanceAssetAPIAndVideoReferences(t *testing.T) {
 	assert.Contains(t, call("PATCH", own, "assetalice", `{"name":"new-name"}`, 200), "new-name")
 	assert.Empty(t, call("DELETE", own, "assetalice", "", 204))
 	call("GET", own, "assetalice", "", 404)
+
+	// A signed-in dashboard owner can manage multiple keys. Neither a relay
+	// key nor a personal access token grants this account-wide capability.
+	secure, trusted := common.SessionCookieSecure, common.SessionCookieTrustedURLs
+	common.SessionCookieSecure, common.SessionCookieTrustedURLs = true, nil
+	t.Cleanup(func() { common.SessionCookieSecure, common.SessionCookieTrustedURLs = secure, trusted })
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSession{}, &model.UserAccessToken{}, &model.VantageAccountBinding{}, &model.AuditLog{}, &model.Option{}))
+	login, err := service.CreateLoginSession(users["assetalice"], "password", "127.0.0.1", "test")
+	require.NoError(t, err)
+	alice := login.AccessToken
+	login, err = service.CreateLoginSession(users["assetbob"], "password", "127.0.0.1", "test")
+	require.NoError(t, err)
+	bob := login.AccessToken
+	raw := model.AccessTokenPrefix + strings.Repeat("a", 43)
+	pat := model.UserAccessToken{Name: "programmatic", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+	require.NoError(t, pat.SetScopes([]string{"profile:read"}))
+	require.NoError(t, model.CreateUserAccessToken(users["assetalice"], &pat, service.AccessTokenMaxPerUser))
+	before = totalCalls.Load()
+	call("GET", dashboard, "", "", 401)
+	call("GET", dashboard, "assetalice", "", 401)
+	call("GET", dashboard, raw, "", 403)
+	keys := call("GET", dashboard+"/keys", alice, "", 200)
+	assert.Contains(t, keys, "Studio")
+	for _, secret := range []string{"assetalice", "assetbob", limitedKey, sibling} {
+		assert.NotContains(t, keys, secret)
+	}
+	models := call("GET", fmt.Sprintf("%s/keys/%d/models", dashboard, siblingToken.Id), alice, "", 200)
+	assert.Contains(t, models, ch.Models)
+	assert.Contains(t, models, secondModel)
+	assert.NotContains(t, models, "chat-only")
+	assert.NotContains(t, models, private.Models)
+	catalog := call("GET", dashboard, alice, "", 200)
+	assert.Contains(t, catalog, anchored.PublicID)
+	assert.Contains(t, catalog, otherAsset.PublicID)
+	assert.Contains(t, catalog, `"total":3`)
+	assert.NotContains(t, catalog, asset.PublicID)
+	assert.NotContains(t, call("GET", dashboard, bob, "", 200), anchored.PublicID)
+	call("GET", dashboard+"?page_size=101", alice, "", 400)
+	call("GET", dashboard+"?token_id=0", alice, "", 400)
+	input := fmt.Sprintf(`{"token_id":%d,"model":"%s","asset_type":"Image","url":"data:image/png;base64,YQ=="}`, siblingToken.Id, secondModel)
+	req := httptest.NewRequest("POST", dashboard, strings.NewReader(input))
+	req.Header.Set("Authorization", "Bearer "+alice)
+	req.Header.Set("Origin", "https://untrusted.invalid")
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	require.Equal(t, 403, w.Code)
+	call("POST", dashboard, bob, input, 404)
+	call("POST", dashboard, alice, fmt.Sprintf(`{"token_id":%d,"model":"%s","asset_type":"Image","url":"data:image/png;base64,YQ=="}`, limited.Id, secondModel), 403)
+	for _, restricted := range []map[string]any{
+		{"allow_ips": "10.0.0.0/8"}, {"allow_ips": "", "expired_time": 1},
+		{"expired_time": -1, "status": common.TokenStatusDisabled},
+	} {
+		require.NoError(t, model.DB.Model(&siblingToken).Updates(restricted).Error)
+		call("POST", dashboard, alice, input, 403)
+	}
+	require.NoError(t, model.DB.Model(&siblingToken).Update("status", common.TokenStatusEnabled).Error)
+	require.Equal(t, before, totalCalls.Load())
+	var created struct {
+		Data struct {
+			ID      string `json:"id"`
+			TokenID int    `json:"token_id"`
+		}
+	}
+	require.NoError(t, common.UnmarshalJsonStr(call("POST", dashboard, alice, input, 200), &created))
+	require.NotEmpty(t, created.Data.ID)
+	require.Equal(t, siblingToken.Id, created.Data.TokenID)
+	item := dashboard + "/" + created.Data.ID
+	relayItem := assets + "/" + created.Data.ID
+	before = totalCalls.Load()
+	assert.Contains(t, call("GET", item, alice, "", 200), "Studio")
+	assert.Contains(t, call("GET", fmt.Sprintf("%s?token_id=%d", dashboard, siblingToken.Id), alice, "", 200), `"total":1`)
+	call("GET", relayItem, "assetalice", "", 404)
+	call("GET", item, bob, "", 404)
+	call("GET", item+"/preview", bob, "", 404)
+	call("POST", item+"/refresh", bob, "", 404)
+	call("PATCH", item, bob, `{"name":"other"}`, 404)
+	call("DELETE", item, bob, "", 404)
+	call("GET", item+"/preview", alice, "", 409)
+	require.Equal(t, before, totalCalls.Load())
+	assert.Contains(t, call("POST", item+"/refresh", alice, "", 200), "Active")
+	call("GET", item+"/preview", alice, "", 502) // No signed media URL.
+	assert.Contains(t, call("PATCH", item, alice, `{"name":"new-name"}`, 200), "new-name")
+	assert.Contains(t, call("GET", assets, sibling, "", 200), "new-name")
+
+	// Pre-migration rows stay invisible to relay keys until a one-time bind.
+	require.NoError(t, model.DB.Model(&model.SeedanceAsset{}).Where("public_id = ?", created.Data.ID).UpdateColumn("token_id", nil).Error)
+	before = totalCalls.Load()
+	call("GET", relayItem, sibling, "", 404)
+	assert.Contains(t, call("GET", dashboard+"?token_id=legacy", alice, "", 200), created.Data.ID)
+	bind := fmt.Sprintf(`{"token_id":%d}`, owners["assetalice"].TokenID)
+	call("POST", item+"/bind", bob, bind, 404)
+	call("POST", item+"/bind", alice, fmt.Sprintf(`{"token_id":%d}`, owners["assetbob"].TokenID), 404)
+	call("POST", item+"/bind", alice, fmt.Sprintf(`{"token_id":%d}`, limited.Id), 403)
+	call("POST", item+"/bind", alice, bind, 200)
+	call("POST", item+"/bind", alice, fmt.Sprintf(`{"token_id":%d}`, siblingToken.Id), 409)
+	call("GET", relayItem, sibling, "", 404)
+	require.Equal(t, before, totalCalls.Load())
+	call("GET", relayItem, "assetalice", "", 200)
+	call("DELETE", item, alice, "", 200)
+	call("GET", item, alice, "", 404)
+	require.NoError(t, model.DB.Delete(&limited).Error)
+	deleted := call("GET", dashboard+"?token_id=deleted", alice, "", 200)
+	assert.Contains(t, deleted, otherAsset.PublicID)
+	assert.Contains(t, deleted, `"token_deleted":true`)
+	call("POST", dashboard+"/"+otherAsset.PublicID+"/bind", alice, bind, 409)
+	call("DELETE", dashboard+"/"+otherAsset.PublicID, alice, "", 200)
+	require.NoError(t, model.DB.Create(&model.VantageAccountBinding{UserId: users["assetbob"], AccountType: model.VantageAccountTypeEnterprise}).Error)
+	call("GET", dashboard, bob, "", 403)
+	_, err = model.RevokeAllUserSessions(users["assetalice"], "test")
+	require.NoError(t, err)
+	call("GET", dashboard, alice, "", 401)
 
 	// Two channels sharing one Kopix account receive the same physical group.
 	// The second claim must fail before any remote asset upload.

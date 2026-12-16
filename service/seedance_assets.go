@@ -32,6 +32,7 @@ var (
 )
 
 type seedanceAssetResult struct {
+	URL         string `json:"URL"`
 	ID          string `json:"Id"`
 	AssetID     string `json:"AssetId"`
 	Name        string
@@ -158,7 +159,10 @@ func (in SeedanceAssetInput) mediaType() (string, error) {
 	}
 }
 
-func CreateSeedanceUserAsset(ctx context.Context, userID, channelID int, input SeedanceAssetInput) (*model.SeedanceAsset, error) {
+func CreateSeedanceUserAsset(ctx context.Context, owner model.SeedanceAssetOwner, channelID int, input SeedanceAssetInput) (*model.SeedanceAsset, error) {
+	if !owner.Valid() {
+		return nil, ErrSeedanceAssetAccessDenied
+	}
 	typ, err := input.mediaType()
 	if err != nil {
 		return nil, err
@@ -208,7 +212,7 @@ persist:
 			case <-time.After(time.Duration(attempt) * 100 * time.Millisecond):
 			}
 		}
-		asset, err = model.CreateSeedanceAsset(recordCtx, userID, channelID, result.ID, input.Name, typ, status)
+		asset, err = model.CreateSeedanceAsset(recordCtx, owner, channelID, result.ID, input.Name, typ, status)
 		if err == nil {
 			return asset, nil
 		}
@@ -216,20 +220,29 @@ persist:
 			break
 		}
 	}
-	logger.LogError(recordCtx, common.LogText("Failed to record Seedance asset ownership (channel %d, user %d, asset %q)", channelID, userID, result.ID))
+	logger.LogError(recordCtx, common.LogText("Failed to record Seedance asset ownership (channel %d, user %d, asset %q)", channelID, owner.UserID, result.ID))
 	return nil, provider.failure(recordCtx, "RecordAsset", result.httpStatus, result.requestID, err)
 }
 
 // Get, rename and delete acquire the owner's record before any upstream call.
 // The local mutation is committed only after that exact upstream asset confirms it.
-func SyncSeedanceUserAsset(ctx context.Context, userID int, id string, method string, name string, authorize func(int) error) (*model.SeedanceAsset, error) {
+func SyncSeedanceUserAsset(ctx context.Context, owner model.SeedanceAssetOwner, id string, method string, name string, authorize func(int) error) (*model.SeedanceAsset, error) {
+	apply, err := SeedanceAssetOperation(method, name, authorize)
+	if err != nil {
+		return nil, err
+	}
+	return model.MutateSeedanceAsset(ctx, owner, id, apply, method == http.MethodDelete)
+}
+
+// SeedanceAssetOperation is shared by the key-scoped and session-scoped leases.
+func SeedanceAssetOperation(method, name string, authorize func(int) error) (func(context.Context, *model.SeedanceAsset) error, error) {
 	if authorize == nil {
 		return nil, ErrSeedanceAssetLibrary
 	}
 	if method == http.MethodPatch && (strings.TrimSpace(name) == "" || len(name) > MaxSeedanceAssetNameBytes) {
 		return nil, ErrSeedanceAssetInput
 	}
-	return model.MutateSeedanceAsset(ctx, userID, id, func(ctx context.Context, asset *model.SeedanceAsset) error {
+	return func(ctx context.Context, asset *model.SeedanceAsset) error {
 		if err := authorize(asset.ChannelID); err != nil {
 			return err
 		}
@@ -273,7 +286,7 @@ func SyncSeedanceUserAsset(ctx context.Context, userID int, id string, method st
 			asset.Name = name
 		}
 		return nil
-	}, method == http.MethodDelete)
+	}, nil
 }
 
 // SeedanceAssetErrorDetails returns a public translation key only for errors

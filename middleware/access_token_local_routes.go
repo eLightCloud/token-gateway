@@ -3,6 +3,16 @@ package middleware
 // Local dashboard extensions declare console access explicitly. Existing
 // legacy-token routes retain access until retirement.
 var localDashboardRouteRules = map[string]accessTokenRouteRule{
+	"GET /api/seedance/assets":                                                  accessTokenSessionRule,
+	"GET /api/seedance/assets/keys":                                             accessTokenSessionRule,
+	"GET /api/seedance/assets/keys/:token_id/models":                            accessTokenSessionRule,
+	"POST /api/seedance/assets":                                                 accessTokenSessionRule,
+	"GET /api/seedance/assets/:asset_id":                                        accessTokenSessionRule,
+	"GET /api/seedance/assets/:asset_id/preview":                                accessTokenSessionRule,
+	"POST /api/seedance/assets/:asset_id/refresh":                               accessTokenSessionRule,
+	"POST /api/seedance/assets/:asset_id/bind":                                  accessTokenSessionRule,
+	"PATCH /api/seedance/assets/:asset_id":                                      accessTokenSessionRule,
+	"DELETE /api/seedance/assets/:asset_id":                                     accessTokenSessionRule,
 	"DELETE /api/admin/organizations/:id/members/:user_id":                      accessTokenLegacyRule,
 	"DELETE /api/organization/current/members/:user_id":                         accessTokenLegacyRule,
 	"GET /api/admin/organizations/":                                             accessTokenLegacyRule,

@@ -28,10 +28,11 @@ type SeedanceAssetLibrary struct {
 }
 
 type SeedanceAsset struct {
-	ID         int64  `gorm:"primaryKey" json:"-"`
+	ID         int64  `gorm:"primaryKey;index:,composite:asset_owner,priority:3" json:"-"`
 	PublicID   string `gorm:"size:36;uniqueIndex;not null" json:"id"`
 	ChannelID  int    `gorm:"not null;uniqueIndex:,composite:channel_upstream,priority:1" json:"-"`
-	UserID     int    `gorm:"index;not null" json:"-"`
+	UserID     int    `gorm:"index;not null;index:,composite:asset_owner,priority:1" json:"-"`
+	TokenID    *int   `gorm:"index:,composite:asset_owner,priority:2" json:"-"`
 	UpstreamID string `gorm:"size:255;not null" json:"-"`
 	// Use provider ID bytes for identity across database collations and keep
 	// the unique index within the key length supported by older MySQL setups.
@@ -54,8 +55,8 @@ func ValidSeedanceAssetType(assetType string) bool {
 	return assetType == "Image" || assetType == "Video" || assetType == "Audio"
 }
 
-func CreateSeedanceAsset(ctx context.Context, userID, channelID int, upstreamID, name, assetType, status string) (*SeedanceAsset, error) {
-	if userID <= 0 || channelID <= 0 || strings.TrimSpace(upstreamID) == "" || len(upstreamID) > 255 || !ValidSeedanceAssetType(assetType) || !ValidSeedanceAssetStatus(status) {
+func CreateSeedanceAsset(ctx context.Context, owner SeedanceAssetOwner, channelID int, upstreamID, name, assetType, status string) (*SeedanceAsset, error) {
+	if !owner.Valid() || channelID <= 0 || strings.TrimSpace(upstreamID) == "" || len(upstreamID) > 255 || !ValidSeedanceAssetType(assetType) || !ValidSeedanceAssetStatus(status) {
 		return nil, errors.New("invalid Seedance asset")
 	}
 	library, err := GetSeedanceChannelAssetGroup(ctx, channelID)
@@ -66,7 +67,7 @@ func CreateSeedanceAsset(ctx context.Context, userID, channelID int, upstreamID,
 		return nil, ErrSeedanceAssetConflict
 	}
 	digest := sha256.Sum256([]byte(upstreamID))
-	asset := SeedanceAsset{PublicID: "ast_" + common.GetUUID(), ChannelID: channelID, UserID: userID, UpstreamID: upstreamID, UpstreamHash: hex.EncodeToString(digest[:]), Name: name, AssetType: assetType, Status: status}
+	asset := SeedanceAsset{PublicID: "ast_" + common.GetUUID(), ChannelID: channelID, UserID: owner.UserID, TokenID: &owner.TokenID, UpstreamID: upstreamID, UpstreamHash: hex.EncodeToString(digest[:]), Name: name, AssetType: assetType, Status: status}
 	db := DB.WithContext(ctx)
 	if err = db.Clauses(clause.OnConflict{DoNothing: true}).Create(&asset).Error; err != nil {
 		return nil, err
@@ -77,37 +78,42 @@ func CreateSeedanceAsset(ctx context.Context, userID, channelID int, upstreamID,
 	if err = db.Where("channel_id = ? AND upstream_hash = ?", channelID, asset.UpstreamHash).First(&existing).Error; err != nil {
 		return nil, err
 	}
-	if existing.UserID != userID || existing.UpstreamID != upstreamID || (existing.Operation != "" && existing.Operation != "update") {
+	if existing.UserID != owner.UserID || existing.TokenID == nil || *existing.TokenID != owner.TokenID ||
+		existing.UpstreamID != upstreamID || (existing.Operation != "" && existing.Operation != "update") {
 		return nil, ErrSeedanceAssetConflict
 	}
 	return &existing, nil
 }
 
-func seedanceAssetOwner(ctx context.Context, userID int, publicID string) (*gorm.DB, error) {
+func seedanceUserAsset(db *gorm.DB, userID int, publicID string) (*gorm.DB, error) {
 	suffix, ok := strings.CutPrefix(publicID, "ast_")
 	if userID <= 0 || !ok || len(suffix) != 32 || strings.Trim(suffix, "0123456789abcdef") != "" {
 		return nil, gorm.ErrRecordNotFound
 	}
-	return DB.WithContext(ctx).Model(&SeedanceAsset{}).Where("user_id = ? AND public_id = ?", userID, publicID), nil
+	return db.Model(&SeedanceAsset{}).Where("user_id = ? AND public_id = ?", userID, publicID), nil
 }
 
-func GetSeedanceAsset(ctx context.Context, userID int, publicID string) (*SeedanceAsset, error) {
-	query, err := seedanceAssetOwner(ctx, userID, publicID)
+func GetSeedanceAsset(ctx context.Context, owner SeedanceAssetOwner, publicID string) (*SeedanceAsset, error) {
+	query, err := owner.assetQuery(ctx, publicID)
 	if err != nil {
 		return nil, err
 	}
+	return readSeedanceAsset(query)
+}
+
+func readSeedanceAsset(query *gorm.DB) (*SeedanceAsset, error) {
 	var asset SeedanceAsset
-	if err = query.Where("operation IN ?", []string{"", "update"}).First(&asset).Error; err != nil {
+	if err := query.Where("operation IN ?", []string{"", "update"}).First(&asset).Error; err != nil {
 		return nil, err
 	}
 	return &asset, nil
 }
 
-func ListSeedanceAssets(ctx context.Context, userID, pageNum, pageSize int, status string) ([]SeedanceAsset, int64, error) {
-	if userID <= 0 || pageNum < 1 || pageSize < 1 || pageSize > 20 || pageNum-1 > math.MaxInt/pageSize || (status != "" && !ValidSeedanceAssetStatus(status)) {
+func ListSeedanceAssets(ctx context.Context, owner SeedanceAssetOwner, pageNum, pageSize int, status string) ([]SeedanceAsset, int64, error) {
+	if !owner.Valid() || pageNum < 1 || pageSize < 1 || pageSize > 20 || pageNum-1 > math.MaxInt/pageSize || (status != "" && !ValidSeedanceAssetStatus(status)) {
 		return nil, 0, errors.New("invalid Seedance asset list parameters")
 	}
-	query := DB.WithContext(ctx).Model(&SeedanceAsset{}).Where("user_id = ? AND operation IN ?", userID, []string{"", "update"})
+	query := DB.WithContext(ctx).Model(&SeedanceAsset{}).Where("user_id = ? AND token_id = ? AND operation IN ?", owner.UserID, owner.TokenID, []string{"", "update"})
 	if status != "" {
 		query = query.Where("status = ?", status)
 	}
@@ -125,11 +131,15 @@ func ListSeedanceAssets(ctx context.Context, userID, pageNum, pageSize int, stat
 // a shorter deadline than the lease. An abandoned delete can only be retried
 // as a delete; new video references cannot see it. In-flight video tasks keep
 // their independent upstream lifecycle and billing.
-func MutateSeedanceAsset(ctx context.Context, userID int, publicID string, apply func(context.Context, *SeedanceAsset) error, remove bool) (*SeedanceAsset, error) {
-	query, err := seedanceAssetOwner(ctx, userID, publicID)
+func MutateSeedanceAsset(ctx context.Context, owner SeedanceAssetOwner, publicID string, apply func(context.Context, *SeedanceAsset) error, remove bool) (*SeedanceAsset, error) {
+	query, err := owner.assetQuery(ctx, publicID)
 	if err != nil {
 		return nil, err
 	}
+	return mutateSeedanceAsset(ctx, query, apply, remove)
+}
+
+func mutateSeedanceAsset(ctx context.Context, query *gorm.DB, apply func(context.Context, *SeedanceAsset) error, remove bool) (*SeedanceAsset, error) {
 	if apply == nil {
 		return nil, errors.New("missing Seedance asset operation")
 	}
@@ -169,7 +179,7 @@ func MutateSeedanceAsset(ctx context.Context, userID int, publicID string, apply
 	// Persist the confirmed provider result even when the client disconnects.
 	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer saveCancel()
-	owned := DB.WithContext(saveCtx).Model(&SeedanceAsset{}).Where("public_id = ? AND user_id = ? AND operation_owner = ?", publicID, userID, owner)
+	owned := query.WithContext(saveCtx).Where("operation_owner = ?", owner)
 	updates := map[string]any{"operation": "", "operation_owner": "", "operation_until": 0}
 	if remove && callErr == nil {
 		// Keep the owner/ID reservation: a late CreateAsset response must

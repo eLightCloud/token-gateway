@@ -40,8 +40,8 @@ func SeedanceAssetRoutes(ctx context.Context, groups []string, publicModel strin
 
 // An owner may use a new Processing asset to place a second upload. Keep
 // pending deletes visible only to this check so they get a conflict.
-func SeedanceAssetRoutingAnchor(ctx context.Context, userID int, id string) (*SeedanceAsset, error) {
-	query, err := seedanceAssetOwner(ctx, userID, id)
+func SeedanceAssetRoutingAnchor(ctx context.Context, owner SeedanceAssetOwner, id string) (*SeedanceAsset, error) {
+	query, err := owner.assetQuery(ctx, id)
 	if err != nil {
 		return nil, err
 	}

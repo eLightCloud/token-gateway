@@ -55,7 +55,7 @@ func seedanceAssetError(c *gin.Context, err error) {
 
 func SeedanceUserAssets(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	ctx, userID := c.Request.Context(), c.GetInt("id")
+	ctx, owner := c.Request.Context(), service.SeedanceRequestOwner(c)
 	if (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodDelete) && c.Request.ContentLength != 0 {
 		seedanceAssetError(c, service.ErrSeedanceAssetInput)
 		return
@@ -82,7 +82,7 @@ func SeedanceUserAssets(c *gin.Context) {
 			seedanceAssetError(c, e)
 			return
 		}
-		asset, err = service.CreateSeedanceUserAsset(ctx, userID, channelID, service.SeedanceAssetInput{URL: fields["url"], Name: fields["name"], AssetType: fields["asset_type"]})
+		asset, err = service.CreateSeedanceUserAsset(ctx, owner, channelID, service.SeedanceAssetInput{URL: fields["url"], Name: fields["name"], AssetType: fields["asset_type"]})
 		code = http.StatusCreated
 	case c.Param("asset_id") == "":
 		page, e1 := strconv.Atoi(c.DefaultQuery("page_num", "1"))
@@ -92,7 +92,7 @@ func SeedanceUserAssets(c *gin.Context) {
 			seedanceAssetError(c, service.ErrSeedanceAssetInput)
 			return
 		}
-		items, total, e := model.ListSeedanceAssets(ctx, userID, page, size, status)
+		items, total, e := model.ListSeedanceAssets(ctx, owner, page, size, status)
 		if e != nil {
 			seedanceAssetError(c, e)
 			return
@@ -109,7 +109,7 @@ func SeedanceUserAssets(c *gin.Context) {
 			}
 			name = fields["name"]
 		}
-		asset, err = service.SyncSeedanceUserAsset(ctx, userID, c.Param("asset_id"), c.Request.Method, name, func(channelID int) error {
+		asset, err = service.SyncSeedanceUserAsset(ctx, owner, c.Param("asset_id"), c.Request.Method, name, func(channelID int) error {
 			_, err := middleware.SelectSeedanceAssetChannel(c, "", "", channelID)
 			return err
 		})
