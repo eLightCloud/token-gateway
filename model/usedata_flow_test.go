@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -190,4 +191,62 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 	require.Equal(t, 60, rows[0].TokenUsed)
 	require.Equal(t, "default", rows[1].UseGroup)
 	require.Equal(t, 25, rows[1].Quota)
+}
+
+func TestDashboardCacheTokensFromConsumeLogs(t *testing.T) {
+	truncateTables(t)
+	oldConsume, oldExport := common.LogConsumeEnabled, common.DataExportEnabled
+	common.LogConsumeEnabled, common.DataExportEnabled = true, true
+	CacheQuotaDataLock.Lock()
+	oldCache := CacheQuotaData
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+	t.Cleanup(func() {
+		common.LogConsumeEnabled, common.DataExportEnabled = oldConsume, oldExport
+		CacheQuotaDataLock.Lock()
+		CacheQuotaData = oldCache
+		CacheQuotaDataLock.Unlock()
+	})
+
+	params := RecordTaskBillingLogParams{
+		OperationId: "settle:dashboard-cache", LogType: LogTypeConsume,
+		UserId: 42, Username: "alice", ModelName: "gpt-6-luna", CreatedAt: 3661,
+		PromptTokens: 12000, CompletionTokens: 100, Quota: 50, Other: NewLogOther(),
+	}
+	params.Other.SetPublic("cache_tokens", 4000)
+	params.Other.SetPublic("cache_write_tokens", 7000)
+	params.Other.SetPublic("cache_creation_tokens", 7000)
+	params.Other.SetPublic("cache_creation_tokens_12h", 4000)
+
+	// Delivery decodes the settlement journal, and a retry can deliver it again.
+	payload, err := common.Marshal(params)
+	require.NoError(t, err)
+	var delivered RecordTaskBillingLogParams
+	require.NoError(t, common.Unmarshal(payload, &delivered))
+	require.NoError(t, RecordTaskBillingLog(delivered))
+	require.NoError(t, RecordTaskBillingLog(delivered))
+	SaveQuotaDataCache()
+
+	rows, err := GetAllQuotaDates(3600, 7199, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 1, rows[0].Count)
+	assert.EqualValues(t, 4000, rows[0].CacheReadTokens)
+	assert.EqualValues(t, 7000, rows[0].CacheCreationTokens)
+
+	// A subsequent read-only hit updates the same hour without another write.
+	params.OperationId = "settle:dashboard-read"
+	params.Other = NewLogOther()
+	params.Other.SetPublic("cache_tokens", 11000)
+	require.NoError(t, RecordTaskBillingLog(params))
+	SaveQuotaDataCache()
+
+	rows, err = GetQuotaDataByUserId(params.UserId, 3600, 7199)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 2, rows[0].Count)
+	assert.Equal(t, 100, rows[0].Quota)
+	assert.Equal(t, 24200, rows[0].TokenUsed)
+	assert.EqualValues(t, 15000, rows[0].CacheReadTokens)
+	assert.EqualValues(t, 7000, rows[0].CacheCreationTokens)
 }
