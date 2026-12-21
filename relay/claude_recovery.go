@@ -98,9 +98,8 @@ func rejectedClaudeThinking(err *types.NewAPIError) (int, int, bool) {
 }
 
 // Operate on the final outbound representation, preserving all overrides,
-// tool schemas, cache controls and request parameters. Only closed turns can
-// become visible history. A user tool_result still belongs to the preceding
-// assistant turn, including every prior step of a multi-tool loop.
+// tool schemas, cache controls and request parameters. A complete tool exchange
+// is part of the visible transcript. Never synthesize a missing tool result.
 func visibleClaudeHistory(body common.ReplayableBody, checkpoint string, rejectedMessage, rejectedBlock int) ([]byte, string) {
 	// The replay requires parsing and repacking a full JSON document. Keep
 	// large disk-backed requests on the ordinary forwarding path.
@@ -124,8 +123,8 @@ func visibleClaudeHistory(body common.ReplayableBody, checkpoint string, rejecte
 	if len(messages) < 3 || messages[len(messages)-1].Get("role").Str != "user" {
 		return nil, ""
 	}
-	boundary := closedClaudeTurns(messages)
-	if boundary < 2 {
+	boundary := len(messages) - 1
+	if !canReplayClaudeHistory(messages) {
 		return nil, ""
 	}
 	if checkpoint != "" {
@@ -161,52 +160,44 @@ func visibleClaudeHistory(body common.ReplayableBody, checkpoint string, rejecte
 	return rebuildClaudeHistory(data, messages, boundary), marker
 }
 
-func closedClaudeTurns(messages []gjson.Result) int {
-	boundary := 0
+func canReplayClaudeHistory(messages []gjson.Result) bool {
 	pending := make(map[string]bool)
-	for i, message := range messages {
+	for _, message := range messages {
 		role := message.Get("role").Str
 		content := message.Get("content")
 		if role != "user" && role != "assistant" || !content.IsArray() && content.Type != gjson.String {
-			return 0
+			return false
 		}
 		if len(pending) != 0 && role != "user" {
-			return 0
+			return false
 		}
-		toolResults := false
 		if content.IsArray() {
 			for _, block := range content.Array() {
 				switch block.Get("type").Str {
 				case "tool_use":
 					id := block.Get("id").Str
-					if role != "assistant" || id == "" || pending[id] {
-						return 0
+					if role != "assistant" || id == "" || pending[id] || block.Get("name").Str == "" || !block.Get("input").IsObject() {
+						return false
 					}
 					pending[id] = true
 				case "tool_result":
 					id := block.Get("tool_use_id").Str
 					if role != "user" || !pending[id] {
-						return 0
+						return false
 					}
 					delete(pending, id)
-					toolResults = true
 				case "thinking", "redacted_thinking", "text", "image", "document":
 				default:
 					// Server tools, pauses and opaque state cannot safely be replayed.
-					return 0
+					return false
 				}
 			}
 		}
-		if role == "user" {
-			if len(pending) != 0 {
-				return 0
-			}
-			if !toolResults {
-				boundary = i
-			}
+		if role == "user" && len(pending) != 0 {
+			return false
 		}
 	}
-	return boundary
+	return len(pending) == 0
 }
 
 func rebuildClaudeHistory(data []byte, messages []gjson.Result, boundary int) []byte {

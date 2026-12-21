@@ -137,6 +137,31 @@ func TestClaudeRecoveryPreservesVisibleHistoryAndResumesOnlyMatchingPrefix(t *te
 	}
 }
 
+func TestClaudeRecoveryWithReturnedToolResults(t *testing.T) {
+	const tools = `{"type":"tool_use","id":"t1","name":"read","input":{"ticket":1}},{"type":"tool_use","id":"t2","name":"read","input":{"ticket":2}}`
+	const results = `{"type":"tool_result","tool_use_id":"t2","content":"second"},{"type":"tool_result","tool_use_id":"t1","content":"first"}`
+	payload := recoveryHistory + `,{"role":"assistant","content":[{"type":"thinking","signature":"opaque"},` + tools + `]}, {"role":"user","content":[` + results + `]}]}`
+	f := recoveryFixture(t, payload)
+	visible, checkpoint := visibleClaudeHistory(f.body, "", 3, 0)
+	require.NotEmpty(t, visible)
+	assert.JSONEq(t, "["+tools+"]", gjson.GetBytes(visible, "messages.3.content").Raw)
+	assert.JSONEq(t, "["+results+"]", gjson.GetBytes(visible, "messages.4.content").Raw)
+	assert.NotContains(t, string(visible), "thinking")
+	followUp := strings.TrimSuffix(payload, "]}") + `,{"role":"assistant","content":[{"type":"thinking","signature":"new"},{"type":"text","text":"completed"}]},{"role":"user","content":"what happened?"}]}`
+	next := recoveryFixture(t, followUp)
+	resumed, _ := visibleClaudeHistory(next.body, checkpoint, 0, 0)
+	assert.Equal(t, "new", gjson.GetBytes(resumed, "messages.5.content.0.signature").Str)
+	for _, invalid := range []string{
+		strings.Replace(payload, results, `{"type":"tool_result","tool_use_id":"t1","content":"only one"}`, 1),
+		strings.Replace(payload, `"tool_use_id":"t1"`, `"tool_use_id":"t2"`, 1),
+		strings.Replace(payload, `"id":"t2"`, `"id":"t1"`, 1),
+	} {
+		unsafe := recoveryFixture(t, invalid)
+		data, _ := visibleClaudeHistory(unsafe.body, "", 3, 0)
+		assert.Nil(t, data)
+	}
+}
+
 func TestClaudeRecoveryLimits(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -153,7 +178,7 @@ func TestClaudeRecoveryLimits(t *testing.T) {
 		{"unrelated validation", 400, `{"error":{"message":"invalid max_tokens"}}`, 1},
 		{"wrong path", 400, strings.Replace(recoveryError, "messages.1", "messages.9", 1), 1},
 		{"no historical thinking", 400, strings.Replace(recoveryError, "content.0", "content.2", 1), 1},
-		{"tool loop", 400, recoveryError, 1},
+		{"tool loop", 400, recoveryError, 2},
 		{"incomplete tool results", 400, recoveryError, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -166,7 +191,7 @@ func TestClaudeRecoveryLimits(t *testing.T) {
 			defer upstream.Close()
 			payload := recoveryHistory + "]}"
 			if tc.name == "tool loop" || tc.name == "incomplete tool results" {
-				payload = `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"read"},{"role":"assistant","content":[{"type":"thinking","signature":"opaque"},{"type":"tool_use","id":"t"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"done"}]}]}`
+				payload = `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"read"},{"role":"assistant","content":[{"type":"thinking","signature":"opaque"},{"type":"tool_use","id":"t","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"done"}]}]}`
 				if tc.name == "incomplete tool results" {
 					payload = strings.Replace(payload, `"tool_use_id":"t"`, `"tool_use_id":"other"`, 1)
 				}
