@@ -24,6 +24,7 @@ import { toast } from 'sonner'
 
 import { StaticDataTable } from '@/components/data-table'
 import { SectionPageLayout } from '@/components/layout'
+import { ListHeading } from '@/components/lighting/list-heading'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -49,6 +50,7 @@ import {
 } from './api'
 import { ResellerCreateDialog } from './create-account-dialog'
 import { ResellerQuotaDialog } from './quota-dialog'
+import { ResellerListSummary } from './reseller-list-summary'
 import { useResellerFilter } from './search'
 import { ResellerQueryStatus } from './shared'
 
@@ -101,7 +103,7 @@ export function ResellerUsersPage({ admin = false }: { admin?: boolean }) {
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>
-        {admin ? t('Reseller management') : t('Customer management')}
+        {admin ? t('Reseller administration') : t('Customer management')}
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <Button onClick={() => setCreate(true)}>
@@ -110,7 +112,10 @@ export function ResellerUsersPage({ admin = false }: { admin?: boolean }) {
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='space-y-4'>
-          <div className='flex flex-wrap items-end gap-x-3 gap-y-2'>
+          <div
+            data-slot='table-filters'
+            className='flex flex-wrap items-end gap-x-3 gap-y-2'
+          >
             <div className='max-w-xs min-w-48 flex-1 space-y-1'>
               <Label htmlFor='customer-search'>
                 {t('Search account or email')}
@@ -179,91 +184,99 @@ export function ResellerUsersPage({ admin = false }: { admin?: boolean }) {
             retry={() => void query.refetch()}
           />
           {query.data && (
-            <StaticDataTable
-              data={query.data.items}
-              getRowKey={(row) => row.user_id}
-              emptyContent={t('No results')}
-              columns={[
-                {
-                  id: 'username',
-                  header: t('Account'),
-                  cell: (row) => (
-                    <Link
-                      className='text-primary underline-offset-4 hover:underline'
-                      to={
-                        admin
-                          ? '/reseller/agents/$id'
-                          : '/reseller/customers/$id'
-                      }
-                      params={{ id: String(row.user_id) }}
-                    >
-                      {row.username}
-                    </Link>
-                  ),
-                },
-                { id: 'email', header: t('Email'), cell: (row) => row.email },
-                {
-                  id: 'phone',
-                  header: t('Mobile number'),
-                  cell: (row) => row.phone || '—',
-                },
-                {
-                  id: 'activation',
-                  header: t('Password'),
-                  cell: (row) =>
-                    hasResellerAgentPassword(row.activation)
-                      ? t('Configured')
-                      : t('Password not set'),
-                },
-                {
-                  id: 'service',
-                  header: admin ? t('Activation') : t('Account status'),
-                  cell: (row) => {
-                    if (admin) {
-                      return isResellerAgentActivated(row)
-                        ? t('Activated')
-                        : t('Disabled')
-                    }
-                    return t(resellerCustomerStatus(row))
-                  },
-                },
-                {
-                  id: 'quota',
-                  header: t('Available quota'),
-                  cell: (row) =>
-                    formatQuotaWithCurrency(
-                      row.account
-                        ? row.account.balance - row.account.reserved
-                        : row.quota,
-                      { locale }
+            <section className='partner-list'>
+              <ListHeading
+                title={admin ? t('Reseller list') : t('Customer list')}
+                summary={
+                  <ResellerListSummary rows={query.data.items} admin={admin} />
+                }
+              />
+              <StaticDataTable
+                data={query.data.items}
+                getRowKey={(row) => row.user_id}
+                emptyContent={t('No results')}
+                columns={[
+                  {
+                    id: 'username',
+                    header: t('Account'),
+                    cell: (row) => (
+                      <Link
+                        className='text-primary underline-offset-4 hover:underline'
+                        to={
+                          admin
+                            ? '/reseller/agents/$id'
+                            : '/reseller/customers/$id'
+                        }
+                        params={{ id: String(row.user_id) }}
+                      >
+                        {row.username}
+                      </Link>
                     ),
-                },
-                {
-                  id: 'actions',
-                  header: t('Actions'),
-                  className: 'w-px text-end whitespace-nowrap',
-                  cell: (row) => (
-                    <div className='flex justify-end gap-2'>
-                      {canAdjustQuota && row.account && (
-                        <Button
-                          variant='outline'
-                          size='sm'
-                          onClick={() => setQuotaTargetID(row.user_id)}
-                        >
-                          {t('Adjust Quota')}
-                        </Button>
-                      )}
-                      <ResellerAgentControls
-                        user={row}
-                        customer={!admin}
-                        sending={sending.includes(row.user_id)}
-                        onChanged={() => void query.refetch()}
-                      />
-                    </div>
-                  ),
-                },
-              ]}
-            />
+                  },
+                  { id: 'email', header: t('Email'), cell: (row) => row.email },
+                  {
+                    id: 'phone',
+                    header: t('Mobile number'),
+                    cell: (row) => row.phone || '—',
+                  },
+                  {
+                    id: 'activation',
+                    header: t('Password'),
+                    cell: (row) =>
+                      hasResellerAgentPassword(row.activation)
+                        ? t('Configured')
+                        : t('Password not set'),
+                  },
+                  {
+                    id: 'service',
+                    header: admin ? t('Activation') : t('Account status'),
+                    cell: (row) => {
+                      if (admin) {
+                        return isResellerAgentActivated(row)
+                          ? t('Activated')
+                          : t('Disabled')
+                      }
+                      return t(resellerCustomerStatus(row))
+                    },
+                  },
+                  {
+                    id: 'quota',
+                    header: t('Available quota'),
+                    cell: (row) =>
+                      formatQuotaWithCurrency(
+                        row.account
+                          ? row.account.balance - row.account.reserved
+                          : row.quota,
+                        { locale }
+                      ),
+                  },
+                  {
+                    id: 'actions',
+                    header: t('Actions'),
+                    className: 'w-px text-end whitespace-nowrap',
+                    cell: (row) => (
+                      <div className='flex justify-end gap-2'>
+                        {canAdjustQuota && row.account && (
+                          <Button
+                            variant='outline'
+                            size='sm'
+                            onClick={() => setQuotaTargetID(row.user_id)}
+                          >
+                            {t('Adjust Quota')}
+                          </Button>
+                        )}
+                        <ResellerAgentControls
+                          user={row}
+                          customer={!admin}
+                          sending={sending.includes(row.user_id)}
+                          onChanged={() => void query.refetch()}
+                        />
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            </section>
           )}
           <div className='flex gap-2'>
             <Button

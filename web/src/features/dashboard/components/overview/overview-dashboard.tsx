@@ -30,6 +30,7 @@ import {
   FileText,
   KeyRound,
   ListChecks,
+  Plus,
   RadioTower,
   ShieldCheck,
   TerminalSquare,
@@ -37,11 +38,12 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { useId, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { SectionPageLayout } from '@/components/layout'
+import { BusinessPageContext } from '@/components/lighting/business-page-context'
 import {
   CardStaggerContainer,
   CardStaggerItem,
@@ -67,7 +69,7 @@ import { AnnouncementsPanel } from './announcements-panel'
 import { ApiInfoPanel } from './api-info-panel'
 import { FAQPanel } from './faq-panel'
 import { ModelDiscountsPanel } from './model-discounts-panel'
-import { PerformanceHealthPanel } from './performance-health-panel'
+import { OperationsSummary } from './operations-summary'
 import { SummaryCards } from './summary-cards'
 import { UptimePanel } from './uptime-panel'
 
@@ -292,7 +294,7 @@ function RequestPreview(props: {
     apiKey: props.example.displayKey,
     model: props.example.model,
   })
-  const previewLines = previewCurl.split('\n')
+
   const handleCopyRequest = async () => {
     if (!props.example.keyId || isCopying) return
 
@@ -330,15 +332,6 @@ function RequestPreview(props: {
       transition={MOTION_TRANSITION.slow}
       className='bg-background/75 relative overflow-hidden rounded-2xl border p-3 shadow-sm backdrop-blur'
     >
-      {!shouldReduceMotion && (
-        <motion.div
-          className='via-foreground/30 pointer-events-none absolute inset-x-0 top-0 h-px bg-linear-to-r from-transparent to-transparent'
-          animate={{ x: ['-100%', '100%'] }}
-          transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
-          aria-hidden='true'
-        />
-      )}
-
       <div className='flex items-center justify-between gap-3 border-b pb-3'>
         <div className='flex min-w-0 items-center gap-2'>
           <IconBadge tone='info'>
@@ -374,24 +367,15 @@ function RequestPreview(props: {
         )}
       </div>
 
-      <div className='bg-foreground/[0.035] my-3 rounded-xl p-3 font-mono text-xs'>
-        <div className='mb-2 flex items-center gap-1.5'>
-          <span className='bg-destructive size-2 rounded-full' />
-          <span className='bg-warning size-2 rounded-full' />
-          <span className='bg-success size-2 rounded-full' />
-        </div>
-        <div className='flex flex-col gap-1 overflow-hidden'>
-          {previewLines.map((line) => (
-            <code
-              key={line}
-              className='text-muted-foreground truncate'
-              title={line}
-            >
-              {line}
-            </code>
-          ))}
-        </div>
-      </div>
+      <pre
+        className='lighting-request'
+        role='region'
+        tabIndex={0}
+        aria-label={t('First API request')}
+        dir='ltr'
+      >
+        <code>{previewCurl}</code>
+      </pre>
 
       <div className='grid gap-2'>
         {props.signals.map((signal) => {
@@ -480,6 +464,9 @@ export function OverviewDashboard() {
   const requestCount = Number(user?.request_count ?? 0)
   const remainQuota = Number(user?.quota ?? 0)
   const usedQuota = Number(user?.used_quota ?? 0)
+  const [reportActions, setReportActions] = useState<HTMLDivElement | null>(
+    null
+  )
   const isAdmin = Boolean(user?.role && user.role >= ROLE.ADMIN)
 
   const apiKeysQuery = useQuery({
@@ -613,10 +600,14 @@ export function OverviewDashboard() {
   const completedStepCount = startSteps.filter((step) => step.completed).length
   const setupComplete = completedStepCount === startSteps.length
   const setupStatusReady = apiKeysQuery.isFetched && Boolean(user)
+  const guideRequested = useContext(BusinessPageContext)?.guideRequested
+  useEffect(() => {
+    if (guideRequested) setManualSetupGuideExpanded(true)
+  }, [guideRequested])
   const setupGuideExpanded =
     manualSetupGuideExpanded ?? (setupStatusReady && !setupComplete)
   const showLeftContentPanels =
-    isAdmin || showApiInfoPanel || showAnnouncementsPanel || showFAQPanel
+    showApiInfoPanel || showAnnouncementsPanel || showFAQPanel
 
   const handleSetupGuideToggle = () => {
     const nextExpanded = !setupGuideExpanded
@@ -629,7 +620,9 @@ export function OverviewDashboard() {
 
   return (
     <SectionPageLayout>
-      <SectionPageLayout.Title>{t('Overview')}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>
+        {isAdmin ? t('Operations overview') : t('Overview')}
+      </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         {setupStatusReady && setupComplete && (
           <Button
@@ -644,16 +637,26 @@ export function OverviewDashboard() {
             {t('Setup guide')}
           </Button>
         )}
+        {isAdmin && <div ref={setReportActions} />}
+        {isAdmin && (
+          <Button render={<Link to='/keys' />}>
+            <Plus aria-hidden />
+            {t('Create API Key')}
+          </Button>
+        )}
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='flex flex-col gap-4'>
+        <div className='lighting-overview flex flex-col gap-4'>
+          {isAdmin && <OperationsSummary actions={reportActions} />}
+
           <div id={setupGuideId} hidden={!setupGuideExpanded}>
+            <div id='setup-guide' />
             {setupGuideExpanded && (
-              <CardStaggerContainer className='grid items-stretch gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]'>
+              <CardStaggerContainer className='grid items-stretch gap-4 @min-[74rem]/content:grid-cols-[minmax(0,1fr)_19rem]'>
                 <CardStaggerItem className='bg-card h-full overflow-hidden rounded-2xl border shadow-xs'>
                   <div className='relative h-full overflow-hidden p-4 sm:p-5'>
                     <SetupGuideBackdrop />
-                    <div className='relative grid gap-5 lg:grid-cols-[minmax(0,1fr)_21rem]'>
+                    <div className='relative grid gap-5 @4xl/content:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]'>
                       <div className='flex min-w-0 flex-col gap-5'>
                         <div className='flex flex-wrap items-start justify-between gap-3'>
                           <div className='flex max-w-2xl flex-col gap-1'>
@@ -805,11 +808,6 @@ export function OverviewDashboard() {
                     'lg:grid-cols-2'
                 )}
               >
-                {isAdmin && (
-                  <CardStaggerItem className='lg:col-span-2'>
-                    <PerformanceHealthPanel />
-                  </CardStaggerItem>
-                )}
                 {showApiInfoPanel && (
                   <CardStaggerItem>
                     <ApiInfoPanel />

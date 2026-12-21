@@ -17,10 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
+import { ArrowLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { LanguageSwitcher } from '@/components/language-switcher'
+import { Brand } from '@/components/lighting/brand'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSystemConfig } from '@/hooks/use-system-config'
+
+import { AuthShowcase } from './components/auth-showcase'
 
 type AuthLayoutProps = {
   children: React.ReactNode
@@ -31,22 +36,27 @@ export function AuthLayout({ children }: AuthLayoutProps) {
   const { systemName, logo, loading } = useSystemConfig()
 
   return (
-    <div className='auth-page'>
-      <div className='auth-card'>
-        <Link to='/' className='auth-brand'>
-          {loading ? (
-            <Skeleton className='auth-brand-logo' />
-          ) : (
-            <img src={logo} alt={t('Logo')} className='auth-brand-logo' />
-          )}
-          {loading ? (
-            <Skeleton className='h-5 w-24' />
-          ) : (
-            <span className='auth-brand-name'>{systemName}</span>
-          )}
-        </Link>
-        {children}
+    <main className='auth-page lighting-access portal-auth'>
+      <Link className='auth-home-link' to='/'>
+        <ArrowLeft size={16} aria-hidden='true' />
+        {t('Back to home')}
+      </Link>
+      <div className='auth-console-link'>
+        <LanguageSwitcher />
       </div>
-    </div>
+      <div className='auth-layout'>
+        <AuthShowcase />
+        <section className='auth-card' aria-label={t('Account access')}>
+          <Link to='/' className='auth-brand'>
+            {loading ? (
+              <Skeleton className='h-9 w-40' />
+            ) : (
+              <Brand name={systemName} logo={logo} />
+            )}
+          </Link>
+          {children}
+        </section>
+      </div>
+    </main>
   )
 }

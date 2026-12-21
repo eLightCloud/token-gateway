@@ -42,17 +42,17 @@ import {
 } from './section-registry'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
-const TASK_LOG_SECTIONS = ['drawing', 'task'] as const
+const LOG_SECTIONS = ['common', 'drawing', 'task'] as const
 
 const SECTION_META: Record<UsageLogsSectionId, { titleKey: string }> = {
   common: {
-    titleKey: 'Common Logs',
+    titleKey: 'General requests',
   },
   drawing: {
-    titleKey: 'Drawing Logs',
+    titleKey: 'Image tasks',
   },
   task: {
-    titleKey: 'Task Logs',
+    titleKey: 'Asynchronous tasks',
   },
 }
 
@@ -78,7 +78,7 @@ function UsageLogsContent() {
     () => [
       {
         title: 'Task Logs',
-        items: TASK_LOG_SECTIONS.map((section) => ({
+        items: LOG_SECTIONS.map((section) => ({
           title: SECTION_META[section].titleKey,
           url: `/usage-logs/${section}`,
         })),
@@ -119,17 +119,13 @@ function UsageLogsContent() {
     [setViewScope]
   )
 
-  const pageMeta =
-    activeCategory === 'common' ? SECTION_META.common : SECTION_META.task
-  const showTaskSwitcher =
-    activeCategory !== 'common' && visibleSections.length > 1
+  const showCategoryTabs =
+    visibleSections.length > 1 && visibleSections.includes(activeCategory)
 
   return (
     <>
       <SectionPageLayout fixedContent>
-        <SectionPageLayout.Title>
-          {t(pageMeta.titleKey)}
-        </SectionPageLayout.Title>
+        <SectionPageLayout.Title>{t('Usage Logs')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           {isRootView && <FailureReportDialog />}
           {canManageScope && (
@@ -143,7 +139,7 @@ function UsageLogsContent() {
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <div className='flex h-full min-h-0 flex-col gap-4'>
-            {showTaskSwitcher && (
+            {showCategoryTabs && (
               <Tabs value={activeCategory} onValueChange={handleSectionChange}>
                 <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
                   {visibleSections.map((section) => (

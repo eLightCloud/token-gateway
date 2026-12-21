@@ -16,36 +16,35 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { RichContent } from '@/components/rich-content'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { safePublicUrl, type Publication } from '@/lib/publications'
 import { formatDateTimeObject } from '@/lib/time'
 
 interface AnnouncementDetailModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  announcement: {
-    title?: string
-    content?: string
-    tag?: string
-    publishDate?: string
-    extra?: string
-  } | null
+  announcement: Publication | null
+  footer?: ReactNode
 }
 
 export function AnnouncementDetailModal({
   open,
   onOpenChange,
   announcement,
+  footer,
 }: AnnouncementDetailModalProps) {
   const { t } = useTranslation()
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title={t('Announcement Details')}
+      footer={footer}
+      title={announcement?.title || t('Announcement Details')}
       description={
         announcement?.publishDate
           ? `${t('Published:')} ${formatDateTimeObject(new Date(announcement.publishDate))}`
@@ -57,6 +56,14 @@ export function AnnouncementDetailModal({
     >
       <ScrollArea className='max-h-[min(58vh,520px)] pr-4'>
         <div className='space-y-4'>
+          {safePublicUrl(announcement?.cover) && (
+            <img
+              className='max-h-52 w-full rounded-xl object-cover'
+              alt=''
+              src={safePublicUrl(announcement?.cover)}
+              referrerPolicy='no-referrer'
+            />
+          )}
           {announcement?.content && (
             <div>
               <h4 className='mb-2 font-medium'>{t('Content')}</h4>
@@ -75,6 +82,16 @@ export function AnnouncementDetailModal({
               />
             </div>
           )}
+          {!footer &&
+            announcement?.action &&
+            safePublicUrl(announcement.link) && (
+              <a
+                className='text-primary underline'
+                href={safePublicUrl(announcement.link)}
+              >
+                {announcement.action} →
+              </a>
+            )}
         </div>
       </ScrollArea>
     </Dialog>

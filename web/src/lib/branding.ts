@@ -25,6 +25,16 @@ import {
   LEGACY_WIDE_LIGHTING_LOGO,
 } from '@/lib/constants'
 
+const builtInLogos = new Set([
+  DEFAULT_LOGO,
+  LEGACY_DEFAULT_LOGO,
+  LEGACY_SQUARE_LIGHTING_LOGO,
+  LEGACY_WIDE_LIGHTING_LOGO,
+  '/lighting-mark.png',
+  '/lighting-logo-a.png',
+  '/lighting-logo-b.png',
+])
+
 export function resolveSystemName(value: unknown): string {
   if (typeof value !== 'string') return DEFAULT_SYSTEM_NAME
 
@@ -44,13 +54,7 @@ export function resolveSystemLogo(value: unknown): string {
 
   try {
     const pathname = new URL(logo, 'https://lighting.invalid').pathname
-    if (
-      pathname === LEGACY_DEFAULT_LOGO ||
-      pathname === LEGACY_SQUARE_LIGHTING_LOGO ||
-      pathname === LEGACY_WIDE_LIGHTING_LOGO
-    ) {
-      return DEFAULT_LOGO
-    }
+    if (builtInLogos.has(pathname)) return DEFAULT_LOGO
   } catch {
     return DEFAULT_LOGO
   }

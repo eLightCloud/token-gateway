@@ -1,0 +1,247 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { test, expect } from 'vitest'
+
+import { activePublications } from '@/lib/publications'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
+import { useNotificationStore } from '@/stores/notification-store'
+
+import { EnterpriseHome } from '../components/enterprise-home'
+import { EnterpriseHero } from '../components/enterprise/enterprise-hero'
+import { Reminder, Updates } from '../components/portal/updates'
+
+test.each([
+  { signedIn: false, registration: true, privateSite: false, to: '/sign-up' },
+  { signedIn: false, registration: false, privateSite: false, to: '/sign-in' },
+  { signedIn: false, registration: true, privateSite: true, to: '/sign-in' },
+  { signedIn: true, registration: false, privateSite: false, to: '/dashboard' },
+])(
+  'homepage directs users to $to with registration=$registration and self-use=$privateSite',
+  async (scenario) => {
+    const client = new QueryClient()
+    client.setQueryData(STATUS_QUERY_KEY, {
+      register_enabled: scenario.registration,
+      self_use_mode_enabled: scenario.privateSite,
+      HeaderNavModules: JSON.stringify({
+        pricing: { enabled: !scenario.privateSite },
+      }),
+    })
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => <EnterpriseHero isAuthenticated={scenario.signedIn} />,
+      }),
+      history: createMemoryHistory(),
+    })
+    await router.load()
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    )
+    expect(
+      screen.getByRole('link', {
+        name: /Start building|Open console|Sign in to console/,
+      })
+    ).toHaveAttribute('href', scenario.to)
+    expect(
+      screen.getByRole('link', { name: 'View integration steps' })
+    ).toHaveAttribute('href', '#quickstart')
+  }
+)
+
+test('homepage presents real employee tools and the complete integration lifecycle', async () => {
+  const client = new QueryClient()
+  client.setQueryData(STATUS_QUERY_KEY, {
+    server_address: 'https://gateway.example.com',
+    register_enabled: false,
+    self_use_mode_enabled: true,
+  })
+  const router = createRouter({
+    routeTree: createRootRoute({
+      component: () => <EnterpriseHome isAuthenticated={false} />,
+    }),
+    history: createMemoryHistory(),
+  })
+  await router.load()
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+
+  for (const tool of [
+    'WorkBuddy',
+    'DSH',
+    'ZCode',
+    'Claude Code',
+    'Codex',
+    'Qoder',
+    'CC Switch',
+  ]) {
+    expect(screen.getAllByText(new RegExp(tool)).length).toBeGreaterThan(0)
+  }
+  expect(
+    screen.getByRole('heading', {
+      name: 'From the model list to your first reply',
+    })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('heading', {
+      name: 'Who gets the budget and where does it go?',
+    })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('heading', {
+      name: 'Trace request latency and cost',
+    })
+  ).toBeVisible()
+  expect(screen.getByText('https://gateway.example.com/v1')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Copy OpenAI Base URL' })
+  ).toBeEnabled()
+  expect(screen.getByText('Download template').closest('a')).toHaveAttribute(
+    'download',
+    'lighting-codex.example.toml'
+  )
+})
+
+test('a featured announcement appears once and keeps its detail link alongside the main action', () => {
+  render(
+    <Updates
+      items={[
+        {
+          id: 31,
+          featured: true,
+          title: 'New coding guide',
+          content: 'Learn how to configure your tools.',
+          action: 'Open the guide',
+          link: '/guide',
+        },
+        { id: 32, title: 'Service update', content: 'Scheduled maintenance' },
+      ]}
+    />
+  )
+  expect(screen.getByText('New coding guide')).toBeVisible()
+  expect(screen.getByRole('link', { name: /Open the guide/ })).toHaveAttribute(
+    'href',
+    '/guide'
+  )
+  expect(screen.getByRole('link', { name: /^View details/ })).toHaveAttribute(
+    'href',
+    '/announcements/id%3A31'
+  )
+  expect(screen.getByRole('link', { name: /Service update/ })).toHaveAttribute(
+    'href',
+    '/announcements/id%3A32'
+  )
+})
+
+test('tool setup and test commands share the model without injecting shell code', async () => {
+  const client = new QueryClient()
+  client.setQueryData(STATUS_QUERY_KEY, {
+    server_address: 'https://gateway.example.com',
+  })
+  const router = createRouter({
+    routeTree: createRootRoute({ component: EnterpriseHome }),
+    history: createMemoryHistory(),
+  })
+  await router.load()
+  const { container } = render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Qoder' }))
+  expect(screen.getByText('Connect a custom model in Qoder')).toBeVisible()
+  const field = screen.getByLabelText('Model ID for this protocol')
+  fireEvent.change(field, { target: { value: 'custom-1' } })
+  expect(container.querySelector('#guide pre')).toHaveTextContent('custom-1')
+  await user.click(screen.getByRole('button', { name: 'Python 3' }))
+  expect(container.querySelector('#test pre')).toHaveTextContent(
+    'json.dumps(body).encode()'
+  )
+  expect(container.querySelector('#test pre')).toHaveTextContent(
+    'https://gateway.example.com/v1/chat/completions'
+  )
+  await user.click(screen.getByRole('button', { name: 'Claude Code' }))
+  expect(container.querySelector('#test pre')).toHaveTextContent(
+    'anthropic-version'
+  )
+  expect(container.querySelector('#test pre')).toHaveTextContent('/v1/messages')
+  fireEvent.change(field, { target: { value: '$(untrusted)' } })
+  expect(container.querySelector('#test pre')).toHaveTextContent(
+    'YOUR_MODEL_ID'
+  )
+  expect(container.querySelector('#guide')).not.toHaveTextContent('untrusted')
+  expect(container.querySelector('#news')).toBeNull()
+  expect(container.querySelector('#contact')).toBeNull()
+})
+
+test('one reminder per batch, deferring leaves it unread, later announcements still appear', async ({
+  onTestFinished,
+}) => {
+  Object.defineProperty(Element.prototype, 'getAnimations', {
+    configurable: true,
+    value: () => [],
+  })
+  onTestFinished(() => {
+    Reflect.deleteProperty(Element.prototype, 'getAnimations')
+    useNotificationStore.setState({
+      readAnnouncementKeys: [],
+      shownReminderKeys: [],
+    })
+  })
+  const user = userEvent.setup()
+  const first = {
+    id: 22,
+    content: 'First',
+    title: 'First release',
+    popup: true,
+    featured: true,
+  }
+  const second = { ...first, id: 23, title: 'Next release' }
+  const third = { ...first, id: 24, title: 'Later release' }
+  useNotificationStore.setState({
+    readAnnouncementKeys: [],
+    shownReminderKeys: [],
+  })
+  const view = render(<Reminder items={[first, second]} />)
+  expect(await screen.findByRole('dialog')).toHaveTextContent('First release')
+  await user.click(screen.getByRole('button', { name: 'Read later' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(useNotificationStore.getState().readAnnouncementKeys).toEqual([])
+  view.rerender(<Reminder items={[third, first, second]} />)
+  expect(await screen.findByRole('dialog')).toHaveTextContent('Later release')
+  expect(screen.getByRole('button', { name: 'View details' })).toHaveAttribute(
+    'href',
+    '/announcements/id%3A24'
+  )
+  view.unmount()
+  render(<Reminder items={[first, third]} />)
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('cached scheduled and expired announcements stay off the homepage', () => {
+  const status = {
+    announcements_enabled: true,
+    announcements: [
+      { content: 'future', publishDate: '2026-12-21T00:00:00Z' },
+      { content: 'expired', expiresAt: '2026-12-18T00:00:00Z' },
+      { content: 'current', publishDate: '2026-12-18T00:00:00Z' },
+    ],
+  }
+  expect(
+    activePublications(status, Date.parse('2026-12-18T00:00:00Z'))
+  ).toEqual([status.announcements[2]])
+  expect(
+    activePublications({ ...status, announcements_enabled: false })
+  ).toEqual([])
+})

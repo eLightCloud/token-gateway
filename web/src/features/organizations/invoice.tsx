@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { useBillingDateRange } from '@/components/billing/use-billing-date-range'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { ListContext } from '@/components/lighting/list-context'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -449,6 +450,7 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
             </Card>
           ) : null}
           <OrganizationInvoiceOverview
+            showPeriod={Boolean(props.currentOrganizationId)}
             invoice={invoice}
             params={params}
             isLoading={invoiceLoading}
@@ -518,7 +520,12 @@ export function OrganizationInvoicePage() {
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>
-        {t('Organization invoice')}
+        {t('Organization invoice')}{' '}
+        {self && (
+          <span className='text-muted-foreground text-xs font-normal'>
+            {self.organization.name}
+          </span>
+        )}
       </SectionPageLayout.Title>
       <SectionPageLayout.Content>
         {selfQuery.isLoading ? <InvoiceTableSkeleton /> : null}
@@ -543,9 +550,12 @@ export function OrganizationInvoicePage() {
           </Empty>
         ) : null}
         {!selfError && self?.member.role === 'admin' ? (
-          <OrganizationInvoicePanel
-            currentOrganizationId={self.organization.id}
-          />
+          <div className='space-y-4'>
+            <ListContext area='invoice' />
+            <OrganizationInvoicePanel
+              currentOrganizationId={self.organization.id}
+            />
+          </div>
         ) : null}
       </SectionPageLayout.Content>
     </SectionPageLayout>

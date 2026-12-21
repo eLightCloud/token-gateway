@@ -444,6 +444,7 @@ export function PluginsTable(props: PluginsTableProps) {
   return (
     <>
       <DataTablePage
+        panelTitle={t('Installed plugins')}
         table={table}
         columns={columns}
         isLoading={pluginsQuery.isLoading}
@@ -453,6 +454,7 @@ export function PluginsTable(props: PluginsTableProps) {
         skeletonKeyPrefix='task-plugin'
         applyHeaderSize
         enableCardView
+        cardGridClassName='grid grid-cols-1 gap-4 @min-[48rem]/content:grid-cols-2'
         viewModeStorageKey={VIEW_MODE_STORAGE_KEY}
         renderCard={(row) => (
           <PluginCard
@@ -461,7 +463,6 @@ export function PluginsTable(props: PluginsTableProps) {
             revoked={findRevokedEntry(communityIndex, row.original.source_hash)}
           />
         )}
-        cardGridClassName='grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3'
         toolbarProps={{
           searchPlaceholder: t('Filter plugins...'),
           additionalSearch: (

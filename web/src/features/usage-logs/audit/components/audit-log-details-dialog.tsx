@@ -20,7 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Dialog } from '@/components/dialog'
+import { DetailSheet } from '@/components/lighting/detail-sheet'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { getAccessTokenScopes } from '@/features/security/api'
@@ -69,21 +69,17 @@ export function AuditLogDetailsDialog(props: { entry: AuditLog }) {
     identifiers.length
   )
   return (
-    <Dialog
+    <DetailSheet
+      category={t('Audit details')}
       open={open}
       onOpenChange={setOpen}
       title={t('Log Details')}
       description={t('View the complete details for this log entry')}
-      descriptionClassName='sr-only'
       trigger={
         <Button variant='ghost' size='sm' className='h-7 px-2'>
           {t('Details')}
         </Button>
       }
-      contentClassName='min-w-0 sm:max-w-lg max-sm:max-h-(--dialog-available-height) max-sm:w-[calc(100vw-1.5rem)] max-sm:max-w-[calc(100vw-1.5rem)]'
-      titleClassName='text-base'
-      contentHeight='auto'
-      bodyClassName='space-y-3'
     >
       <div className='min-w-0 space-y-1.5'>
         <p className='text-sm leading-relaxed font-medium break-words'>
@@ -193,6 +189,6 @@ export function AuditLogDetailsDialog(props: { entry: AuditLog }) {
           />
         </DetailSection>
       )}
-    </Dialog>
+    </DetailSheet>
   )
 }

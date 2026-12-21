@@ -224,6 +224,7 @@ export function DeploymentsTable() {
   return (
     <>
       <DataTablePage
+        panelTitle={t('Model deployments')}
         table={table}
         columns={columns}
         isLoading={isLoading}

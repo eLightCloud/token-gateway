@@ -1,0 +1,314 @@
+/* Base UI portals are siblings of the app. Limit the console theme to
+   authenticated workspaces, leaving the public pages and mobile nav alone. */
+:where(body:has(.lighting-section[data-area], .lighting-directory)) {
+  --lighting-overlay-shadow: 0 20px 45px rgb(16 24 40 / 16%);
+  --lighting-overlay-pad: 20px;
+
+  &
+    :is(
+      [data-slot='dialog-overlay'],
+      [data-slot='alert-dialog-overlay'],
+      [data-slot='sheet-overlay'],
+      [data-slot='drawer-overlay']
+    ) {
+    background: rgb(16 24 40 / 52%);
+    backdrop-filter: blur(2px);
+  }
+
+  &
+    :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']):has(
+      > :is([data-slot='dialog-header'], [data-slot='alert-dialog-header']):not(
+        .sr-only
+      )
+    ) {
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    box-shadow: var(--lighting-overlay-shadow);
+    background: var(--card);
+    padding: 18px var(--lighting-overlay-pad);
+    gap: 16px;
+    font-size: 12px;
+
+    &:is(
+      [data-slot='alert-dialog-content'][data-size='default'],
+      .sm\:max-w-sm,
+      .sm\:max-w-md,
+      .sm\:max-w-lg
+    ) {
+      max-width: min(520px, 100vw - 32px);
+    }
+    & > :is([data-slot='dialog-header'], [data-slot='alert-dialog-header']) {
+      min-width: 0;
+      gap: 4px;
+      text-align: start;
+      justify-items: start;
+    }
+    &:has(> [data-slot='dialog-close']) > [data-slot='dialog-header'] {
+      padding-inline-end: 32px;
+    }
+    & > :is([data-slot='dialog-footer'], [data-slot='alert-dialog-footer']) {
+      margin: 0 calc(-1 * var(--lighting-overlay-pad)) -18px;
+      border-radius: 0 0 11px 11px;
+    }
+  }
+
+  &
+    :is(
+      [data-slot='sheet-content'][data-side='right'],
+      [data-slot='drawer-content'][data-vaul-drawer-direction='right']
+    ):not([data-sidebar]) {
+    border-inline-start: 1px solid var(--border);
+    border-radius: 0;
+    background: var(--card);
+    box-shadow: var(--lighting-overlay-shadow);
+  }
+
+  & [data-slot='sheet-content']:is([data-editor], .lighting-detail-sheet) {
+    height: 100dvh;
+    width: min(560px, 94vw);
+    max-width: none;
+    gap: 0;
+    font-size: 12px;
+    &.lighting-detail-sheet[data-wide] {
+      width: min(960px, 94vw);
+    }
+    & > [data-slot='sheet-header'] {
+      flex: none;
+      padding: max(18px, env(safe-area-inset-top)) 56px 18px
+        var(--lighting-overlay-pad);
+      border-bottom: 1px solid var(--border);
+      background: var(--card);
+    }
+    & > form,
+    & > .lighting-detail-body {
+      padding: 18px var(--lighting-overlay-pad) 30px;
+    }
+    & > form [data-slot='form-item']:not(.flex) {
+      gap: 5px;
+    }
+    & > form section {
+      gap: 14px;
+    }
+  }
+
+  &
+    :is(
+      [data-slot='dialog-title'],
+      [data-slot='alert-dialog-title'],
+      [data-slot='sheet-title'],
+      [data-slot='drawer-title']
+    ) {
+    font-size: 16px;
+    font-weight: 650;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  &
+    :is(
+      [data-slot='dialog-description'],
+      [data-slot='sheet-description'],
+      [data-slot='drawer-description']
+    ):not(.sr-only) {
+    font-size: 11px;
+    line-height: 1.55;
+    color: var(--muted-foreground);
+  }
+  & [data-slot='alert-dialog-description'] {
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  &
+    :is([data-slot='dialog-content'], [data-slot='sheet-content'])
+    > :is([data-slot='dialog-close'], [data-slot='sheet-close']):is(.absolute) {
+    top: max(14px, env(safe-area-inset-top));
+    right: 16px;
+    width: 32px;
+    height: 32px;
+    color: var(--muted-foreground);
+  }
+  &
+    :is(
+      [data-slot='dialog-footer'],
+      [data-slot='alert-dialog-footer'],
+      [data-slot='sheet-footer']
+    ) {
+    gap: 8px;
+    padding: 12px var(--lighting-overlay-pad)
+      max(12px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+    background: var(--table-header);
+    & > button:not([aria-label]) {
+      min-height: 34px;
+      font-size: 12px;
+      font-weight: 600;
+      border-radius: 7px;
+      padding-inline: 11px;
+    }
+  }
+  &
+    :is(
+      [data-slot='dialog-content'],
+      [data-slot='sheet-content'],
+      [data-slot='alert-dialog-content'],
+      [data-slot='drawer-content'],
+      .lighting-section[data-area='settings']
+    ) {
+    &
+      :is(
+        [data-slot='field-label'],
+        [data-slot='form-label'],
+        [data-slot='label'],
+        label.block > span:first-child
+      ) {
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.5;
+    }
+    & :is([data-slot='field-description'], [data-slot='form-description']) {
+      font-size: 11px;
+      line-height: 1.5;
+    }
+    & :is([data-slot='field-error'], [data-slot='form-message']) {
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    & textarea:is([data-slot='textarea'], [data-slot='form-control']) {
+      font-size: 12px;
+      border-radius: 6px;
+    }
+    & [data-slot='field-group'] {
+      gap: 14px;
+    }
+    & [data-slot='field'][data-orientation='vertical'] {
+      gap: 5px;
+    }
+    &
+      :is(
+        [data-slot='input'],
+        input[data-slot='form-control'],
+        button[data-slot='form-control'][role='combobox'],
+        [data-slot='native-select'],
+        [data-slot='select-trigger']
+      ):not([type='hidden'], [type='checkbox'], [type='radio']) {
+      min-height: 34px;
+      font-size: 12px;
+      border-radius: 6px;
+      box-shadow: none;
+    }
+  }
+  & [data-slot='sheet-content'][data-editor='workspace'] {
+    width: min(1120px, 96vw);
+  }
+  & [data-slot='sheet-content'][data-editor='compact'] button[role='combobox'] {
+    width: 100%;
+  }
+  @media (min-width: 640px) {
+    & [data-slot='sheet-content'][data-editor]:not([data-editor='side']) {
+      inset: var(--dialog-viewport-center, 50dvh) auto auto 50%;
+      translate: -50% -50%;
+      max-height: min(
+        var(--dialog-available-height, 100dvh - 40px),
+        100dvh - 40px
+      );
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      & > [data-slot='sheet-header'] {
+        border-bottom: none;
+        padding-bottom: 13px;
+      }
+      & > form {
+        padding-block: 4px 18px;
+      }
+      & > [data-slot='sheet-footer'] {
+        flex: none;
+      }
+    }
+    & [data-slot='sheet-content'][data-editor='wide'] {
+      width: min(680px, 100vw - 32px);
+      height: min(860px, 100dvh - 40px);
+    }
+    & [data-slot='sheet-content'][data-editor='compact'] {
+      width: 520px;
+      height: auto;
+    }
+    &
+      [data-slot='sheet-content']:is(
+        [data-editor='workspace'],
+        [data-editor='wide']
+      )
+      > [data-slot='tabs']:has(> [data-slot='tabs-list']) {
+      padding-inline: 20px;
+      margin-bottom: 12px;
+    }
+    & [data-slot='sheet-content'][data-editor='workspace'] {
+      height: min(860px, 100dvh - 40px);
+    }
+  }
+  @media (max-width: 639px) {
+    --lighting-overlay-pad: 16px;
+    & [data-slot='sheet-content'][data-editor] {
+      width: 100vw;
+    }
+    & :is([data-slot='dialog-footer'], [data-slot='alert-dialog-footer']) {
+      flex-flow: row wrap;
+      justify-content: flex-end;
+    }
+  }
+}
+
+.lighting-detail-sheet {
+  & [data-slot='sheet-header'] {
+    padding-block: 20px;
+    gap: 5px;
+  }
+  & .lighting-detail-list [data-slot='status-badge'] {
+    border-radius: 5px;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  & .detail-category {
+    font-size: 10.5px;
+    font-weight: 650;
+    color: var(--primary);
+    letter-spacing: 0.04em;
+  }
+  & [data-slot='sheet-title'] {
+    font-size: 17px;
+  }
+  & .lighting-detail-body {
+    gap: 20px;
+    overflow-wrap: anywhere;
+  }
+  & :is(h3, [data-slot='detail-section'] > label) {
+    font-size: 13px;
+    font-weight: 650;
+  }
+  & [data-slot='detail-section']:not([data-danger]) > div {
+    background: none;
+    border: 0;
+    padding: 0;
+  }
+  & [data-slot='detail-row'] + [data-slot='dialog-trigger'] {
+    margin-block: 8px;
+  }
+  & :is(.lighting-detail-list > div, [data-slot='detail-row']) {
+    display: grid;
+    grid-template-columns: minmax(105px, 0.65fr) minmax(0, 1.35fr);
+    align-items: baseline;
+    gap: 16px;
+    padding: 10px 0;
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+    &:not(:last-child) {
+      border-bottom: 1px solid var(--border);
+    }
+    & > :first-child {
+      color: var(--muted-foreground);
+      font-size: 11px;
+    }
+  }
+}

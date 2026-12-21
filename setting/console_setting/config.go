@@ -3,8 +3,9 @@ package console_setting
 import "github.com/QuantumNous/new-api/setting/config"
 
 type ConsoleSetting struct {
-	ApiInfo              string `json:"api_info"`              // 控制台 API 信息 (JSON 数组字符串)
-	UptimeKumaGroups     string `json:"uptime_kuma_groups"`    // Uptime Kuma 分组配置 (JSON 数组字符串)
+	ApiInfo              string `json:"api_info"`           // 控制台 API 信息 (JSON 数组字符串)
+	UptimeKumaGroups     string `json:"uptime_kuma_groups"` // Uptime Kuma 分组配置 (JSON 数组字符串)
+	HomeContact          string `json:"home_contact"`
 	Announcements        string `json:"announcements"`         // 系统公告 (JSON 数组字符串)
 	FAQ                  string `json:"faq"`                   // 常见问题 (JSON 数组字符串)
 	ApiInfoEnabled       bool   `json:"api_info_enabled"`      // 是否启用 API 信息面板

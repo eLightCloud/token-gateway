@@ -30,6 +30,7 @@ import {
   useDebouncedColumnFilter,
   useDataTable,
 } from '@/components/data-table'
+import { ListContext } from '@/components/lighting/list-context'
 import { StatusBadge } from '@/components/status-badge'
 import {
   Empty,
@@ -340,6 +341,8 @@ export function ApiKeysTable() {
 
   return (
     <DataTablePage
+      panelTitle={t('API key list')}
+      notice={<ListContext area='keys' />}
       table={table}
       columns={columns}
       isLoading={isLoading}

@@ -211,11 +211,21 @@ describe('model pricing entry', () => {
       await user.click(screen.getByRole('tab', { name: tab }))
       expect(
         screen.getByRole('dialog', { name: model.model_name })
-      ).toHaveClass('sm:max-w-[1280px]')
+      ).toHaveAttribute(
+        'data-editor',
+        tab === 'Model metadata' ? 'configuration' : 'workspace'
+      )
     }
     await user.click(screen.getByRole('button', { name: 'Close' }))
     await user.click(screen.getByRole('button', { name: 'Edit' }))
-    expect(await screen.findByLabelText('Description')).toHaveValue('Original')
+    const description = await screen.findByLabelText('Description')
+    expect(description).toHaveValue('Original')
+    expect(screen.getByRole('combobox', { name: 'Vendor' })).toAppearBefore(
+      description
+    )
+    expect(
+      screen.getByRole('button', { name: 'Save metadata' })
+    ).toHaveAttribute('form', 'model-form')
     expect(screen.getByRole('tab', { name: 'Model metadata' })).toHaveAttribute(
       'aria-selected',
       'true'

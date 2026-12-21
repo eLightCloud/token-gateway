@@ -25,6 +25,7 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SectionPageLayout } from '@/components/layout'
+import { ListContext } from '@/components/lighting/list-context'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import {
@@ -87,7 +88,7 @@ export function TaskPlugins() {
   return (
     <>
       <SectionPageLayout fixedContent>
-        <SectionPageLayout.Title>{t('Plugins')}</SectionPageLayout.Title>
+        <SectionPageLayout.Title>{t('Task plugins')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <NodeSyncIndicator
             topics={['plugins', 'options']}
@@ -159,11 +160,9 @@ export function TaskPlugins() {
             onValueChange={setTab}
             className='flex h-full min-h-0 flex-col gap-4'
           >
-            <div className='shrink-0 border-b'>
-              <TabsList
-                variant='line'
-                className='justify-start gap-4 group-data-horizontal/tabs:h-10'
-              >
+            <ListContext area='plugins' />
+            <div className='shrink-0'>
+              <TabsList className='justify-start gap-4 group-data-horizontal/tabs:h-10'>
                 <TabsTrigger value='installed'>{t('Installed')}</TabsTrigger>
                 <TabsTrigger value='marketplace'>
                   {t('Marketplace')}

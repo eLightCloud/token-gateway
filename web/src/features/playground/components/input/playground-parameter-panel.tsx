@@ -44,6 +44,7 @@ import {
 import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 
+import { useInlineParameters } from '../../hooks/use-inline-parameters'
 import {
   getParameterControlValueText,
   normalizeParameterNumberValue,
@@ -71,7 +72,7 @@ type PlaygroundParameterContentProps = PlaygroundParameterPanelProps & {
   compact?: boolean
 }
 
-function PlaygroundParameterContent({
+export function PlaygroundParameterContent({
   compact = false,
   config,
   disabled,
@@ -198,6 +199,7 @@ function PlaygroundParameterContent({
 export function PlaygroundParameterPanel(props: PlaygroundParameterPanelProps) {
   const { t } = useTranslation()
   const isMobile = useIsMobile()
+  if (useInlineParameters()) return null
   const activeCount = PLAYGROUND_PARAMETER_CONTROLS.filter(
     (control) => props.parameterEnabled[control.key]
   ).length

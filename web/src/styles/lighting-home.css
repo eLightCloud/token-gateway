@@ -1429,21 +1429,6 @@ For commercial licensing, please contact support@quantumnous.com
   line-height: 1.7;
 }
 
-.home-footer-logo {
-  width: 176px;
-  height: 54px;
-  overflow: hidden;
-}
-
-.home-footer-logo img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: 50% 53%;
-  filter: saturate(1.08) contrast(1.04)
-    drop-shadow(0 6px 12px rgb(23 105 224 / 0.13));
-}
-
 .home-footer-nav {
   display: grid;
   grid-template-columns: repeat(2, minmax(136px, 1fr));
@@ -1674,11 +1659,6 @@ For commercial licensing, please contact support@quantumnous.com
 
   .home-footer::before {
     width: min(100% - 28px, 1180px);
-  }
-
-  .home-footer-logo {
-    width: 152px;
-    height: 46px;
   }
 
   .home-footer-summary {

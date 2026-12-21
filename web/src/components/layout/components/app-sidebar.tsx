@@ -16,24 +16,27 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useLocation } from '@tanstack/react-router'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 
+import {
+  ConsoleBrand,
+  ConsoleFooter,
+  ConsoleScope,
+} from '@/components/lighting/console-frame'
+import { SidebarDirectory } from '@/components/lighting/sidebar-directory'
 import { Sidebar, SidebarContent, SidebarRail } from '@/components/ui/sidebar'
 import { useLayout } from '@/context/layout-provider'
 import { useSidebarView } from '@/hooks/use-sidebar-view'
 import { MOTION_TRANSITION, MOTION_VARIANTS } from '@/lib/motion'
 
-import { NavGroup } from './nav-group'
 import { SidebarViewHeader } from './sidebar-view-header'
 
 /**
  * Application sidebar.
  *
- * Adopts the Vercel / Cloudflare "drill-in" pattern: the URL drives
- * which sidebar *view* is rendered. Clicking a top-level entry like
- * `System Settings` swaps the sidebar to a contextual workspace —
- * with a `← Back to Dashboard` affordance — instead of stacking the
- * sub-navigation inside the root tree.
+ * Settings renders its directory in the content area. Additional nested
+ * views may still replace the main navigation.
  *
  * Architecture:
  *   - View resolution + filtering: {@link useSidebarView}
@@ -45,14 +48,17 @@ import { SidebarViewHeader } from './sidebar-view-header'
  */
 export function AppSidebar() {
   const { collapsible, variant } = useLayout()
-  const { key, view, navGroups } = useSidebarView()
+  const { key, view, navGroups } = useSidebarView(true)
+  const path = useLocation({ select: (location) => location.pathname })
   const shouldReduce = useReducedMotion()
 
   return (
     <Sidebar collapsible={collapsible} variant={variant}>
+      <ConsoleBrand />
       {view && <SidebarViewHeader view={view} />}
 
       <SidebarContent className='py-2'>
+        {!view && <ConsoleScope />}
         <AnimatePresence mode='wait' initial={false}>
           <motion.div
             key={key}
@@ -64,13 +70,16 @@ export function AppSidebar() {
             transition={MOTION_TRANSITION.fast}
             className='flex flex-col'
           >
-            {navGroups.map((props) => (
-              <NavGroup key={props.id || props.title} {...props} />
-            ))}
+            <SidebarDirectory key={path} groups={navGroups} />
           </motion.div>
         </AnimatePresence>
       </SidebarContent>
 
+      <ConsoleFooter
+        overview={navGroups.some((g) =>
+          g.items.some((i) => i.url === '/dashboard/overview')
+        )}
+      />
       <SidebarRail />
     </Sidebar>
   )

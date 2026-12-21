@@ -245,6 +245,7 @@ export function ModelMutateDrawer(props: {
     <>
       <Sheet open={props.open} onOpenChange={close}>
         <SheetContent
+          data-editor={section === 'metadata' ? 'configuration' : 'workspace'}
           className={sideDrawerContentClassName('sm:max-w-[1280px]')}
         >
           <SheetHeader className={sideDrawerHeaderClassName()}>
@@ -265,7 +266,10 @@ export function ModelMutateDrawer(props: {
             }}
             className='shrink-0 px-4'
           >
-            <TabsList className='grid w-full grid-cols-3 group-data-horizontal/tabs:h-auto'>
+            <TabsList
+              variant='line'
+              className='grid w-full grid-cols-3 group-data-horizontal/tabs:h-auto'
+            >
               <TabsTrigger
                 value='metadata'
                 className='h-auto min-w-0 whitespace-normal'
@@ -343,45 +347,6 @@ export function ModelMutateDrawer(props: {
 
                       <FormField
                         control={form.control}
-                        name='description'
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{t('Description')}</FormLabel>
-                            <FormControl>
-                              <Textarea
-                                placeholder={t('Describe this model...')}
-                                rows={3}
-                                {...field}
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-
-                      <FormField
-                        control={form.control}
-                        name='icon'
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{t('Icon')}</FormLabel>
-                            <FormControl>
-                              <LobeIconField
-                                key={`${currentRow?.id ?? 'new'}-${props.open}`}
-                                value={field.value ?? ''}
-                                onChange={field.onChange}
-                                allowInheritance
-                                inheritedIcon={selectedVendor?.icon}
-                                inheritedName={selectedVendor?.name}
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-
-                      <FormField
-                        control={form.control}
                         name='vendor_id'
                         render={({ field }) => (
                           <FormItem>
@@ -409,6 +374,24 @@ export function ModelMutateDrawer(props: {
 
                       <FormField
                         control={form.control}
+                        name='description'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Description')}</FormLabel>
+                            <FormControl>
+                              <Textarea
+                                placeholder={t('Describe this model...')}
+                                rows={3}
+                                {...field}
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
                         name='tags'
                         render={({ field }) => (
                           <FormItem>
@@ -423,6 +406,27 @@ export function ModelMutateDrawer(props: {
                             <FormDescription>
                               {t('Press Enter or comma to add tags')}
                             </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name='icon'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Icon')}</FormLabel>
+                            <FormControl>
+                              <LobeIconField
+                                key={`${currentRow?.id ?? 'new'}-${props.open}`}
+                                value={field.value ?? ''}
+                                onChange={field.onChange}
+                                allowInheritance
+                                inheritedIcon={selectedVendor?.icon}
+                                inheritedName={selectedVendor?.name}
+                              />
+                            </FormControl>
                             <FormMessage />
                           </FormItem>
                         )}
@@ -604,7 +608,7 @@ export function ModelMutateDrawer(props: {
                   onClick={() => close(false)}
                   disabled={isSubmitting}
                 >
-                  {t('Close')}
+                  {t('Cancel')}
                 </Button>
                 <Button
                   form='model-form'

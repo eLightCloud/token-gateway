@@ -38,19 +38,17 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Separator } from '@/components/ui/separator'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getAnnouncementColorClass } from '@/lib/colors'
+import {
+  announcementUrl,
+  getAnnouncementKey,
+  isNewPublication,
+  type Publication as AnnouncementItem,
+} from '@/lib/publications'
 import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
-
-interface AnnouncementItem {
-  id?: number | string
-  type?: string
-  content?: string
-  extra?: string
-  publishDate?: string | Date
-}
+import { useNotificationStore } from '@/stores/notification-store'
 
 interface NotificationPopoverProps {
   open: boolean
@@ -137,19 +135,6 @@ function AnnouncementDot({ type }: { type?: string }) {
   )
 }
 
-function getAnnouncementRenderKey(announcement: AnnouncementItem): string {
-  if (announcement.id !== undefined && announcement.id !== null) {
-    return `id:${announcement.id}`
-  }
-
-  return JSON.stringify({
-    content: announcement.content ?? '',
-    extra: announcement.extra ?? '',
-    publishDate: announcement.publishDate ?? '',
-    type: announcement.type ?? '',
-  })
-}
-
 /**
  * Empty state component
  */
@@ -163,7 +148,7 @@ function EmptyState({
   description?: string
 }) {
   return (
-    <Empty className='min-h-48 border-0 p-4'>
+    <Empty className='portal-notification-empty min-h-48 border-0 p-4'>
       <EmptyHeader>
         <EmptyMedia variant='icon'>{icon}</EmptyMedia>
         <EmptyTitle>{title}</EmptyTitle>
@@ -204,8 +189,10 @@ function NoticeContent({
   }
 
   return (
-    <ScrollArea className='h-[min(52vh,28rem)] pr-3'>
-      <RichContent breaks content={notice} />
+    <ScrollArea className='portal-notification-scroll'>
+      <article className='portal-notice-content'>
+        <RichContent breaks content={notice} />
+      </article>
     </ScrollArea>
   )
 }
@@ -222,6 +209,7 @@ function AnnouncementsContent({
   loading: boolean
   t: TFunction
 }) {
+  const read = useNotificationStore((s) => s.readAnnouncementKeys)
   if (loading) {
     return (
       <EmptyState
@@ -239,10 +227,10 @@ function AnnouncementsContent({
   }
 
   return (
-    <ScrollArea className='h-[min(52vh,28rem)] pr-3'>
-      <div className='flex flex-col'>
-        {announcements.map((item, idx) => {
-          const announcementKey = getAnnouncementRenderKey(item)
+    <ScrollArea className='portal-notification-scroll'>
+      <div className='portal-announcement-list'>
+        {announcements.map((item) => {
+          const announcementKey = getAnnouncementKey(item)
           const publishDate = item.publishDate
             ? new Date(item.publishDate)
             : null
@@ -254,32 +242,41 @@ function AnnouncementsContent({
             : ''
 
           return (
-            <div key={announcementKey}>
-              <div className='py-3'>
-                <div className='flex items-start gap-3'>
-                  <AnnouncementDot type={item.type} />
-                  <div className='flex min-w-0 flex-1 flex-col gap-2'>
-                    <div className='text-sm'>
-                      <RichContent breaks content={item.content || ''} />
-                    </div>
-
-                    {item.extra ? (
-                      <div className='text-muted-foreground text-xs'>
-                        <RichContent breaks content={item.extra} />
-                      </div>
-                    ) : null}
-
-                    {absoluteTime ? (
-                      <div className='text-muted-foreground text-xs'>
-                        {relativeTime ? `${relativeTime} • ` : null}
-                        {absoluteTime}
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
+            <article className='portal-announcement-item' key={announcementKey}>
+              <div className='portal-announcement-rail' aria-hidden='true'>
+                <AnnouncementDot type={item.type} />
               </div>
-              {idx < announcements.length - 1 ? <Separator /> : null}
-            </div>
+              <div className='portal-announcement-body'>
+                <a
+                  className='text-primary font-semibold underline-offset-4 hover:underline'
+                  href={announcementUrl(item)}
+                >
+                  {!read.includes(announcementKey) && (
+                    <span className='text-destructive' aria-label={t('Unread')}>
+                      ●{' '}
+                    </span>
+                  )}
+                  {item.title || t('Click for details')}{' '}
+                  {isNewPublication(item) && <small>NEW</small>} ↗
+                </a>
+                <div className='portal-announcement-content'>
+                  <RichContent breaks content={item.content || ''} />
+                </div>
+
+                {item.extra ? (
+                  <div className='portal-announcement-extra'>
+                    <RichContent breaks content={item.extra} />
+                  </div>
+                ) : null}
+
+                {absoluteTime ? (
+                  <div className='portal-announcement-date'>
+                    {relativeTime ? `${relativeTime} • ` : null}
+                    {absoluteTime}
+                  </div>
+                ) : null}
+              </div>
+            </article>
           )
         })}
       </div>
@@ -314,7 +311,7 @@ export function NotificationPopover({
           />
         }
       >
-        <Bell className='size-[1.2rem]' />
+        <Bell className='size-[1.2rem]' aria-hidden='true' />
         {unreadCount > 0 ? (
           <Badge
             variant='destructive'
@@ -327,14 +324,18 @@ export function NotificationPopover({
 
       <PopoverContent
         align='end'
-        sideOffset={8}
-        className='w-[min(26rem,calc(100vw-1rem))] gap-3 p-3'
+        sideOffset={10}
+        collisionPadding={8}
+        className='portal-notifications'
       >
-        <PopoverHeader className='gap-1 px-1'>
-          <PopoverTitle>{t('System Announcements')}</PopoverTitle>
-          <p className='text-muted-foreground text-xs'>
-            {t('Latest platform updates and notices')}
-          </p>
+        <PopoverHeader className='portal-notifications-header'>
+          <span className='portal-notifications-heading-icon'>
+            <Megaphone aria-hidden='true' />
+          </span>
+          <div>
+            <PopoverTitle>{t('System Announcements')}</PopoverTitle>
+            <p>{t('Latest platform updates and notices')}</p>
+          </div>
         </PopoverHeader>
 
         <Tabs
@@ -343,20 +344,20 @@ export function NotificationPopover({
         >
           <TabsList className='grid w-full grid-cols-2'>
             <TabsTrigger value='notice' className='gap-1.5'>
-              <Bell className='size-3.5' />
+              <Bell className='size-3.5' aria-hidden='true' />
               {t('Notice')}
             </TabsTrigger>
             <TabsTrigger value='announcements' className='gap-1.5'>
-              <Megaphone className='size-3.5' />
+              <Megaphone className='size-3.5' aria-hidden='true' />
               {t('Timeline')}
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value='notice' className='mt-2'>
+          <TabsContent value='notice'>
             <NoticeContent notice={notice} loading={loading} t={t} />
           </TabsContent>
 
-          <TabsContent value='announcements' className='mt-2'>
+          <TabsContent value='announcements'>
             <AnnouncementsContent
               announcements={announcements}
               loading={loading}
@@ -365,8 +366,8 @@ export function NotificationPopover({
           </TabsContent>
         </Tabs>
 
-        <div className='flex justify-end'>
-          <Button size='sm' onClick={() => onOpenChange(false)}>
+        <div className='portal-notifications-footer'>
+          <Button variant='ghost' size='sm' onClick={() => onOpenChange(false)}>
             {t('Close')}
           </Button>
         </div>

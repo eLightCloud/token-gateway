@@ -57,7 +57,7 @@ import { useTranslation } from 'react-i18next'
 import { BillingAppliedRate } from '@/components/billing/billing-discount'
 import { BillingDisplayAmount } from '@/components/billing/billing-display-amount'
 import { HistoricalBillAmount } from '@/components/billing/historical-bill-amount'
-import { Dialog } from '@/components/dialog'
+import { DetailSheet } from '@/components/lighting/detail-sheet'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -1626,24 +1626,16 @@ function UsageLogDetailsLayout(props: {
     )
   }
   return (
-    <Dialog
+    <DetailSheet
+      category={t('Usage Logs')}
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={heading}
       description={t('View the complete details for this log entry')}
-      contentClassName={cn(
-        'min-w-0 overflow-hidden',
-        'max-sm:max-h-(--dialog-available-height) max-sm:w-[calc(100vw-1.5rem)] max-sm:max-w-[calc(100vw-1.5rem)] max-sm:p-4',
-        props.wide ? 'sm:max-w-4xl lg:max-w-5xl' : 'sm:max-w-lg'
-      )}
-      headerClassName='max-sm:gap-1'
-      titleClassName='flex items-center gap-2 text-base'
-      descriptionClassName='sr-only'
-      contentHeight='min(72dvh, 720px)'
-      bodyClassName='pr-2 sm:pr-4'
+      wide={props.wide}
     >
       {props.children}
-    </Dialog>
+    </DetailSheet>
   )
 }
 

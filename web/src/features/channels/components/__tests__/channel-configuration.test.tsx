@@ -611,7 +611,17 @@ test('configuration navigation retains its height when the form content overflow
     name: 'Channel configuration',
   })
   expect(navigation.parentElement).toHaveClass('shrink-0')
-  expect(screen.getByRole('dialog')).toHaveClass('sm:max-w-7xl')
+  for (const tab of within(navigation).getAllByRole('tab')) {
+    expect(tab).toHaveClass('min-w-0', 'whitespace-normal')
+  }
+  expect(screen.getByRole('dialog')).toHaveAttribute(
+    'data-editor',
+    'configuration'
+  )
+  expect(screen.getByRole('tabpanel')).toHaveClass('overflow-y-auto')
+  expect(
+    screen.getByRole('button', { name: 'Create Channel' })
+  ).toHaveAttribute('form', 'channel-form')
 })
 
 test('without plugin binding permission only built-in providers are offered', () => {
@@ -1333,6 +1343,9 @@ test.each(['stacked', 'inline'])(
     const user = userEvent.setup()
     render(<ConfigurationHarness currentRow={editingChannel} />)
     await screen.findByDisplayValue('Existing channel')
+    if (layout === 'inline') {
+      await user.click(screen.getByRole('button', { name: 'Quick options' }))
+    }
     const quick = within(screen.getByRole('group', { name: 'Quick options' }))
     const toggle = quick.getByRole('switch', { name: 'Pass Through Body' })
     expect(toggle).not.toBeChecked()
@@ -1375,6 +1388,9 @@ test.each(['stacked', 'inline'])(
     )
     await user.click(screen.getByRole('button', { name: 'Open channel' }))
     await screen.findByDisplayValue('Existing channel')
+    if (layout === 'inline') {
+      await user.click(screen.getByRole('button', { name: 'Quick options' }))
+    }
     expect(
       within(screen.getByRole('group', { name: 'Quick options' })).getByRole(
         'switch',
@@ -1626,6 +1642,9 @@ test('restoring routing defaults clears the configured indicator for both the bl
   const block = screen.getByRole('group', { name: 'Routing Strategy' })
   expect(within(block).getByRole('img', { name: 'Configured' })).toBeVisible()
   expect(block).toHaveClass('border-primary/35')
+  const mapping = screen.getByRole('group', { name: 'Model Mapping' })
+  expect(screen.getByLabelText('Weight')).toAppearBefore(mapping)
+  expect(mapping).toAppearBefore(screen.getByLabelText('Test Model'))
   await user.click(screen.getByRole('switch', { name: 'Auto Ban' }))
   expect(tab).not.toHaveAccessibleName(/Configured/)
   expect(
@@ -3028,21 +3047,24 @@ test('the redirect panel batch action starts empty and only applies explicitly s
   ).toBeVisible()
 })
 
-test('on wide screens the quick options move into the header as a compact toggle strip and leave the form', async () => {
+test('wide channel editors expose the quick switches through a keyboard-accessible header disclosure', async () => {
   useWideScreen()
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
+  const toggle = screen.getByRole('button', { name: 'Quick options' })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  toggle.focus()
+  await user.keyboard('{Enter}')
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
   const quick = screen.getByRole('group', { name: 'Quick options' })
+  expect(screen.getByRole('dialog')).toHaveAttribute(
+    'data-editor',
+    'configuration'
+  )
   expect(quick.closest('[data-slot="sheet-header"]')).not.toBeNull()
   expect(within(quick).getAllByRole('switch')).toHaveLength(5)
-  // Second header row: status badge and description on the left, toggles right.
-  const statusRow = quick.parentElement
-  if (!statusRow) throw new Error('status row missing')
-  expect(within(statusRow).getByText('Enabled')).toBeVisible()
-  expect(
-    within(statusRow).queryByRole('heading', { name: /Edit Channel/ })
-  ).not.toBeInTheDocument()
+  expect(screen.getByText('Enabled')).toBeVisible()
   expect(
     screen.queryByText(
       'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'

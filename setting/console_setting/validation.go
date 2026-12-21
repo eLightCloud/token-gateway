@@ -2,7 +2,6 @@ package console_setting
 
 import (
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -249,11 +248,7 @@ func getPublishTime(item map[string]any) time.Time {
 }
 
 func GetAnnouncements() []map[string]any {
-	list := getJSONList(GetConsoleSetting().Announcements)
-	sort.SliceStable(list, func(i, j int) bool {
-		return getPublishTime(list[i]).After(getPublishTime(list[j]))
-	})
-	return list
+	return publishedAnnouncements(getJSONList(GetConsoleSetting().Announcements), time.Now())
 }
 
 func GetFAQ() []map[string]any {

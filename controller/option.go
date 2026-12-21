@@ -402,8 +402,13 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	case "console_setting.home_contact":
+		if _, err := console_setting.ParseHomeContact(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	case "console_setting.announcements":
-		err = console_setting.ValidateConsoleSettings(option.Value.(string), "Announcements")
+		err = console_setting.ValidatePublicationSettings(option.Value.(string))
 		if err != nil {
 			common.ApiError(c, err)
 			return

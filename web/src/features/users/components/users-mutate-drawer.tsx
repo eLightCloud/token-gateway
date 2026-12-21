@@ -286,11 +286,12 @@ export function UsersMutateDrawer({
         }}
       >
         <SheetContent
+          data-editor={isUpdate ? 'side' : 'compact'}
           className={sideDrawerContentClassName('sm:max-w-[600px]')}
         >
           <SheetHeader className={sideDrawerHeaderClassName()}>
             <SheetTitle>
-              {isUpdate ? t('Update') : t('Create')} {t('User')}
+              {isUpdate ? t('Edit platform user') : t('Create platform user')}
             </SheetTitle>
             <SheetDescription>
               {isUpdate

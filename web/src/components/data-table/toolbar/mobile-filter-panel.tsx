@@ -43,6 +43,7 @@ export function DataTableMobileFilterPanel(
 
   return (
     <Collapsible
+      data-slot='mobile-table-filters'
       open={open}
       onOpenChange={setOpen}
       className={cn(

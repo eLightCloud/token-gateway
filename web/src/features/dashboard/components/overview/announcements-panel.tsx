@@ -26,8 +26,10 @@ import { useAnnouncements } from '@/features/dashboard/hooks/use-status-data'
 import { getPreviewText } from '@/features/dashboard/lib'
 import type { AnnouncementItem } from '@/features/dashboard/types'
 import { getAnnouncementColorClass } from '@/lib/colors'
+import { getAnnouncementKey } from '@/lib/publications'
 import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { useNotificationStore } from '@/stores/notification-store'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 import { AnnouncementDetailModal } from './announcement-detail-dialog'
@@ -48,13 +50,15 @@ const AnnouncementStatusDot = memo(function AnnouncementStatusDot(props: {
 export function AnnouncementsPanel() {
   const { t } = useTranslation()
   const { items: list, loading } = useAnnouncements()
-  const [selectedAnnouncement, setSelectedAnnouncement] =
-    useState<AnnouncementItem | null>(null)
-  const [isDialogOpen, setIsDialogOpen] = useState(false)
+  const [selectedKey, setSelectedKey] = useState<string>()
+  const selectedAnnouncement = list.find(
+    (item) => getAnnouncementKey(item) === selectedKey
+  )
 
   const handleAnnouncementClick = (item: AnnouncementItem) => {
-    setSelectedAnnouncement(item)
-    setIsDialogOpen(true)
+    const key = getAnnouncementKey(item)
+    useNotificationStore.getState().markAnnouncementsRead([key])
+    setSelectedKey(key)
   }
 
   return (
@@ -92,7 +96,7 @@ export function AnnouncementsPanel() {
                   <AnnouncementStatusDot type={item.type} />
                   <div className='flex min-w-0 flex-1 flex-col gap-1'>
                     <p className='line-clamp-1 text-sm font-medium'>
-                      {getPreviewText(item.content)}
+                      {item.title || getPreviewText(item.content)}
                     </p>
                     <div className='flex items-center justify-between'>
                       {item.publishDate && (
@@ -113,9 +117,11 @@ export function AnnouncementsPanel() {
       </ScrollArea>
 
       <AnnouncementDetailModal
-        open={isDialogOpen}
-        onOpenChange={setIsDialogOpen}
-        announcement={selectedAnnouncement}
+        open={!!selectedAnnouncement}
+        onOpenChange={(open) => {
+          if (!open) setSelectedKey(undefined)
+        }}
+        announcement={selectedAnnouncement ?? null}
       />
     </PanelWrapper>
   )

@@ -251,6 +251,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
 
   const searchInput = (
     <Input
+      data-table-search
       placeholder={placeholder}
       value={searchValue}
       onChange={handleSearchChange}
@@ -376,7 +377,10 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
 
   if (hasLeftActions) {
     return (
-      <div className={cn('flex flex-col gap-2', props.className)}>
+      <div
+        data-slot='table-filters'
+        className={cn('flex flex-col gap-2', props.className)}
+      >
         <div className='flex flex-wrap items-center gap-2 sm:gap-3'>
           {props.customSearch !== undefined ? props.customSearch : searchInput}
           {props.additionalSearch}
@@ -408,6 +412,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
 
   return (
     <div
+      data-slot='table-filters'
       className={cn(
         'flex flex-wrap items-center gap-2 sm:gap-3',
         props.className

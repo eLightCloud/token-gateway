@@ -40,6 +40,7 @@ import {
 import { isRedemptionExpired } from '../lib'
 import type { Redemption } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
+import { RedemptionListSummary } from './redemption-list-summary'
 import { useRedemptionsColumns } from './redemptions-columns'
 import { RedemptionsMobileList } from './redemptions-mobile-list'
 import { useRedemptions } from './redemptions-provider'
@@ -81,7 +82,7 @@ export function RedemptionsTable() {
   const statusFilterValue = statusFilter[0] ?? ''
 
   // Fetch data with React Query
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isPlaceholderData, isLoading, isFetching } = useQuery({
     queryKey: [
       'redemptions',
       pagination.pageIndex + 1,
@@ -159,6 +160,14 @@ export function RedemptionsTable() {
 
   return (
     <DataTablePage
+      panelTitle={t('Redemption code list')}
+      summary={
+        <RedemptionListSummary
+          pending={isPlaceholderData}
+          rows={redemptions}
+          total={data?.total}
+        />
+      }
       table={table}
       columns={columns}
       isLoading={isLoading}
@@ -170,6 +179,7 @@ export function RedemptionsTable() {
       skeletonKeyPrefix='redemptions-skeleton'
       applyHeaderSize
       toolbarProps={{
+        collapsibleOnMobile: true,
         searchPlaceholder: t('Filter by name or ID...'),
         searchDebounceMs: 500,
         filters: [

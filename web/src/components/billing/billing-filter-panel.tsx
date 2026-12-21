@@ -39,7 +39,7 @@ type BillingFilterPanelProps = {
 export function BillingFilterPanel(props: BillingFilterPanelProps) {
   const { t } = useTranslation()
   return (
-    <Collapsible className='min-w-0'>
+    <Collapsible data-slot='table-filters' className='min-w-0'>
       <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5'>
         {props.leading}
         <CollapsibleTrigger

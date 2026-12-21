@@ -29,7 +29,10 @@ export function DetailRow(props: {
   muted?: boolean
 }) {
   return (
-    <div className='grid min-w-0 grid-cols-[5.25rem_minmax(0,1fr)] gap-2 text-sm sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-3'>
+    <div
+      data-slot='detail-row'
+      className='grid min-w-0 grid-cols-[5.25rem_minmax(0,1fr)] gap-2 text-sm sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-3'
+    >
       <span className='text-muted-foreground min-w-0 text-xs'>
         {props.label}
       </span>
@@ -56,7 +59,11 @@ export function DetailSection(props: {
   const isDanger = props.variant === 'danger'
   const iconTone = isDanger ? 'destructive' : props.iconTone
   return (
-    <div className='min-w-0 space-y-1.5'>
+    <div
+      data-slot='detail-section'
+      data-danger={isDanger || undefined}
+      className='min-w-0 space-y-1.5'
+    >
       <Label
         className={cn(
           'flex items-center gap-1.5 text-xs font-semibold',

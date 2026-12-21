@@ -17,11 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, type LinkProps } from '@tanstack/react-router'
 import {
   Activity,
   ArrowDownToLine,
   ArrowUpFromLine,
+  ArrowLeft,
   Building2,
   CalendarClock,
   Plus,
@@ -45,10 +46,14 @@ import { formatHistoricalCNY } from '@/components/billing/historical-billing'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { ListContext } from '@/components/lighting/list-context'
+import { PageTitle } from '@/components/lighting/page-title'
+import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -94,6 +99,7 @@ import {
   stringToColor,
 } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -133,8 +139,13 @@ import {
   OrganizationPeriodToolbar,
   OrganizationUsagePeriodActions,
 } from './organization-billing-period-bar'
+import { OrganizationListSummary } from './organization-list-summary'
 import { OrganizationRecalculateButton } from './organization-recalculate-button'
 import { OrganizationUsageBuildNotice } from './organization-usage-build-notice'
+import {
+  OrganizationUsageOverview,
+  AttributionNotes,
+} from './organization-usage-overview'
 import {
   ORGANIZATION_STATUS_DISABLED,
   ORGANIZATION_STATUS_ENABLED,
@@ -376,14 +387,12 @@ function Panel({
 
 function OrgSectionTitle({ title, name }: { title: string; name: string }) {
   return (
-    <SectionPageLayout.Title>
-      <span className='flex min-w-0 flex-col gap-0.5'>
-        <span className='truncate'>{title}</span>
-        <span className='text-muted-foreground truncate text-xs font-normal sm:text-sm'>
-          {name}
-        </span>
+    <span className='flex min-w-0 flex-col gap-0.5'>
+      <span className='truncate'>{title}</span>
+      <span className='text-muted-foreground truncate text-xs font-normal sm:text-sm'>
+        {name}
       </span>
-    </SectionPageLayout.Title>
+    </span>
   )
 }
 
@@ -399,9 +408,7 @@ function PageHeader({
   return (
     <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
       <div className='min-w-0'>
-        <h1 className='truncate text-2xl font-semibold tracking-normal'>
-          {title}
-        </h1>
+        <PageTitle>{title}</PageTitle>
         <p className='text-muted-foreground mt-1 text-sm'>{description}</p>
       </div>
       {actions ? <div className='flex shrink-0 gap-2'>{actions}</div> : null}
@@ -974,6 +981,7 @@ function TrendTable({ rows }: { rows?: OrganizationTrendRow[] }) {
 }
 
 export function UsageSnapshotStatePanels(props: {
+  currentRole?: OrganizationRole
   snapshot?: OrganizationUsageSnapshot
   isLoading: boolean
   error?: Error | null
@@ -1031,18 +1039,39 @@ export function UsageSnapshotStatePanels(props: {
           {t('Showing the last published generation for this range.')}
         </div>
       ) : null}
-      <SummaryGrid summary={payload} />
-      <div className='grid gap-4 xl:grid-cols-2'>
-        <Panel title={t('Usage trend')}>
+      {props.currentRole ? (
+        <OrganizationUsageOverview
+          summary={payload}
+          role={roleLabel(props.currentRole, t)}
+        />
+      ) : (
+        <SummaryGrid summary={payload} />
+      )}
+      <div
+        className='grid gap-4 xl:grid-cols-2'
+        data-slot={props.currentRole ? 'organization-breakdown' : undefined}
+      >
+        <Panel
+          title={t('Usage trend')}
+          className={props.currentRole ? 'col-span-full' : undefined}
+        >
           <TrendTable rows={payload.trend} />
         </Panel>
-        <Panel title={t('Members')}>
+        <Panel
+          className={props.currentRole ? 'order-first' : undefined}
+          title={props.currentRole ? t('Member usage') : t('Members')}
+        >
           <DimensionTable
             rows={payload.members}
             nameLabel={t('Member')}
             totalQuota={payload.total_quota}
           />
         </Panel>
+        {props.currentRole && (
+          <Panel className='order-first' title={t('How usage is attributed')}>
+            <AttributionNotes />
+          </Panel>
+        )}
         <Panel title={t('Model usage')}>
           <DimensionTable
             rows={payload.models}
@@ -1842,6 +1871,7 @@ export function OrganizationUsagePage() {
             }
           />
           <UsageSnapshotStatePanels
+            currentRole={role}
             snapshot={usageSnapshotQuery.data?.data}
             isLoading={usageSnapshotQuery.isLoading}
             error={usageSnapshotQuery.error}
@@ -1932,10 +1962,12 @@ export function OrganizationMembersPage() {
 
   return (
     <SectionPageLayout>
-      <OrgSectionTitle
-        title={t('Organization members')}
-        name={self.organization.name}
-      />
+      <SectionPageLayout.Title>
+        <OrgSectionTitle
+          title={t('Organization members')}
+          name={self.organization.name}
+        />
+      </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <Button variant='outline' onClick={() => setSettingsOpen(true)}>
           <Settings />
@@ -2147,12 +2179,19 @@ function CreateOrganizationDialog({
             {t('Create an organization first, then add members later.')}
           </DialogDescription>
         </DialogHeader>
-        <Input
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder={t('Organization name')}
-        />
+        <FieldLabel label={t('Organization name')}>
+          <Input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder={t('Organization name')}
+          />
+        </FieldLabel>
         <DialogFooter>
+          <DialogClose
+            render={<Button variant='outline' disabled={isPending} />}
+          >
+            {t('Cancel')}
+          </DialogClose>
           <Button
             disabled={!name.trim() || isPending}
             onClick={() => onSubmit(name.trim())}
@@ -2180,7 +2219,8 @@ export function AdminOrganizationsPage() {
 
   const organizationsQuery = useQuery({
     queryKey: organizationKeys.organizations(params),
-    queryFn: () => getAdminOrganizations(params),
+    queryFn: async () =>
+      requireServerSuccess(await getAdminOrganizations(params)),
   })
   const createMutation = useMutation({
     mutationFn: (name: string) => createAdminOrganization({ name }),
@@ -2197,9 +2237,9 @@ export function AdminOrganizationsPage() {
   const pageData = organizationsQuery.data?.data
 
   return (
-    <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-6'>
+    <main className='lighting-directory flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto'>
       <PageHeader
-        title={t('Organizations')}
+        title={t('Organization management')}
         description={t('Manage organizations, owners, members, and billing.')}
         actions={
           <Button onClick={() => setCreateOpen(true)}>
@@ -2208,8 +2248,15 @@ export function AdminOrganizationsPage() {
           </Button>
         }
       />
-      <div className='grid gap-2 sm:grid-cols-[minmax(0,1fr)_180px_auto]'>
+      <ListContext area='organizations' />
+      <div
+        data-slot='table-filters'
+        className='grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[minmax(0,1fr)_180px_auto]'
+      >
         <Input
+          type='search'
+          aria-label={t('Search organizations')}
+          className='col-span-full sm:col-auto'
           value={keyword}
           onChange={(event) => {
             setKeyword(event.target.value)
@@ -2219,6 +2266,7 @@ export function AdminOrganizationsPage() {
         />
         <NativeSelect
           className='w-full'
+          aria-label={t('Status')}
           value={status}
           onChange={(event) => {
             setStatus(event.target.value)
@@ -2236,13 +2284,23 @@ export function AdminOrganizationsPage() {
         <Button
           variant='outline'
           size='icon'
+          disabled={organizationsQuery.isFetching}
           onClick={() => void organizationsQuery.refetch()}
         >
           <RefreshCw />
           <span className='sr-only'>{t('Refresh')}</span>
         </Button>
       </div>
-      <Panel title={t('Organizations')}>
+      <Panel
+        className='organization-list'
+        title={t('Organization list')}
+        actions={
+          <OrganizationListSummary
+            rows={pageData?.items ?? []}
+            total={pageData?.total}
+          />
+        }
+      >
         <Table>
           <TableHeader>
             <TableRow>
@@ -2293,15 +2351,37 @@ export function AdminOrganizationsPage() {
                 </TableCell>
               </TableRow>
             ))}
-            {!pageData?.items?.length ? <EmptyTableRow colSpan={4} /> : null}
+            {organizationsQuery.isLoading && (
+              <TableRow>
+                <TableCell colSpan={4}>
+                  <LoadingState />
+                </TableCell>
+              </TableRow>
+            )}
+            {organizationsQuery.isError && (
+              <TableRow>
+                <TableCell colSpan={4}>
+                  <ErrorState
+                    className='min-h-36'
+                    title={t('Could not load organizations')}
+                    onRetry={() => void organizationsQuery.refetch()}
+                  />
+                </TableCell>
+              </TableRow>
+            )}
+            {organizationsQuery.isSuccess && !pageData?.items?.length ? (
+              <EmptyTableRow colSpan={4} />
+            ) : null}
           </TableBody>
         </Table>
-        <Pager
-          page={pageData?.page ?? page}
-          total={pageData?.total ?? 0}
-          pageSize={pageData?.page_size ?? 20}
-          onPageChange={setPage}
-        />
+        {pageData && (
+          <Pager
+            page={pageData.page ?? page}
+            total={pageData.total ?? 0}
+            pageSize={pageData.page_size ?? 20}
+            onPageChange={setPage}
+          />
+        )}
       </Panel>
       <CreateOrganizationDialog
         open={createOpen}
@@ -2309,15 +2389,17 @@ export function AdminOrganizationsPage() {
         isPending={createMutation.isPending}
         onSubmit={(name) => createMutation.mutate(name)}
       />
-    </div>
+    </main>
   )
 }
 
-export function AdminOrganizationDetailPage(props: { id: number }) {
-  return <AdminOrganizationDetailView key={props.id} id={props.id} />
+type DetailProps = { id: number; directoryPath?: LinkProps['to'] }
+
+export function AdminOrganizationDetailPage(props: DetailProps) {
+  return <AdminOrganizationDetailView key={props.id} {...props} />
 }
 
-function AdminOrganizationDetailView({ id }: { id: number }) {
+function AdminOrganizationDetailView({ id, directoryPath }: DetailProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   // 组织折扣是 Root 专属能力：普通 Admin 不显示折扣页签（后端同样返回 403）。
@@ -2435,14 +2517,24 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
   }
 
   return (
-    <div className='flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 sm:p-4'>
+    <div className='lighting-directory flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto'>
       <header className='border-b'>
+        {directoryPath && (
+          <Button
+            variant='link'
+            size='sm'
+            className='mb-2 px-0'
+            nativeButton={false}
+            render={<Link to={directoryPath} />}
+          >
+            <ArrowLeft aria-hidden />
+            {t('Organizations')}
+          </Button>
+        )}
         <div className='flex flex-col gap-2 pb-2 sm:flex-row sm:items-center sm:justify-between'>
           <div className='flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1'>
             <EntityAvatar name={organization.name} />
-            <h1 className='truncate text-2xl font-semibold tracking-tight'>
-              {organization.name}
-            </h1>
+            <PageTitle>{organization.name}</PageTitle>
             <Separator
               orientation='vertical'
               className='hidden h-6 self-center sm:block'

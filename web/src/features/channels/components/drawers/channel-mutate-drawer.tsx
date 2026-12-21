@@ -73,6 +73,11 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import {
   Form,
   FormControl,
   FormDescription,
@@ -261,9 +266,9 @@ import {
   ChannelEditorLoadingState,
   ChannelModelsSection,
 } from './sections'
+import { SeedanceAssetSettings } from './seedance-asset-settings'
 import { VideoEnhanceFields } from './video-enhance-fields'
 import { VideoUpstreamFields } from './video-upstream-fields'
-import { SeedanceAssetSettings } from './seedance-asset-settings'
 
 type ChannelMutateDrawerProps = {
   open: boolean
@@ -2374,9 +2379,10 @@ export function ChannelMutateDrawer({
     />
   )
 
-  const routingFields = (
+  const renderRoutingStrategy = (mapping: ReactNode) => (
     <div
       role='group'
+      data-slot='channel-routing'
       aria-label={t('Routing Strategy')}
       className={channelConfigurationBlockClassName(
         configuration.blocks.routingStrategy,
@@ -2432,6 +2438,8 @@ export function ChannelMutateDrawer({
           )}
         />
       </div>
+
+      {mapping}
 
       <FormField
         control={form.control}
@@ -2604,6 +2612,7 @@ export function ChannelMutateDrawer({
   const modelMappingFields = (
     <div
       role='group'
+      data-slot='channel-mapping'
       aria-label={t('Model Mapping')}
       className={channelConfigurationBlockClassName(
         configuration.blocks.modelMapping
@@ -2782,55 +2791,57 @@ export function ChannelMutateDrawer({
             )}
           />
         </div>
+      </ChannelBasicSection>
+    </div>
+  )
 
-        {!isEditing && (
+  const availabilityFields = (!isEditing || currentType === 1) && (
+    <div className='space-y-4'>
+      {!isEditing && (
+        <FormField
+          control={form.control}
+          name='status'
+          render={({ field }) => (
+            <FormItem className={sideDrawerSwitchItemClassName()}>
+              <div className='flex flex-col gap-0.5'>
+                <FormLabel>{t('Enabled')}</FormLabel>
+                <FormDescription className='text-xs'>
+                  {t('Enable or disable this channel')}
+                </FormDescription>
+              </div>
+              <FormControl>
+                <Switch
+                  checked={field.value === 1}
+                  onCheckedChange={(checked) => field.onChange(checked ? 1 : 2)}
+                />
+              </FormControl>
+            </FormItem>
+          )}
+        />
+      )}
+
+      {currentType === 1 && (
+        <fieldset disabled={sensitiveLocked} className='disabled:opacity-60'>
           <FormField
             control={form.control}
-            name='status'
+            name='openai_organization'
             render={({ field }) => (
-              <FormItem className={sideDrawerSwitchItemClassName()}>
-                <div className='flex flex-col gap-0.5'>
-                  <FormLabel>{t('Enabled')}</FormLabel>
-                  <FormDescription className='text-xs'>
-                    {t('Enable or disable this channel')}
-                  </FormDescription>
-                </div>
+              <FormItem>
+                <FormLabel>{t('OpenAI Organization')}</FormLabel>
                 <FormControl>
-                  <Switch
-                    checked={field.value === 1}
-                    onCheckedChange={(checked) =>
-                      field.onChange(checked ? 1 : 2)
-                    }
-                  />
+                  <Input placeholder={t('org-...')} {...field} />
                 </FormControl>
+                <FormDescription>
+                  {sensitiveLocked
+                    ? t('No permission to perform this action')
+                    : t(FIELD_DESCRIPTIONS.OPENAI_ORG)}
+                </FormDescription>
+                <FormMessage />
               </FormItem>
             )}
           />
-        )}
-
-        {currentType === 1 && (
-          <fieldset disabled={sensitiveLocked} className='disabled:opacity-60'>
-            <FormField
-              control={form.control}
-              name='openai_organization'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('OpenAI Organization')}</FormLabel>
-                  <FormControl>
-                    <Input placeholder={t('org-...')} {...field} />
-                  </FormControl>
-                  <FormDescription>
-                    {sensitiveLocked
-                      ? t('No permission to perform this action')
-                      : t(FIELD_DESCRIPTIONS.OPENAI_ORG)}
-                  </FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          </fieldset>
-        )}
-      </ChannelBasicSection>
+        </fieldset>
+      )}
     </div>
   )
 
@@ -3791,7 +3802,10 @@ export function ChannelMutateDrawer({
           </Alert>
         )}
 
-        <div className='border-border/60 bg-muted/10 rounded-lg border p-4'>
+        <div
+          data-slot='channel-access'
+          className='border-border/60 bg-muted/10 rounded-lg border p-4'
+        >
           <fieldset
             disabled={sensitiveLocked}
             className='space-y-4 disabled:opacity-60'
@@ -5030,6 +5044,7 @@ export function ChannelMutateDrawer({
           <>
             {basicSection}
             {connectionSection}
+            {availabilityFields}
           </>
         }
         models={modelsSection}
@@ -5053,8 +5068,9 @@ export function ChannelMutateDrawer({
                 disabled={sensitiveLocked || isSubmitting}
               />
             ) : null}
-            {redirectPanelActive ? redirectPanelNotice : modelMappingFields}
-            {routingFields}
+            {renderRoutingStrategy(
+              redirectPanelActive ? redirectPanelNotice : modelMappingFields
+            )}
           </>
         }
         request={
@@ -5152,6 +5168,7 @@ export function ChannelMutateDrawer({
       />
     )
   }
+  const editorLayout = showProviderPicker ? 'workspace' : 'configuration'
   let description = t(
     'Configure the connection and models, then create the channel.'
   )
@@ -5169,6 +5186,9 @@ export function ChannelMutateDrawer({
     <>
       <Sheet open={open} onOpenChange={handleOpenChange}>
         <SheetContent
+          data-editor={
+            redirectPanelOpen && viewportWide ? undefined : editorLayout
+          }
           side={drawerSide}
           className={sideDrawerContentClassName('sm:max-w-7xl')}
         >
@@ -5177,7 +5197,11 @@ export function ChannelMutateDrawer({
               <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
                 <div className='flex min-w-0 items-center gap-2 sm:gap-3'>
                   <SheetTitle className='flex shrink-0 items-center gap-2 sm:gap-3'>
-                    <IconBadge tone='info' size='title'>
+                    <IconBadge
+                      tone='info'
+                      size='title'
+                      className='channel-title-icon'
+                    >
                       <Server className='size-5' />
                     </IconBadge>
                     <span>
@@ -5196,7 +5220,7 @@ export function ChannelMutateDrawer({
                       }
                       aria-description={providerLabel}
                       title={providerLabel}
-                      className='min-w-0 shrink gap-2 sm:max-w-md'
+                      className='channel-provider min-w-0 shrink gap-2 sm:max-w-md'
                       disabled={
                         isSubmitting ||
                         (!showProviderPicker &&
@@ -5247,8 +5271,8 @@ export function ChannelMutateDrawer({
                   </Button>
                 )}
               </div>
-              <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-                <div className='flex min-w-0 flex-wrap items-center gap-2 sm:flex-1'>
+              <div className='grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2'>
+                <div className='flex min-w-0 flex-wrap items-center gap-2'>
                   {isEditing && channelData?.data && (
                     <Badge variant='secondary' className='shrink-0'>
                       {t(
@@ -5275,17 +5299,28 @@ export function ChannelMutateDrawer({
                   !showProviderPicker &&
                   !channelError &&
                   !isChannelDetailLoading && (
-                    <ChannelQuickOptions
-                      form={form}
-                      layout='inline'
-                      channelType={currentType}
-                      modelFetchable={modelFetchable}
-                      responsesWebsocket={responsesWebsocketSupported}
-                      sensitiveLocked={sensitiveLocked}
-                      disabled={isSubmitting}
-                      className='sm:justify-end'
-                      confirmEnablePassthrough={confirmEnablePassthrough}
-                    />
+                    <Collapsible className='contents'>
+                      <CollapsibleTrigger
+                        render={
+                          <Button type='button' size='xs' variant='ghost' />
+                        }
+                      >
+                        {t('Quick options')}
+                        <ChevronDown aria-hidden className='size-3' />
+                      </CollapsibleTrigger>
+                      <CollapsibleContent className='col-span-full'>
+                        <ChannelQuickOptions
+                          form={form}
+                          layout='inline'
+                          channelType={currentType}
+                          modelFetchable={modelFetchable}
+                          responsesWebsocket={responsesWebsocketSupported}
+                          sensitiveLocked={sensitiveLocked}
+                          disabled={isSubmitting}
+                          confirmEnablePassthrough={confirmEnablePassthrough}
+                        />
+                      </CollapsibleContent>
+                    </Collapsible>
                   )}
               </div>
             </div>

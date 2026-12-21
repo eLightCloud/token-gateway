@@ -38,6 +38,7 @@ import {
   useDataTable,
   useDataTableViewMode,
 } from '@/components/data-table'
+import { ListContext } from '@/components/lighting/list-context'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -69,6 +70,8 @@ import {
 } from '../lib'
 import type { Channel, ChannelSortBy } from '../types'
 import { ChannelCard } from './channel-card'
+import { compactChannelColumns } from './channel-column-sizes'
+import { ChannelListSummary } from './channel-list-summary'
 import { ChannelPriorityContext } from './channel-priority-context'
 import {
   ChannelPriorityHandle,
@@ -233,7 +236,7 @@ export function ChannelsTable() {
 
   // Fetch channels data
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const { data, isLoading, isFetching, refetch } = useQuery({
+  const { data, isPlaceholderData, isLoading, isFetching, refetch } = useQuery({
     queryKey: channelsQueryKeys.list({
       keyword: globalFilter,
       model: modelFilter,
@@ -323,7 +326,7 @@ export function ChannelsTable() {
 
   const [viewMode, setViewMode] = useDataTableViewMode({
     storageKey: CHANNELS_VIEW_MODE_STORAGE_KEY,
-    defaultMode: 'card',
+    defaultMode: isMobile ? 'card' : 'table',
   })
   const user = useAuthStore((state) => state.auth.user)
   const sortField = (sorting[0]?.id ??
@@ -378,7 +381,11 @@ export function ChannelsTable() {
   )
 
   // Reuse the same handle cell in the table and channel cards.
-  const baseColumns = useChannelsColumns({ enableSelection: batchMode })
+  const channelColumns = useChannelsColumns({ enableSelection: batchMode })
+  const baseColumns = useMemo(
+    () => compactChannelColumns(channelColumns),
+    [channelColumns]
+  )
   const columns = useMemo<ColumnDef<Channel>[]>(
     () =>
       reorderActive
@@ -525,6 +532,17 @@ export function ChannelsTable() {
         className='relative h-full min-h-0 data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none'
       >
         <DataTablePage
+          panelTitle={t('Upstream channels')}
+          notice={<ListContext area='channels' />}
+          summary={
+            !enableTagMode && (
+              <ChannelListSummary
+                pending={isPlaceholderData}
+                rows={data?.data?.items ?? []}
+                total={data?.data?.total}
+              />
+            )
+          }
           table={table}
           columns={columns}
           isLoading={isLoading}

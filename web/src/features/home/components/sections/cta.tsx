@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { HomeLink } from '../home-link'
+import { AccessActions } from '../access-actions'
 
 interface CTAProps {
   className?: string
@@ -46,14 +46,7 @@ export function CTA(props: CTAProps) {
             </p>
           </div>
           <div className='home-cta-actions'>
-            <HomeLink
-              href={props.isAuthenticated ? '/dashboard' : '/sign-up'}
-              className='home-button home-button-primary home-button-large'
-            >
-              {props.isAuthenticated
-                ? t('Go to Dashboard')
-                : t('Get integration plan')}
-            </HomeLink>
+            <AccessActions isAuthenticated={props.isAuthenticated} />
           </div>
         </div>
       </div>

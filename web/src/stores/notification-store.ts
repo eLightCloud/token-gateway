@@ -24,6 +24,8 @@ interface NotificationState {
   lastReadNotice: string
   // Array of read announcement keys (id or content hash)
   readAnnouncementKeys: string[]
+  shownReminderKeys: string[]
+  markReminderShown: (key: string) => void
   // Timestamp of last "Close Today" action
   closedUntilDate: string | null
 
@@ -44,6 +46,11 @@ export const useNotificationStore = create<NotificationState>()(
     (set, get) => ({
       lastReadNotice: '',
       readAnnouncementKeys: [],
+      shownReminderKeys: [],
+      markReminderShown: (key) =>
+        set((state) => ({
+          shownReminderKeys: [...new Set([...state.shownReminderKeys, key])],
+        })),
       closedUntilDate: null,
 
       markNoticeRead: (noticeContent: string) => {
@@ -81,6 +88,7 @@ export const useNotificationStore = create<NotificationState>()(
       partialize: (state) => ({
         lastReadNotice: state.lastReadNotice,
         readAnnouncementKeys: state.readAnnouncementKeys,
+        shownReminderKeys: state.shownReminderKeys,
         closedUntilDate: state.closedUntilDate,
       }),
     }

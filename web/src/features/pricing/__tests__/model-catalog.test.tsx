@@ -257,3 +257,30 @@ test('the agent catalog shows model pricing without requesting performance data'
     expect.anything()
   )
 })
+
+test('empty catalog offers refresh instead of suggesting filters and recovers when models appear', async () => {
+  let populated = false
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url !== '/api/pricing/catalog') {
+      return { data: { success: true, data: {} } }
+    }
+    return {
+      data: populated ? exampleCatalog : { ...exampleCatalog, data: [] },
+    }
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Pricing />
+    </QueryClientProvider>
+  )
+  expect(await screen.findByText('No models available')).toBeVisible()
+  expect(
+    screen.queryByRole('textbox', { name: 'Search models' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('No models match your current filters.')
+  ).not.toBeInTheDocument()
+  populated = true
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByRole('button', { name: 'Details' })).toBeVisible()
+})

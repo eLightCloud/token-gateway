@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
+import { DialogClose } from '@/components/ui/dialog'
 import {
   Field,
   FieldDescription,
@@ -114,6 +115,19 @@ export function ResellerCreateDialog(props: ResellerCreateDialogProps) {
         if (!open) form.reset()
         props.onOpenChange(open)
       }}
+      contentClassName='sm:max-w-lg'
+      footer={
+        <>
+          <DialogClose
+            render={<Button variant='outline' disabled={mutation.isPending} />}
+          >
+            {t('Cancel')}
+          </DialogClose>
+          <Button form={id} type='submit' disabled={mutation.isPending}>
+            {t('Create')}
+          </Button>
+        </>
+      }
       title={props.admin ? t('Create reseller') : t('Create customer')}
       description={
         props.admin
@@ -126,6 +140,7 @@ export function ResellerCreateDialog(props: ResellerCreateDialogProps) {
       }
     >
       <form
+        id={id}
         noValidate
         onSubmit={form.handleSubmit((values) => mutation.mutate(values))}
       >
@@ -182,11 +197,6 @@ export function ResellerCreateDialog(props: ResellerCreateDialogProps) {
               </FieldError>
             )}
           </Field>
-          <div>
-            <Button type='submit' disabled={mutation.isPending}>
-              {t('Create')}
-            </Button>
-          </div>
         </FieldGroup>
       </form>
     </Dialog>

@@ -23,7 +23,7 @@ export function useModelCatalog() {
   const checkingAuth = useAuthStore(
     (state) => state.auth.bootstrapState === 'checking'
   )
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: [...MODEL_CATALOG_QUERY_KEY, userId ?? 'anonymous'],
     queryFn: async ({ signal }) => {
       // The query owns cancellation and deduplication across catalog consumers.
@@ -59,6 +59,7 @@ export function useModelCatalog() {
 
   return {
     ...usePricingView(visibleData),
+    isFetching,
     discountedOnly: visibleData?.visibility_filter === 'discounted',
     isLoading: checkingAuth || isLoading,
     error,

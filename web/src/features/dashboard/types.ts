@@ -258,6 +258,7 @@ export interface ProcessedUserChartData {
 // ============================================================================
 
 export interface AnnouncementItem {
+  title?: string
   id?: number
   content: string
   publishDate?: string

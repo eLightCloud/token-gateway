@@ -959,3 +959,16 @@ it('does not load scope labels for other records', async () => {
   await openDetails()
   expect(get).not.toHaveBeenCalled()
 })
+
+it('opens a right detail sheet with independent scroll and restores the keyboard trigger on Escape', async () => {
+  const { trigger, dialog } = await openDetails()
+  expect(dialog).toHaveAttribute('data-side', 'right')
+  const scroll = within(dialog).getByRole('region', { name: 'Log Details' })
+  expect(scroll).toHaveClass('overflow-y-auto', 'min-h-0')
+  expect(scroll).toHaveTextContent(entry.request_id)
+  expect(scroll).not.toContainElement(
+    within(dialog).getByRole('heading', { name: 'Log Details' })
+  )
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(trigger).toHaveFocus())
+})

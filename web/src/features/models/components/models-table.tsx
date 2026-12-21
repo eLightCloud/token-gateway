@@ -36,6 +36,7 @@ import { DEFAULT_PAGE_SIZE } from '../constants'
 import { modelsQueryKeys, vendorsQueryKeys } from '../lib'
 import type { ModelSquareState } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
+import { ModelListSummary } from './model-list-summary'
 import { useModelsColumns } from './models-columns'
 import { useModels } from './models-provider'
 
@@ -131,7 +132,15 @@ export function ModelsTable() {
 
   // Fetch models data
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
+  const {
+    data,
+    isPlaceholderData,
+    isLoading,
+    isFetching,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: modelsQueryKeys.list({
       include_channel_models: true,
       keyword: globalFilter,
@@ -235,6 +244,14 @@ export function ModelsTable() {
 
   return (
     <DataTablePage
+      panelTitle={t('Model catalog')}
+      summary={
+        <ModelListSummary
+          pending={isPlaceholderData}
+          rows={models}
+          total={data?.data?.total}
+        />
+      }
       showMobileBulkActions
       mobileProps={{ enableRowSelection: true }}
       table={table}
@@ -254,6 +271,7 @@ export function ModelsTable() {
         { columnId: 'actions', side: 'right' },
       ]}
       toolbarProps={{
+        collapsibleOnMobile: true,
         searchPlaceholder: t('Filter by model name...'),
         searchDebounceMs: 500,
         filters: [

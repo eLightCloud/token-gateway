@@ -130,7 +130,7 @@ export function ChannelConfiguration(props: ChannelConfigurationProps) {
               <TabsTrigger
                 key={section.id}
                 value={section.id}
-                className='gap-2 px-3'
+                className='min-w-0 gap-2 px-3 whitespace-normal'
               >
                 {section.label}
                 {showBadge && badge && (

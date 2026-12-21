@@ -39,5 +39,10 @@ export const Route = createFileRoute('/_authenticated/admin/organizations/$id')(
 
 function RouteComponent() {
   const { id } = Route.useParams()
-  return <AdminOrganizationDetailPage id={Number(id)} />
+  return (
+    <AdminOrganizationDetailPage
+      id={Number(id)}
+      directoryPath='/admin/organizations'
+    />
+  )
 }

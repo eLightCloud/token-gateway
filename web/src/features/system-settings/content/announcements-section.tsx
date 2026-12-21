@@ -68,8 +68,10 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { SettingsSwitchField } from '../components/settings-form-layout'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { PublicationFields } from './homepage-publishing'
+import { publicationDefaults, publicationSchema } from './publication-schema'
 
-type Announcement = {
+type Announcement = Partial<z.infer<typeof publicationSchema>> & {
   id: number
   content: string
   publishDate: string
@@ -82,18 +84,27 @@ type AnnouncementsSectionProps = {
   data: string
 }
 
-const announcementSchema = z.object({
-  content: z
-    .string()
-    .min(1, 'Content is required')
-    .max(500, 'Content must be less than 500 characters'),
-  publishDate: z.string().min(1, 'Publish date is required'),
-  type: z.enum(['default', 'ongoing', 'success', 'warning', 'error']),
-  extra: z
-    .string()
-    .max(100, 'Extra must be less than 100 characters')
-    .optional(),
-})
+const announcementSchema = publicationSchema
+  .extend({
+    content: z
+      .string()
+      .min(1, 'Content is required')
+      .max(500, 'Content must be less than 500 characters'),
+    publishDate: z.string().min(1, 'Publish date is required'),
+    type: z.enum(['default', 'ongoing', 'success', 'warning', 'error']),
+    extra: z
+      .string()
+      .max(100, 'Extra must be less than 100 characters')
+      .optional(),
+  })
+  .refine(
+    (v) => !v.expiresAt || Date.parse(v.expiresAt) > Date.parse(v.publishDate),
+    { path: ['expiresAt'], message: 'Expiry must be after publication' }
+  )
+  .refine((v) => !!v.link === !!v.action, {
+    path: ['link'],
+    message: 'Enter both button text and URL',
+  })
 
 type AnnouncementFormValues = z.infer<typeof announcementSchema>
 
@@ -152,6 +163,7 @@ export function AnnouncementsSection({
   const form = useForm<AnnouncementFormValues>({
     resolver: zodResolver(announcementSchema),
     defaultValues: {
+      ...publicationDefaults,
       content: '',
       publishDate: new Date().toISOString(),
       type: 'default',
@@ -195,6 +207,7 @@ export function AnnouncementsSection({
   const handleAdd = () => {
     setEditingAnnouncement(null)
     form.reset({
+      ...publicationDefaults,
       content: '',
       publishDate: new Date().toISOString(),
       type: 'default',
@@ -206,9 +219,11 @@ export function AnnouncementsSection({
   const handleEdit = (announcement: Announcement) => {
     setEditingAnnouncement(announcement)
     form.reset({
+      ...publicationDefaults,
+      ...announcement,
       content: announcement.content,
       publishDate: announcement.publishDate,
-      type: announcement.type,
+      type: announcement.type || 'default',
       extra: announcement.extra || '',
     })
     setShowDialog(true)
@@ -261,7 +276,10 @@ export function AnnouncementsSection({
       )
       toast.success(t('Announcement updated. Click "Save Settings" to apply.'))
     } else {
-      const newId = Math.max(...announcements.map((item) => item.id), 0) + 1
+      const newId = Math.max(
+        Date.now(),
+        ...announcements.map((item) => (Number(item.id) || 0) + 1)
+      )
       setAnnouncements((prev) => [...prev, { id: newId, ...values }])
       toast.success(t('Announcement added. Click "Save Settings" to apply.'))
     }
@@ -369,7 +387,25 @@ export function AnnouncementsSection({
               id: 'content',
               header: t('Content'),
               cellClassName: 'max-w-xs truncate',
-              cell: (announcement) => announcement.content,
+              cell: (announcement) => (
+                <>
+                  {announcement.title || announcement.content}
+                  <div className='text-muted-foreground text-xs'>
+                    {[
+                      announcement.featured && t('Featured on homepage'),
+                      announcement.pinned && t('Pinned'),
+                      announcement.popup && t('Popup reminder'),
+                      announcement.expiresAt &&
+                        Date.parse(announcement.expiresAt) <= Date.now() &&
+                        t('Expired'),
+                      Date.parse(announcement.publishDate) > Date.now() &&
+                        t('Scheduled'),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
+                </>
+              ),
             },
             {
               id: 'publish-date',
@@ -438,7 +474,7 @@ export function AnnouncementsSection({
           editingAnnouncement ? t('Edit Announcement') : t('Add Announcement')
         }
         description={t(
-          'Create or update system announcements for the dashboard'
+          'Save settings to publish to the homepage and dashboard'
         )}
         contentClassName='max-w-2xl'
         contentHeight='auto'
@@ -524,7 +560,7 @@ export function AnnouncementsSection({
                           <div
                             className={`h-3 w-3 rounded-full ${option.color}`}
                           />
-                          {option.label}
+                          {t(option.label)}
                         </div>
                       ),
                     }))}
@@ -546,7 +582,7 @@ export function AnnouncementsSection({
                               <div
                                 className={`h-3 w-3 rounded-full ${option.color}`}
                               />
-                              {option.label}
+                              {t(option.label)}
                             </div>
                           </SelectItem>
                         ))}
@@ -578,6 +614,7 @@ export function AnnouncementsSection({
                 </FormItem>
               )}
             />
+            <PublicationFields />
           </form>
         </Form>
       </Dialog>

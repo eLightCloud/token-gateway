@@ -11,7 +11,10 @@ export function BillPerspectiveNav(props: {
 }) {
   const { t } = useTranslation()
   return (
-    <div className='border-border flex w-fit max-w-full flex-wrap rounded-lg border p-0.5'>
+    <div
+      data-slot='bill-perspectives'
+      className='border-border flex w-fit max-w-full flex-wrap rounded-lg border p-0.5'
+    >
       {BILL_PERSPECTIVES.map((item) => (
         <Button
           key={item.value}

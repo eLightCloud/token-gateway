@@ -24,7 +24,13 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -152,4 +158,37 @@ it('refetches the channel list with the current filters and marks Refresh busy w
   expect(refresh).toHaveAttribute('aria-busy', 'true')
   release()
   await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'false'))
+})
+
+it('lets a channel name open its right-side summary and hides the trigger in privacy mode', async () => {
+  const user = userEvent.setup()
+  await renderChannelsPage(async () => {})
+  const trigger = await screen.findByRole('button', { name: 'prod' })
+  await user.click(trigger)
+  const dialog = await screen.findByRole('dialog', { name: 'prod' })
+  expect(dialog).toHaveAttribute('data-side', 'right')
+  expect(dialog).toHaveTextContent('gpt-4o')
+  expect(dialog).toHaveTextContent('Not tested')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(trigger).toHaveFocus())
+  await user.click(screen.getByRole('button', { name: 'Hide' }))
+  expect(screen.queryByRole('button', { name: 'prod' })).toBeNull()
+})
+
+it('keeps the default channel columns within a desktop panel after a keyboard resize', async () => {
+  const user = userEvent.setup()
+  await renderChannelsPage(async () => {})
+  const name = await screen.findByRole('columnheader', {
+    name: /Name Resize column/i,
+  })
+  const handle = within(name).getByRole('separator')
+  const initial = Number.parseFloat(name.style.width)
+  const width = () =>
+    Number(name.closest('table')?.style.minWidth.match(/(\d+)px/)?.[1])
+  const before = width()
+  expect(before).toBeLessThan(1100)
+  handle.focus()
+  await user.keyboard('{ArrowRight}')
+  expect(Number.parseFloat(name.style.width)).toBe(initial + 10)
+  expect(width()).toBe(before + 10)
 })

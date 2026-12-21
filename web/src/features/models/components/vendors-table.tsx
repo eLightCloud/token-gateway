@@ -251,6 +251,7 @@ export function VendorsTable() {
   return (
     <>
       <DataTablePage
+        panelTitle={t('Vendor capabilities')}
         showMobileBulkActions
         mobileProps={{ enableRowSelection: true }}
         table={table}

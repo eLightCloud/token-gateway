@@ -1,21 +1,3 @@
-/*
-Copyright (C) 2023-2026 QuantumNous
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as
-published by the Free Software Foundation, either version 3 of the
-License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-For commercial licensing, please contact support@quantumnous.com
-*/
 import type {
   ColumnDef,
   Row,
@@ -42,6 +24,25 @@ For commercial licensing, please contact support@quantumnous.com
 import * as React from 'react'
 
 import { PageFooterPortal } from '@/components/layout/components/page-footer'
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { ListHeading } from '@/components/lighting/list-heading'
 import { useMediaQuery } from '@/hooks'
 import { cn } from '@/lib/utils'
 
@@ -72,6 +73,10 @@ export type DataTablePageToolbarProps<TData> = Omit<
 >
 
 export type DataTablePageProps<TData> = {
+  /** Optional summary of the current result set, shared by card and table views. */
+  summary?: React.ReactNode
+  panelTitle?: React.ReactNode
+  notice?: React.ReactNode
   /**
    * TanStack Table instance returned from `useReactTable`.
    */
@@ -346,6 +351,7 @@ export function DataTablePage<TData>(props: DataTablePageProps<TData>) {
   return (
     <>
       <div
+        data-slot='table-page'
         className={cn(
           props.fixedHeight !== false
             ? 'flex h-full min-h-0 flex-col gap-2.5 sm:gap-3'
@@ -353,7 +359,15 @@ export function DataTablePage<TData>(props: DataTablePageProps<TData>) {
           props.className
         )}
       >
+        {props.notice}
         {toolbarNode}
+        {props.panelTitle &&
+        (!cardViewActive || viewMode === DATA_TABLE_VIEW_MODES.TABLE) &&
+        !showMobile ? (
+          <ListHeading title={props.panelTitle} summary={props.summary} />
+        ) : (
+          props.summary
+        )}
         {mobileNode}
         {desktopNode}
         {props.afterTable}

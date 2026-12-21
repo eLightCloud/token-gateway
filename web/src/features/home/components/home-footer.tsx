@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { Brand } from '@/components/lighting/brand'
 import { useStatus } from '@/hooks/use-status'
 
 import { HomeLink } from './home-link'
@@ -29,20 +30,12 @@ export function HomeFooter() {
   const currentYear = new Date().getFullYear()
 
   return (
-    <footer className='home-footer'>
+    <footer className='home-footer portal-footer'>
       <div className='home-shell'>
         <div className='home-footer-main'>
           <div className='home-footer-brand'>
             <HomeLink href='/' className='home-footer-brand-link'>
-              <span className='home-footer-logo'>
-                <img
-                  src='/lighting-logo-b.png'
-                  alt={displayName}
-                  width={176}
-                  height={54}
-                  loading='lazy'
-                />
-              </span>
+              <Brand name={displayName} />
             </HomeLink>
             <p className='home-footer-summary'>
               {t(

@@ -26,6 +26,7 @@ import type {
   ResolvedSidebarView,
   SidebarBadges,
 } from '@/components/layout/types'
+import { consoleNavigation } from '@/components/lighting/navigation'
 import { useModelPricingIssueBadge } from '@/features/system-settings/models/pricing-issues'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -49,7 +50,7 @@ const ROOT_VIEW_KEY = '__root'
  * — those filters target known dashboard URLs only, and gating is
  * already enforced at the route level (`beforeLoad` redirects).
  */
-export function useSidebarView(): ResolvedSidebarView {
+export function useSidebarView(rootNavigation = false): ResolvedSidebarView {
   const { t } = useTranslation()
   const pathname = useLocation({ select: (l) => l.pathname })
   const userRole = useAuthStore((s) => s.auth.user?.role)
@@ -74,7 +75,11 @@ export function useSidebarView(): ResolvedSidebarView {
 
   const view = resolveSidebarView(pathname)
 
-  if (view && resellerKind !== 'agent') {
+  if (
+    view &&
+    (!rootNavigation || view.id !== 'system-settings') &&
+    resellerKind !== 'agent'
+  ) {
     return {
       key: view.id,
       view,
@@ -85,6 +90,6 @@ export function useSidebarView(): ResolvedSidebarView {
   return {
     key: ROOT_VIEW_KEY,
     view: null,
-    navGroups: rootNavGroups,
+    navGroups: consoleNavigation(rootNavGroups, t),
   }
 }

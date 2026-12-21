@@ -24,6 +24,7 @@ import type { TopNavLink } from '../types'
 
 interface NavLinkItemProps {
   link: TopNavLink
+  onClick?: React.MouseEventHandler<HTMLAnchorElement>
   className?: string
 }
 
@@ -31,7 +32,7 @@ interface NavLinkItemProps {
  * Renders a single navigation link (internal or external)
  * Handles routing and proper link attributes
  */
-export function NavLinkItem({ link, className }: NavLinkItemProps) {
+export function NavLinkItem({ link, className, onClick }: NavLinkItemProps) {
   const linkClassName = cn(
     'text-muted-foreground hover:text-foreground transition-colors',
     link.disabled && 'pointer-events-none opacity-50',
@@ -45,6 +46,8 @@ export function NavLinkItem({ link, className }: NavLinkItemProps) {
         target='_blank'
         rel='noopener noreferrer'
         className={linkClassName}
+        onClick={onClick}
+        tabIndex={link.disabled ? -1 : undefined}
         aria-disabled={link.disabled}
       >
         {link.title}
@@ -53,7 +56,12 @@ export function NavLinkItem({ link, className }: NavLinkItemProps) {
   }
 
   return (
-    <Link to={link.href} className={linkClassName} disabled={link.disabled}>
+    <Link
+      to={link.href}
+      onClick={onClick}
+      className={linkClassName}
+      disabled={link.disabled}
+    >
       {link.title}
     </Link>
   )
@@ -76,9 +84,9 @@ export function NavLinkList({
 }: NavLinkListProps) {
   return (
     <>
-      {links.map((link, index) => (
+      {links.map((link) => (
         <NavLinkItem
-          key={index}
+          key={`${link.href}-${link.title}`}
           link={link}
           className={cn(className, itemClassName)}
         />

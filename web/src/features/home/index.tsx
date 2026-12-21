@@ -20,6 +20,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
+import { Brand } from '@/components/lighting/brand'
 import { RichContent } from '@/components/rich-content'
 import { useTheme } from '@/context/theme-provider'
 import { DEFAULT_FAVICON } from '@/lib/constants'
@@ -27,17 +28,9 @@ import { isLikelyHtml } from '@/lib/content-format'
 import { applyFaviconToDom } from '@/lib/dom-utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-import {
-  CTA,
-  CapabilitiesSection,
-  EcosystemSection,
-  GovernanceSection,
-  Hero,
-  HomeFooter,
-  ScenariosSection,
-  WhySection,
-  WorkflowSection,
-} from './components'
+import { HomeFooter } from './components'
+import { EnterpriseHome } from './components/enterprise-home'
+import { HomeNavigation } from './components/home-navigation'
 import { useHomePageContent } from './hooks'
 
 export function Home() {
@@ -147,33 +140,20 @@ export function Home() {
   return (
     <PublicLayout
       showMainContainer={false}
+      navContent={<HomeNavigation />}
       headerProps={{
         variant: 'reference',
-        logo: (
-          <img
-            src='/lighting-logo-b.png'
-            alt='Lighting'
-            width={184}
-            height={56}
-            fetchPriority='high'
-            className='home-header-logo-image'
-          />
-        ),
+        logo: <Brand name='Lighting' />,
         siteName: '',
+        className: 'portal-header',
+        showMobileMenu: false,
       }}
     >
       <a className='home-skip-link' href='#main'>
         {t('Skip to main content')}
       </a>
-      <main id='main' className='home-page'>
-        <Hero isAuthenticated={isAuthenticated} />
-        <WhySection />
-        <ScenariosSection />
-        <CapabilitiesSection />
-        <GovernanceSection />
-        <WorkflowSection />
-        <EcosystemSection />
-        <CTA isAuthenticated={isAuthenticated} />
+      <main id='main' className='home-page portal-home'>
+        <EnterpriseHome isAuthenticated={isAuthenticated} />
       </main>
       <HomeFooter />
     </PublicLayout>

@@ -27,7 +27,7 @@ const GOVERNANCE_ITEMS = [
   {
     titleKey: 'Organization roles',
     descriptionKey:
-      'Owner, Admin, Billing, and Member roles provide layered authorization. Historical consumption during valid membership remains visible after a member leaves.',
+      'Administrators manage members and review organization usage. Members can review their own activity.',
   },
   {
     titleKey: 'Billing safety',

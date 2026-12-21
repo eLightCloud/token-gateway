@@ -24,6 +24,7 @@ import { DataTablePage, useDataTable } from '@/components/data-table'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getAdminPlans } from '../api'
+import { PlanListSummary } from './plan-list-summary'
 import { useSubscriptionsColumns } from './subscriptions-columns'
 import { useSubscriptions } from './subscriptions-provider'
 
@@ -32,7 +33,7 @@ export function SubscriptionsTable() {
   const columns = useSubscriptionsColumns()
   const { refreshTrigger } = useSubscriptions()
 
-  const { data, isLoading } = useQuery({
+  const { data, isPlaceholderData, isLoading } = useQuery({
     queryKey: ['admin-subscription-plans', refreshTrigger],
     queryFn: async () => {
       const result = requireServerSuccess(await getAdminPlans())
@@ -52,6 +53,14 @@ export function SubscriptionsTable() {
 
   return (
     <DataTablePage
+      panelTitle={t('Subscription plans')}
+      summary={
+        <PlanListSummary
+          pending={isPlaceholderData}
+          rows={table.getRowModel().rows}
+          total={plans.length}
+        />
+      }
       table={table}
       columns={columns}
       isLoading={isLoading}

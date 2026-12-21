@@ -28,6 +28,7 @@ import {
   DataTablePage,
   useDataTable,
 } from '@/components/data-table'
+import { ListContext } from '@/components/lighting/list-context'
 import { useResellerAdminUserFilter } from '@/features/reseller/admin-user-filter'
 import { queryResellerAdminUsers } from '@/features/reseller/api'
 import { useMediaQuery } from '@/hooks'
@@ -46,6 +47,7 @@ import {
 } from '../constants'
 import type { User, UserSortBy } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
+import { UserListSummary } from './user-list-summary'
 import { useUsersColumns } from './users-columns'
 import { useUsers } from './users-provider'
 
@@ -133,7 +135,7 @@ export function UsersTable() {
   }
 
   // Fetch data with React Query
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isPlaceholderData, isLoading, isFetching } = useQuery({
     queryKey: [
       'users',
       resellerFilter.params,
@@ -231,6 +233,15 @@ export function UsersTable() {
 
   return (
     <DataTablePage
+      panelTitle={t('Platform users')}
+      notice={<ListContext area='users' />}
+      summary={
+        <UserListSummary
+          pending={isPlaceholderData}
+          rows={users}
+          total={data?.total}
+        />
+      }
       table={table}
       columns={columns}
       isLoading={isLoading}
@@ -242,6 +253,7 @@ export function UsersTable() {
       skeletonKeyPrefix='users-skeleton'
       applyHeaderSize
       toolbarProps={{
+        collapsibleOnMobile: true,
         additionalSearch: resellerFilter.controls,
         searchPlaceholder: t('Filter by username, name or email...'),
         searchDebounceMs: 500,

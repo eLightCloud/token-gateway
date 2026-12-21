@@ -305,6 +305,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
 
   const page = (
     <DataTablePage
+      panelTitle={t('Request records')}
       table={table}
       compactPagination={isMobile && isCommon}
       paginationContent={

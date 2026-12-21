@@ -35,6 +35,7 @@ import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { ModelReport } from './components/models/model-report'
 import { ModelsChartPreferences } from './components/models/models-chart-preferences'
 import { ModelsFilter } from './components/models/models-filter-dialog'
 import { OverviewDashboard } from './components/overview/overview-dashboard'
@@ -186,13 +187,13 @@ const SECTION_META: Record<DashboardSectionId, { titleKey: string }> = {
     titleKey: 'Overview',
   },
   models: {
-    titleKey: 'Model Call Analytics',
+    titleKey: 'Model analysis',
   },
   flow: {
-    titleKey: 'Flow',
+    titleKey: 'Channel flow',
   },
   users: {
-    titleKey: 'User Analytics',
+    titleKey: 'User analysis',
   },
 }
 
@@ -204,6 +205,9 @@ export function Dashboard() {
   const activeSection = (params.section ??
     DASHBOARD_DEFAULT_SECTION) as DashboardSectionId
 
+  const [reportActions, setReportActions] = useState<HTMLDivElement | null>(
+    null
+  )
   const [modelData, setModelData] = useState<QuotaDataItem[]>([])
   const [dataLoading, setDataLoading] = useState(false)
   const [chartPreferences, setChartPreferences] =
@@ -248,7 +252,6 @@ export function Dashboard() {
     []
   )
 
-  const meta = SECTION_META[activeSection] ?? SECTION_META.overview
   const isAdmin = Boolean(userRole && userRole >= ROLE.ADMIN)
   const visibleSections = useMemo(
     () =>
@@ -320,7 +323,7 @@ export function Dashboard() {
         />
       </>
     ) : null
-  const sectionActions = modelActions ?? flowActions
+  const sectionActions = flowActions
 
   if (activeSection === 'overview') {
     return <OverviewDashboard />
@@ -328,10 +331,15 @@ export function Dashboard() {
 
   return (
     <SectionPageLayout>
-      <SectionPageLayout.Title>{t(meta.titleKey)}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>
+        {t('Request analytics')}
+      </SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        {activeSection === 'models' && <div ref={setReportActions} />}
+      </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='space-y-3 sm:space-y-4'>
-          <div className='flex flex-wrap items-center justify-between gap-1.5 sm:gap-2'>
+          <div className='analytics-navigation flex flex-wrap items-center justify-between gap-1.5 sm:gap-2'>
             {showSectionTabs ? (
               <Tabs value={activeSection} onValueChange={handleSectionChange}>
                 <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
@@ -353,6 +361,15 @@ export function Dashboard() {
           </div>
           {activeSection === 'models' && (
             <>
+              <ModelReport
+                data={modelData}
+                loading={dataLoading}
+                filters={modelFilters}
+                onFilterChange={handleFilterChange}
+                actions={reportActions}
+              >
+                {modelActions}
+              </ModelReport>
               <FadeIn>
                 <Suspense fallback={<LogStatCardsFallback />}>
                   <LazyLogStatCards

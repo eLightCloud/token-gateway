@@ -860,7 +860,9 @@ export function useCommonLogsColumns(
             primaryTextClass = 'text-red-600 dark:text-red-400'
           }
           let detailPreview = (
-            <span className='text-muted-foreground/40'>—</span>
+            <span className='text-primary font-semibold group-hover:underline'>
+              {t('Details')}
+            </span>
           )
           if (primary) {
             detailPreview = (

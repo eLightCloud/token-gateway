@@ -229,7 +229,9 @@ export function CustomerBillDirectory(props: {
 
   return (
     <SectionPageLayout fixedContent>
-      <SectionPageLayout.Title>{t('Customer bill')}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>
+        {t('Customer reconciliation')}
+      </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <MonthlyBillExportButton kind='customer' from={start} />
       </SectionPageLayout.Actions>
@@ -244,6 +246,7 @@ export function CustomerBillDirectory(props: {
           />
           <PlatformBillOverview customerPeriod={period} />
           <DataTablePage
+            panelTitle={t('Reconciliation details')}
             table={table}
             columns={columns}
             className='w-full flex-1'

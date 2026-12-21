@@ -25,6 +25,10 @@ import { describe, test } from 'vitest'
 const mainSource = readFileSync(resolve('src/main.tsx'), 'utf8')
 const localStyles = readFileSync(resolve('src/styles/local.css'), 'utf8')
 const homeStyles = readFileSync(resolve('src/styles/lighting-home.css'), 'utf8')
+const portalStyles = readFileSync(
+  resolve('src/styles/lighting/portal-redesign.css'),
+  'utf8'
+)
 
 describe('Lighting homepage style entry', () => {
   test('loads local styles after the upstream global stylesheet', () => {
@@ -48,23 +52,26 @@ describe('Lighting homepage style entry', () => {
     }
   })
 
-  test('keeps softer action colors scoped to homepage buttons', () => {
-    for (const token of [
-      '--home-action-blue',
-      '--home-action-blue-hover',
-      '--home-action-teal',
-      '--home-action-teal-hover',
-    ]) {
-      assert.ok(homeStyles.includes(token), `missing ${token}`)
-    }
+  test('loads the public redesign after existing local styles', () => {
+    assert.match(
+      localStyles,
+      /@import ['"]\.\/lighting\/portal-redesign\.css['"];/
+    )
+    assert.ok(
+      localStyles.indexOf('portal-redesign.css') >
+        localStyles.indexOf('lighting/entry.css')
+    )
+  })
 
-    assert.match(
-      homeStyles,
-      /\.home-button-primary\s*\{[^}]*background:\s*var\(--home-action-blue\)/s
-    )
-    assert.match(
-      homeStyles,
-      /\.home-button-teal\s*\{[^}]*background:\s*var\(--home-action-teal\)/s
-    )
+  test('keeps mobile layouts and reduced-motion fallbacks for all redesigned surfaces', () => {
+    for (const selector of [
+      '.portal-home .home-hero-layout',
+      '.portal-auth .auth-layout',
+      '.portal-notifications',
+      '@media (max-width: 640px)',
+      '@media (prefers-reduced-motion: reduce)',
+    ]) {
+      assert.ok(portalStyles.includes(selector), `missing ${selector}`)
+    }
   })
 })

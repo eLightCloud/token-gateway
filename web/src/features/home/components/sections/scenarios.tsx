@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { AccessActions } from '../access-actions'
 import { HomeLink } from '../home-link'
 
 const SCENARIOS = [
@@ -29,7 +30,7 @@ const SCENARIOS = [
     features: [
       'Unify all enterprise AI access and aggregate 40+ upstream providers.',
       'Connect enterprise SSO / OIDC and authenticate by employee identity.',
-      'View usage, cost, trends, and audits by department and organization.',
+      'Review usage and cost trends across your organization.',
       'Manage channels, models, tokens, quotas, and permissions independently.',
     ],
     actionKey: 'View governance capabilities',
@@ -47,13 +48,11 @@ const SCENARIOS = [
       'Multi-channel redundancy and automatic fallback reduce single-point interruption risk.',
       'API Credits, subscription top-ups, team accounts, and transparent bills.',
     ],
-    actionKey: 'Start online integration',
-    actionHref: '#contact',
-    actionClassName: 'home-button home-button-teal',
+    actionHref: null,
   },
 ] as const
 
-export function ScenariosSection() {
+export function ScenariosSection(props: { isAuthenticated?: boolean }) {
   const { t } = useTranslation()
 
   return (
@@ -89,12 +88,16 @@ export function ScenariosSection() {
                 ))}
               </ul>
               <div className='home-card-action'>
-                <HomeLink
-                  href={scenario.actionHref}
-                  className={scenario.actionClassName}
-                >
-                  {t(scenario.actionKey)}
-                </HomeLink>
+                {scenario.actionHref ? (
+                  <HomeLink
+                    href={scenario.actionHref}
+                    className={scenario.actionClassName}
+                  >
+                    {t(scenario.actionKey)}
+                  </HomeLink>
+                ) : (
+                  <AccessActions isAuthenticated={props.isAuthenticated} />
+                )}
               </div>
             </article>
           ))}

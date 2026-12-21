@@ -262,6 +262,7 @@ export function RedemptionsMutateDrawer({
     <>
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent
+          data-editor='side'
           className={sideDrawerContentClassName('sm:max-w-[600px]')}
         >
           <SheetHeader className={sideDrawerHeaderClassName()}>

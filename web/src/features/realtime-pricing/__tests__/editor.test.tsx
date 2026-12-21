@@ -315,7 +315,7 @@ it('opens pricing from the Users list, matches model prefixes and keeps saved ru
   )
 
   await userEvent.click(screen.getByRole('link', { name: 'Back to list' }))
-  await screen.findByRole('heading', { name: 'Users' })
+  await screen.findByRole('heading', { name: 'Users and permissions' })
   client.removeQueries({ queryKey: ['realtime-pricing'] })
   releaseRefresh()
   await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
@@ -764,7 +764,9 @@ it('hides the legacy editor after activation and protects the pricing page draft
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
   await userEvent.click(screen.getByRole('link', { name: 'Back to list' }))
   await userEvent.click(await screen.findByRole('button', { name: /^Leave$/ }))
-  expect(await screen.findByRole('heading', { name: 'Users' })).toBeVisible()
+  expect(
+    await screen.findByRole('heading', { name: 'Users and permissions' })
+  ).toBeVisible()
 })
 
 it('retains ratio, availability and editing actions in the mobile card layout', async () => {

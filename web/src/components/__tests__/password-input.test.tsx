@@ -24,14 +24,23 @@ import { PasswordInput } from '../password-input'
 
 test('the visibility toggle names the action it will take and unmasks the value', async () => {
   const user = userEvent.setup()
-  render(<PasswordInput aria-label='Password' defaultValue='secret-value' />)
+  render(
+    <PasswordInput aria-label='Password' autoComplete='current-password' />
+  )
   const input = screen.getByLabelText('Password')
   expect(input).toHaveAttribute('type', 'password')
 
+  expect(input).toHaveAttribute('autocomplete', 'current-password')
+  await user.click(input)
+  await user.paste('sample value')
+  expect(input).toHaveValue('sample value')
   await user.click(screen.getByRole('button', { name: 'Show password' }))
 
   expect(input).toHaveAttribute('type', 'text')
   expect(
     screen.getByRole('button', { name: 'Hide password' })
   ).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Hide password' }))
+  expect(input).toHaveAttribute('type', 'password')
+  expect(input).toHaveValue('sample value')
 })

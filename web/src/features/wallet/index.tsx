@@ -294,7 +294,9 @@ export function Wallet(props: WalletProps) {
   return (
     <>
       <SectionPageLayout>
-        <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
+        <SectionPageLayout.Title>
+          {t('Personal wallet')}
+        </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <Button
             variant='outline'
@@ -329,7 +331,9 @@ export function Wallet(props: WalletProps) {
                 : 'mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'
             }
           >
-            <WalletStatsCard user={user} loading={userLoading} />
+            <div className='wallet-totals'>
+              <WalletStatsCard user={user} loading={userLoading} />
+            </div>
 
             {props.managedFunding ? (
               <div className='flex justify-end'>

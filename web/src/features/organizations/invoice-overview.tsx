@@ -30,6 +30,7 @@ import type {
 } from './invoice-types'
 
 export function OrganizationInvoiceOverview(props: {
+  showPeriod?: boolean
   invoice?: OrganizationInvoice
   params: OrganizationInvoiceParams
   isLoading: boolean
@@ -52,7 +53,10 @@ export function OrganizationInvoiceOverview(props: {
 
   return (
     <div className='space-y-2'>
-      <dl className='text-muted-foreground flex flex-wrap items-baseline gap-x-5 gap-y-1 border-t pt-2 text-sm'>
+      <dl
+        data-slot={props.showPeriod ? 'statement-summary' : undefined}
+        className='text-muted-foreground flex flex-wrap items-baseline gap-x-5 gap-y-1 border-t pt-2 text-sm'
+      >
         <div className='flex flex-wrap items-baseline gap-x-2'>
           <dt>
             {t(
@@ -82,7 +86,7 @@ export function OrganizationInvoiceOverview(props: {
             </dd>
           </div>
         ) : null}
-        {differentPeriod && (
+        {(differentPeriod || props.showPeriod) && (
           <div className='flex flex-wrap items-baseline gap-x-2'>
             <dt>{t('Billing period')}</dt>
             <dd className='text-foreground tabular-nums'>
@@ -90,6 +94,14 @@ export function OrganizationInvoiceOverview(props: {
             </dd>
           </div>
         )}
+        {props.showPeriod &&
+          invoice?.generation_status === 'ready' &&
+          !sourceAsOf && (
+            <div>
+              <dt>{t('Statement status')}</dt>
+              <dd>{t('Ready')}</dd>
+            </div>
+          )}
         {sourceAsOf ? (
           <div className='flex flex-wrap items-baseline gap-x-2 text-xs'>
             <dt>{t('Updated at')}</dt>

@@ -22,6 +22,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTablePage, useDataTable } from '@/components/data-table'
+import { ListContext } from '@/components/lighting/list-context'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -111,6 +112,8 @@ export function AuditLogViewer(props: {
   return (
     <div className='flex h-full min-h-0 flex-col'>
       <DataTablePage
+        panelTitle={props.accessOnly ? undefined : t('Administrative activity')}
+        notice={!props.accessOnly && <ListContext area='audit' />}
         table={table}
         columns={columns}
         isLoading={query.isPending && canQuery && !invalidRange}

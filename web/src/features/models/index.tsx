@@ -47,19 +47,10 @@ import {
 
 const route = getRouteApi('/_authenticated/models/$section')
 
-const SECTION_META: Record<
-  ModelsSectionId,
-  { titleKey: string; tabKey: string }
-> = {
-  metadata: {
-    titleKey: 'Model management',
-    tabKey: 'Models',
-  },
-  vendors: { titleKey: 'Vendor management', tabKey: 'Vendors' },
-  deployments: {
-    titleKey: 'Deployments',
-    tabKey: 'Deployments',
-  },
+const SECTION_TABS: Record<ModelsSectionId, string> = {
+  metadata: 'Model catalog',
+  vendors: 'Vendors',
+  deployments: 'Deployment mappings',
 }
 
 function ModelsContent() {
@@ -90,8 +81,6 @@ function ModelsContent() {
     },
     [navigate]
   )
-
-  const meta = SECTION_META[activeSection] ?? SECTION_META.metadata
 
   let actions = <ModelsPrimaryButtons />
   let content = <ModelsTable />
@@ -128,7 +117,9 @@ function ModelsContent() {
         fixedContent
         stackActionsOnMobile={activeSection !== 'deployments'}
       >
-        <SectionPageLayout.Title>{t(meta.titleKey)}</SectionPageLayout.Title>
+        <SectionPageLayout.Title>
+          {t('Models and rates')}
+        </SectionPageLayout.Title>
         <SectionPageLayout.Actions>{actions}</SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <div className='flex h-full min-h-0 flex-col gap-4'>
@@ -136,7 +127,7 @@ function ModelsContent() {
               <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
                 {MODELS_SECTION_IDS.map((section) => (
                   <TabsTrigger key={section} value={section}>
-                    {t(SECTION_META[section].tabKey)}
+                    {t(SECTION_TABS[section])}
                   </TabsTrigger>
                 ))}
               </TabsList>

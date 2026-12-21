@@ -78,6 +78,7 @@ export function StaticDataTable<TData = unknown>(
 
   return (
     <div
+      data-slot='data-table-frame'
       className={cn(staticDataTableClassNames.container, className)}
       {...containerProps}
     >

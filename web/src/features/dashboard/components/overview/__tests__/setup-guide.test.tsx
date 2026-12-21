@@ -95,6 +95,45 @@ beforeEach(() => {
         }
       case '/api/user/models':
         return { data: { success: true, data: ['gpt-4o-mini'] } }
+      case '/api/channel':
+        return {
+          data: {
+            success: true,
+            data: {
+              items: [
+                {
+                  id: 42,
+                  name: 'Primary',
+                  status: 1,
+                  test_time: 1700000000,
+                  response_time: 420,
+                },
+              ],
+            },
+          },
+        }
+      case '/api/data':
+        return {
+          data: {
+            success: true,
+            data: [
+              {
+                model_name: 'Alpha',
+                created_at: 1700000000,
+                count: 11,
+                quota: 0,
+              },
+              {
+                model_name: 'Beta',
+                created_at: 1700003600,
+                count: 12,
+                quota: 0,
+              },
+            ],
+          },
+        }
+      case '/api/data/perf-metrics/summary':
+        return { data: { success: true, data: { models: [] } } }
       case '/api/data/self':
         return { data: { success: true, data: [] } }
       case '/api/reseller/personal/ratios':
@@ -130,6 +169,55 @@ async function renderOverview() {
 }
 
 describe('overview setup guide', () => {
+  it('allows channel readers to follow the latest test result to the matching channel', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 3, username: 'owner', role: 100 })
+    await renderOverview()
+    const channel = await screen.findByRole('link', { name: /Primary/ })
+    expect(channel).toHaveAttribute('href', '/channels?filter=Primary')
+    expect(channel).toHaveTextContent('420')
+    expect(screen.getByRole('button', { name: 'Export report' })).toBeEnabled()
+  })
+
+  it('admin overview shows aggregate traffic before onboarding and limits the trend to the selected model', async () => {
+    const user = userEvent.setup()
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 2, username: 'manager', role: 10 })
+    await renderOverview()
+    await screen.findByText('23')
+    expect(screen.queryByText('Channel health')).toBeNull()
+    expect(api.get).not.toHaveBeenCalledWith('/api/channel', expect.anything())
+    const choose = screen.getByRole('combobox', { name: 'Model' })
+    await user.selectOptions(choose, 'Alpha')
+    expect(screen.getByText('11')).toBeVisible()
+    expect(screen.queryByText('23')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'View data table' }))
+    expect(
+      screen.getByRole('button', { name: 'Hide data table' })
+    ).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getAllByText('11')).toHaveLength(2)
+    await user.click(screen.getByRole('button', { name: 'Last 7 days' }))
+    expect(choose).toHaveValue('')
+    expect(await screen.findByRole('cell', { name: '23' })).toBeVisible()
+    expect(screen.getByRole('table', { name: 'Request trend' })).toBeVisible()
+  })
+
+  it('shows one page title and keeps the full example readable by keyboard', async () => {
+    window.localStorage.setItem(storageKey, 'expanded')
+    await renderOverview()
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Overview'
+    )
+    const example = await screen.findByRole('region', {
+      name: 'First API request',
+    })
+    expect(example).toHaveAttribute('tabindex', '0')
+    expect(example).toHaveTextContent('/v1/chat/completions')
+    expect(example).toHaveTextContent('Say hello in one sentence.')
+  })
+
   it('shows usage first and only a header entry when setup is complete', async () => {
     await renderOverview()
 
@@ -143,8 +231,8 @@ describe('overview setup guide', () => {
     for (const name of ['API Keys', 'Channels', 'Usage Logs', 'Pricing']) {
       expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
     }
-    const panel = document.getElementById(
-      toggle.getAttribute('aria-controls') ?? ''
+    const panel = document.querySelector(
+      `[id="${toggle.getAttribute('aria-controls')}"]`
     )
     expect(panel).toBeInTheDocument()
     expect(panel).not.toBeVisible()
@@ -160,7 +248,7 @@ describe('overview setup guide', () => {
     await user.keyboard('{Enter}')
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(
-      document.getElementById(toggle.getAttribute('aria-controls') ?? '')
+      document.querySelector(`[id="${toggle.getAttribute('aria-controls')}"]`)
     ).toBeVisible()
     expect(
       screen.getByRole('heading', {

@@ -138,6 +138,9 @@ func GetStatus(c *gin.Context) {
 	if cs.ApiInfoEnabled {
 		data["api_info"] = console_setting.GetApiInfo()
 	}
+	if contact, err := console_setting.ParseHomeContact(cs.HomeContact); err == nil {
+		data["home_contact"] = contact
+	}
 	if cs.AnnouncementsEnabled {
 		data["announcements"] = console_setting.GetAnnouncements()
 	}

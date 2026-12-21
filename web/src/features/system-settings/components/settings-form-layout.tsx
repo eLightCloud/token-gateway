@@ -184,6 +184,7 @@ export function SettingsControlChildren({
 export function SettingsForm({ className, ...props }: ComponentProps<'form'>) {
   return (
     <form
+      data-slot='settings-form'
       className={cn(
         'grid min-w-0 gap-x-5 gap-y-6 lg:grid-cols-2',
         'lg:[&>*:not([data-slot=form-item])]:col-span-2',
