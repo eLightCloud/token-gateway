@@ -22,6 +22,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
+import { PolicyDecisionRecord } from '../decision-record'
 import { RoutingPolicySection } from '../routing-section'
 
 const options = {
@@ -195,6 +196,118 @@ it('session rules sit between the session defaults and the retry budget', async 
     screen.queryByRole('complementary', { name: 'Policy preview' })
   ).not.toBeInTheDocument()
 })
+
+it('distinguishes a Claude signature retry from later turns in the recovered conversation', () => {
+  render(
+    <PolicyDecisionRecord
+      events={[
+        {
+          attempt: 1,
+          elapsed_ms: 75,
+          status: 400,
+          decision: {
+            action: 'retry',
+            reason: 'claude_recovery_retry',
+            source: 'system',
+          },
+        },
+        {
+          attempt: 1,
+          elapsed_ms: 4,
+          decision: {
+            action: 'match',
+            reason: 'claude_recovery_resume',
+            source: 'system',
+          },
+        },
+      ]}
+    />
+  )
+  const steps = screen.getAllByRole('listitem')
+  expect(steps[0]).toHaveTextContent(
+    'Retrying after a Claude thinking signature error'
+  )
+  expect(steps[1]).toHaveTextContent(
+    'Continuing the recovered Claude conversation'
+  )
+})
+
+it('keeps Claude recovery off by default and saves the selected channels with the switch', async () => {
+  show()
+  const toggle = await screen.findByRole('switch', {
+    name: 'Recover automatically from thinking signature errors',
+  })
+  expect(toggle).not.toBeChecked()
+  expect(toggle).toHaveAccessibleDescription(/same channel/)
+  const channels = screen.getByRole('textbox', { name: 'Recovery channel IDs' })
+  expect(channels).toHaveValue('')
+  expect(channels).toHaveAccessibleDescription(/all channels/)
+  fireEvent.change(channels, { target: { value: ' 175, 180 ' } })
+  await userEvent.click(toggle)
+  expect(api.patch).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(api.patch).toHaveBeenCalledExactlyOnceWith(
+      '/api/option/request_policy',
+      {
+        options: {
+          'claude_recovery.enabled': 'true',
+          'claude_recovery.channel_ids': '175,180',
+        },
+      }
+    )
+  )
+  await waitFor(() => expect(channels).toHaveValue('175,180'))
+  expect(toggle).toBeChecked()
+})
+
+it('clearing an existing Claude recovery scope applies it to all channels', async () => {
+  currentOptions['claude_recovery.enabled'] = 'true'
+  currentOptions['claude_recovery.channel_ids'] = '175'
+  show()
+  const channels = await screen.findByRole('textbox', {
+    name: 'Recovery channel IDs',
+  })
+  expect(channels).toHaveValue('175')
+  expect(
+    screen.getByRole('switch', {
+      name: 'Recover automatically from thinking signature errors',
+    })
+  ).toBeChecked()
+  await userEvent.clear(channels)
+  await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(api.patch).toHaveBeenCalledExactlyOnceWith(
+      '/api/option/request_policy',
+      {
+        options: { 'claude_recovery.channel_ids': '' },
+      }
+    )
+  )
+})
+
+it.each(['0', '01', '175,', '1 2', '1.5', '5，6', '9007199254740992'])(
+  'rejects invalid recovery channel IDs %s without enabling recovery',
+  async (value) => {
+    show()
+    const channels = await screen.findByRole('textbox', {
+      name: 'Recovery channel IDs',
+    })
+    await userEvent.click(
+      screen.getByRole('switch', {
+        name: 'Recover automatically from thinking signature errors',
+      })
+    )
+    fireEvent.change(channels, { target: { value } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() =>
+      expect(channels).toHaveAttribute('aria-invalid', 'true')
+    )
+    expect(channels).toHaveValue(value)
+    expect(api.patch).not.toHaveBeenCalled()
+  }
+)
+
 it('editing a rule and retries saves one draft without dropping transforms or extension fields', async () => {
   show()
   const retries = await screen.findByRole('spinbutton', {
