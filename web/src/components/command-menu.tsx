@@ -39,9 +39,10 @@ export function CommandMenu() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { open, setOpen } = useSearch()
-  // Offer the same pages as the sidebar, so search never lists pages the
-  // user's role or the sidebar settings hide.
-  const { navGroups } = useSidebarView()
+  // Include the visible root destinations alongside a nested workspace so
+  // settings search never hides the rest of the console.
+  const { navGroups, rootNavGroups, view } = useSidebarView()
+  const commandGroups = view ? [...rootNavGroups, ...navGroups] : navGroups
 
   const runCommand = React.useCallback(
     (command: () => unknown) => {
@@ -58,7 +59,7 @@ export function CommandMenu() {
         <CommandList>
           <ScrollArea className='h-72 pe-1'>
             <CommandEmpty>{t('No results found.')}</CommandEmpty>
-            {navGroups.map((group) => (
+            {commandGroups.map((group) => (
               <CommandGroup key={group.id || group.title} heading={group.title}>
                 {group.items.map((navItem) => {
                   if (navItem.url) {

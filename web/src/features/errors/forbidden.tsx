@@ -26,8 +26,8 @@ export function ForbiddenError() {
   const navigate = useNavigate()
   const { history } = useRouter()
   return (
-    <div className='h-svh'>
-      <div className='m-auto flex h-full w-full flex-col items-center justify-center gap-2'>
+    <div className='flex min-h-svh'>
+      <div className='m-auto flex w-full flex-col items-center justify-center gap-2 py-8'>
         <h1 className='text-[7rem] leading-tight font-bold'>403</h1>
         <span className='font-medium'>{t('Access Forbidden')}</span>
         <p className='text-muted-foreground text-center'>

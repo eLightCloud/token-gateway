@@ -53,6 +53,7 @@ import {
   ERROR_MESSAGES,
 } from '../constants'
 import type { ApiKey } from '../types'
+import { ApiKeyListSummary } from './api-key-list-summary'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import { ApiKeyActivityCell } from './api-key-timestamp-cell'
 import {
@@ -342,6 +343,13 @@ export function ApiKeysTable() {
   return (
     <DataTablePage
       panelTitle={t('API key list')}
+      summary={
+        <ApiKeyListSummary
+          rows={apiKeys}
+          total={data?.total}
+          pending={isLoading && !data}
+        />
+      }
       notice={<ListContext area='keys' />}
       table={table}
       columns={columns}

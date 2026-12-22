@@ -27,6 +27,7 @@ import {
 
 import { BusinessPageContext } from '@/components/lighting/business-page-context'
 import { PageTitle } from '@/components/lighting/page-title'
+import { cn } from '@/lib/utils'
 
 import { Main } from './main'
 import { PageFooterProvider } from './page-footer'
@@ -55,6 +56,7 @@ SectionPageLayoutBreadcrumb.displayName = 'SectionPageLayout.Breadcrumb'
 
 export type SectionPageLayoutProps = {
   children: ReactNode
+  className?: string
   fixedContent?: boolean
   stackActionsOnMobile?: boolean
 }
@@ -86,8 +88,8 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
   return (
     <PageFooterProvider container={footerContainer}>
       <Main
-        className='lighting-section'
-        data-area={page?.area}
+        className={cn('lighting-section', props.className)}
+        data-area={page?.area ?? 'default'}
         data-fixed={props.fixedContent || undefined}
       >
         <div

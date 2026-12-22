@@ -338,6 +338,27 @@ export function RequestProcessing() {
                 "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds."
               )}
             </p>
+            {pluginsQuery.isError && (
+              <ErrorState
+                className='min-h-32'
+                description={getServerErrorMessage(pluginsQuery.error)}
+                onRetry={() => void pluginsQuery.refetch()}
+              />
+            )}
+            {groupsQuery.isError && (
+              <ErrorState
+                className='min-h-32'
+                description={getServerErrorMessage(groupsQuery.error)}
+                onRetry={() => void groupsQuery.refetch()}
+              />
+            )}
+            {modelsQuery.isError && (
+              <ErrorState
+                className='min-h-32'
+                description={getServerErrorMessage(modelsQuery.error)}
+                onRetry={() => void modelsQuery.refetch()}
+              />
+            )}
             {content}
           </div>
         </SectionPageLayout.Content>

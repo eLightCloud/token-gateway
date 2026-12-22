@@ -5,7 +5,13 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { test, expect } from 'vitest'
 
@@ -15,7 +21,7 @@ import { useNotificationStore } from '@/stores/notification-store'
 
 import { EnterpriseHome } from '../components/enterprise-home'
 import { EnterpriseHero } from '../components/enterprise/enterprise-hero'
-import { Reminder, Updates } from '../components/portal/updates'
+import { Reminder, Banner, Updates } from '../components/portal/updates'
 
 test.each([
   { signedIn: false, registration: true, privateSite: false, to: '/sign-up' },
@@ -143,6 +149,23 @@ test('a featured announcement appears once and keeps its detail link alongside t
   )
 })
 
+test('an ordinary announcement is visible in the top banner without requiring a click', () => {
+  render(
+    <Banner
+      item={{
+        id: 30,
+        title: 'Gateway maintenance',
+        summary: 'Maintenance starts at midnight.',
+        content: 'Full maintenance schedule',
+      }}
+    />
+  )
+  const banner = screen.getByRole('link', { name: /Gateway maintenance/ })
+  expect(banner).toHaveAttribute('href', '/announcements/id%3A30')
+  expect(banner).toHaveTextContent('Maintenance starts at midnight.')
+  expect(banner).toHaveTextContent('View details')
+})
+
 test('tool setup and test commands share the model without injecting shell code', async () => {
   const client = new QueryClient()
   client.setQueryData(STATUS_QUERY_KEY, {
@@ -185,7 +208,7 @@ test('tool setup and test commands share the model without injecting shell code'
   expect(container.querySelector('#contact')).toBeNull()
 })
 
-test('one reminder per batch, deferring leaves it unread, later announcements still appear', async ({
+test('popup announcements open automatically in one navigable dialog and defer without marking them read', async ({
   onTestFinished,
 }) => {
   Object.defineProperty(Element.prototype, 'getAnimations', {
@@ -202,25 +225,48 @@ test('one reminder per batch, deferring leaves it unread, later announcements st
   const user = userEvent.setup()
   const first = {
     id: 22,
-    content: 'First',
+    content: 'First release details',
+    summary: 'A concise release summary',
+    extra: 'Available to every workspace',
     title: 'First release',
     popup: true,
     featured: true,
+    cover: '/release-cover.png',
   }
-  const second = { ...first, id: 23, title: 'Next release' }
+  const second = { ...first, id: 23, title: 'Next release', summary: '' }
   const third = { ...first, id: 24, title: 'Later release' }
   useNotificationStore.setState({
     readAnnouncementKeys: [],
     shownReminderKeys: [],
   })
   const view = render(<Reminder items={[first, second]} />)
-  expect(await screen.findByRole('dialog')).toHaveTextContent('First release')
+
+  const dialog = await screen.findByRole('dialog', { name: 'First release' })
+  expect(dialog).toHaveTextContent('Important announcement')
+  expect(dialog).toHaveTextContent('A concise release summary')
+  expect(dialog).toHaveTextContent('Available to every workspace')
+  expect(within(dialog).queryByRole('heading', { name: 'Content' })).toBeNull()
+  expect(screen.getAllByRole('dialog')).toHaveLength(1)
+
+  await user.click(screen.getByRole('button', { name: 'Next announcement' }))
+  expect(screen.getByRole('dialog', { name: 'Next release' })).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Next announcement' })
+  ).toBeDisabled()
+  await user.click(
+    screen.getByRole('button', { name: 'Previous announcement' })
+  )
+  expect(screen.getByRole('dialog', { name: 'First release' })).toBeVisible()
+
   await user.click(screen.getByRole('button', { name: 'Read later' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(useNotificationStore.getState().readAnnouncementKeys).toEqual([])
+
   view.rerender(<Reminder items={[third, first, second]} />)
-  expect(await screen.findByRole('dialog')).toHaveTextContent('Later release')
-  expect(screen.getByRole('button', { name: 'View details' })).toHaveAttribute(
+  expect(
+    await screen.findByRole('dialog', { name: 'Later release' })
+  ).toBeVisible()
+  expect(screen.getByRole('link', { name: 'View details' })).toHaveAttribute(
     'href',
     '/announcements/id%3A24'
   )

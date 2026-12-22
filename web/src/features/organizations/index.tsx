@@ -44,22 +44,17 @@ import { BillingFilterPanel } from '@/components/billing/billing-filter-panel'
 import { BillingPeriodControls } from '@/components/billing/billing-period-controls'
 import { formatHistoricalCNY } from '@/components/billing/historical-billing'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { StaticDataTable } from '@/components/data-table/static/static-data-table'
+import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
-import { SectionPageLayout } from '@/components/layout'
+import { Main, SectionPageLayout } from '@/components/layout'
+import { CursorPagination } from '@/components/lighting/cursor-pagination'
 import { ListContext } from '@/components/lighting/list-context'
+import { ListHeading } from '@/components/lighting/list-heading'
 import { PageTitle } from '@/components/lighting/page-title'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import {
   Empty,
   EmptyContent,
@@ -83,6 +78,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { TitledCard } from '@/components/ui/titled-card'
 import type { BillingExportReport } from '@/features/billing-export/report-export-button'
 import { RealtimePricingEditor } from '@/features/realtime-pricing/editor'
 import { toIntlLocale } from '@/i18n/languages'
@@ -370,18 +366,23 @@ function Panel({
   className?: string
 }) {
   return (
-    <section className={cn('rounded-lg border bg-background', className)}>
-      <div className='flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center sm:justify-between'>
-        <div className='min-w-0'>
-          <h2 className='truncate text-base font-medium'>{title}</h2>
-          {description ? (
-            <p className='text-muted-foreground mt-1 text-sm'>{description}</p>
-          ) : null}
-        </div>
-        {actions ? <div className='flex shrink-0 gap-2'>{actions}</div> : null}
-      </div>
-      <div className='p-4'>{children}</div>
-    </section>
+    <TitledCard
+      title={<h2 className='truncate text-base font-medium'>{title}</h2>}
+      description={description}
+      action={
+        actions ? (
+          <div className='flex shrink-0 gap-2'>{actions}</div>
+        ) : undefined
+      }
+      className={className}
+      headerClassName='p-4 sm:p-4'
+      contentClassName='p-4'
+      titleClassName='sm:text-base'
+      descriptionClassName='mt-1 text-sm'
+      disableHoverEffect
+    >
+      {children}
+    </TitledCard>
   )
 }
 
@@ -393,26 +394,6 @@ function OrgSectionTitle({ title, name }: { title: string; name: string }) {
         {name}
       </span>
     </span>
-  )
-}
-
-function PageHeader({
-  title,
-  description,
-  actions,
-}: {
-  title: string
-  description: string
-  actions?: React.ReactNode
-}) {
-  return (
-    <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-      <div className='min-w-0'>
-        <PageTitle>{title}</PageTitle>
-        <p className='text-muted-foreground mt-1 text-sm'>{description}</p>
-      </div>
-      {actions ? <div className='flex shrink-0 gap-2'>{actions}</div> : null}
-    </div>
   )
 }
 
@@ -454,6 +435,18 @@ function AccessDeniedState() {
         </EmptyHeader>
       </Empty>
     </div>
+  )
+}
+
+function OrganizationStatePage(props: {
+  title: string
+  children: React.ReactNode
+}) {
+  return (
+    <SectionPageLayout>
+      <SectionPageLayout.Title>{props.title}</SectionPageLayout.Title>
+      <SectionPageLayout.Content>{props.children}</SectionPageLayout.Content>
+    </SectionPageLayout>
   )
 }
 
@@ -1189,26 +1182,15 @@ function CursorPager(props: {
   onPrev: () => void
   onNext: () => void
 }) {
-  const { t } = useTranslation()
   return (
-    <div className='flex items-center justify-end gap-3 pt-3'>
-      <Button
-        variant='outline'
-        size='sm'
-        disabled={!props.canGoBack || props.isFetching}
-        onClick={props.onPrev}
-      >
-        {t('Previous')}
-      </Button>
-      <Button
-        variant='outline'
-        size='sm'
-        disabled={!props.hasMore || props.isFetching}
-        onClick={props.onNext}
-      >
-        {t('Next')}
-      </Button>
-    </div>
+    <CursorPagination
+      canGoBack={props.canGoBack}
+      canGoNext={props.hasMore}
+      busy={props.isFetching}
+      onPrevious={props.onPrev}
+      onNext={props.onNext}
+      className='pt-3'
+    />
   )
 }
 
@@ -1240,27 +1222,14 @@ function Pager({
   const { t } = useTranslation()
   const pageCount = Math.max(1, Math.ceil(total / pageSize))
   return (
-    <div className='flex items-center justify-end gap-3 pt-3'>
-      <div className='text-muted-foreground text-sm'>
-        {t('Page')} {page} / {pageCount}
-      </div>
-      <Button
-        variant='outline'
-        size='sm'
-        disabled={page <= 1}
-        onClick={() => onPageChange(page - 1)}
-      >
-        {t('Previous')}
-      </Button>
-      <Button
-        variant='outline'
-        size='sm'
-        disabled={page >= pageCount}
-        onClick={() => onPageChange(page + 1)}
-      >
-        {t('Next')}
-      </Button>
-    </div>
+    <CursorPagination
+      canGoBack={page > 1}
+      canGoNext={page < pageCount}
+      onPrevious={() => onPageChange(page - 1)}
+      onNext={() => onPageChange(page + 1)}
+      status={`${t('Page')} ${page} / ${pageCount}`}
+      className='pt-3'
+    />
   )
 }
 
@@ -1315,10 +1284,10 @@ function UserSearchPicker({
       ) : null}
       <div className='max-h-56 overflow-auto rounded-lg border'>
         {users.map((user) => (
-          <button
+          <Button
             key={user.id}
-            type='button'
-            className='hover:bg-muted flex w-full items-center justify-between gap-3 border-b p-3 text-left text-sm last:border-0'
+            variant='ghost'
+            className='h-auto w-full justify-between rounded-none border-b p-3 text-left text-sm last:border-0'
             onClick={() => onSelect(user)}
           >
             <span className='min-w-0'>
@@ -1332,7 +1301,7 @@ function UserSearchPicker({
             {selectedUser?.id === user.id ? (
               <Badge>{t('Selected')}</Badge>
             ) : null}
-          </button>
+          </Button>
         ))}
         {usersQuery.isError ? (
           <div role='alert' className='p-4 text-center text-sm'>
@@ -1368,14 +1337,23 @@ function MemberDialog({
   const [role, setRole] = useState<OrganizationRole>('member')
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-lg'>
-        <DialogHeader>
-          <DialogTitle>{t('Add organization member')}</DialogTitle>
-          <DialogDescription>
-            {t('Search a user and choose an organization role.')}
-          </DialogDescription>
-        </DialogHeader>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('Add organization member')}
+      description={t('Search a user and choose an organization role.')}
+      contentClassName='sm:max-w-lg'
+      footer={
+        <Button
+          disabled={!selectedUser || isPending}
+          onClick={() => selectedUser && onSubmit(selectedUser.id, role)}
+        >
+          <UserPlus />
+          {t('Add member')}
+        </Button>
+      }
+    >
+      <div className='space-y-3'>
         <UserSearchPicker
           selectedUser={selectedUser}
           onSelect={setSelectedUser}
@@ -1392,16 +1370,7 @@ function MemberDialog({
             </NativeSelectOption>
           ))}
         </NativeSelect>
-        <DialogFooter>
-          <Button
-            disabled={!selectedUser || isPending}
-            onClick={() => selectedUser && onSubmit(selectedUser.id, role)}
-          >
-            <UserPlus />
-            {t('Add member')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+      </div>
     </Dialog>
   )
 }
@@ -1426,50 +1395,44 @@ function SettingsDialog({
   const [status, setStatus] = useState(String(organization.status))
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t('Organization settings')}</DialogTitle>
-          <DialogDescription>
-            {t('Update the organization name and status.')}
-          </DialogDescription>
-        </DialogHeader>
-        <div className='space-y-3'>
-          <Input
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-          {canEditStatus ? (
-            <NativeSelect
-              className='w-full'
-              value={status}
-              onChange={(event) => setStatus(event.target.value)}
-            >
-              <NativeSelectOption value={String(ORGANIZATION_STATUS_ENABLED)}>
-                {t('Active')}
-              </NativeSelectOption>
-              <NativeSelectOption value={String(ORGANIZATION_STATUS_DISABLED)}>
-                {t('Suspended')}
-              </NativeSelectOption>
-            </NativeSelect>
-          ) : null}
-        </div>
-        <DialogFooter>
-          <Button
-            disabled={!name.trim() || isPending}
-            onClick={() =>
-              onSubmit({
-                name: name.trim(),
-                status: canEditStatus
-                  ? (Number(status) as OrganizationStatus)
-                  : undefined,
-              })
-            }
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('Organization settings')}
+      description={t('Update the organization name and status.')}
+      footer={
+        <Button
+          disabled={!name.trim() || isPending}
+          onClick={() =>
+            onSubmit({
+              name: name.trim(),
+              status: canEditStatus
+                ? (Number(status) as OrganizationStatus)
+                : undefined,
+            })
+          }
+        >
+          {t('Save')}
+        </Button>
+      }
+    >
+      <div className='space-y-3'>
+        <Input value={name} onChange={(event) => setName(event.target.value)} />
+        {canEditStatus ? (
+          <NativeSelect
+            className='w-full'
+            value={status}
+            onChange={(event) => setStatus(event.target.value)}
           >
-            {t('Save')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+            <NativeSelectOption value={String(ORGANIZATION_STATUS_ENABLED)}>
+              {t('Active')}
+            </NativeSelectOption>
+            <NativeSelectOption value={String(ORGANIZATION_STATUS_DISABLED)}>
+              {t('Suspended')}
+            </NativeSelectOption>
+          </NativeSelect>
+        ) : null}
+      </div>
     </Dialog>
   )
 }
@@ -1554,72 +1517,16 @@ function BillingStartAdjustDialog({
   const canApply = Boolean(preview) && previewMatches && !conflict
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-lg'>
-        <DialogHeader>
-          <DialogTitle>{t('Adjust billing start')}</DialogTitle>
-          <DialogDescription>
-            {t(
-              'This only affects organization reports, not personal wallet or completed charges.'
-            )}
-          </DialogDescription>
-        </DialogHeader>
-        <div className='space-y-3'>
-          <FieldLabel
-            label={`${t('Candidate billing start')} (${t('Beijing Time')})`}
-          >
-            <Input
-              type='date'
-              value={candidateDate}
-              max={unixTimestampToBeijingDateInput(member?.joined_at || 0)}
-              onChange={(event) => {
-                setCandidateDate(event.target.value)
-                setPreview(null)
-              }}
-            />
-          </FieldLabel>
-          {preview ? (
-            <div className='bg-muted/30 space-y-1.5 rounded-md p-3 text-sm'>
-              <div className='flex justify-between gap-4'>
-                <span className='text-muted-foreground'>
-                  {t('Added requests')}
-                </span>
-                <span>{preview.added_request_count}</span>
-              </div>
-              <div className='flex justify-between gap-4'>
-                <span className='text-muted-foreground'>
-                  {t('Added quota')}
-                </span>
-                <span>{preview.added_quota}</span>
-              </div>
-              {preview.earliest_log_at ? (
-                <div className='flex justify-between gap-4'>
-                  <span className='text-muted-foreground'>
-                    {`${t('Log range')} (${t('Beijing Time')})`}
-                  </span>
-                  <span className='whitespace-nowrap'>
-                    {formatTimestampInBeijingTime(preview.earliest_log_at)} ~{' '}
-                    {formatTimestampInBeijingTime(preview.latest_log_at)}
-                  </span>
-                </div>
-              ) : null}
-              {preview.earliest_retained_at ? (
-                <div className='flex justify-between gap-4'>
-                  <span className='text-muted-foreground'>
-                    {`${t('Earliest retained log')} (${t('Beijing Time')})`}
-                  </span>
-                  <span>
-                    {formatTimestampInBeijingTime(preview.earliest_retained_at)}
-                  </span>
-                </div>
-              ) : null}
-              {conflict ? (
-                <div className='text-destructive'>{t('Window conflict')}</div>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-        <DialogFooter>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('Adjust billing start')}
+      description={t(
+        'This only affects organization reports, not personal wallet or completed charges.'
+      )}
+      contentClassName='sm:max-w-lg'
+      footer={
+        <>
           <Button
             variant='outline'
             disabled={
@@ -1652,8 +1559,62 @@ function BillingStartAdjustDialog({
           >
             {t('Apply')}
           </Button>
-        </DialogFooter>
-      </DialogContent>
+        </>
+      }
+    >
+      <div className='space-y-3'>
+        <FieldLabel
+          label={`${t('Candidate billing start')} (${t('Beijing Time')})`}
+        >
+          <Input
+            type='date'
+            value={candidateDate}
+            max={unixTimestampToBeijingDateInput(member?.joined_at || 0)}
+            onChange={(event) => {
+              setCandidateDate(event.target.value)
+              setPreview(null)
+            }}
+          />
+        </FieldLabel>
+        {preview ? (
+          <div className='bg-muted/30 space-y-1.5 rounded-md p-3 text-sm'>
+            <div className='flex justify-between gap-4'>
+              <span className='text-muted-foreground'>
+                {t('Added requests')}
+              </span>
+              <span>{preview.added_request_count}</span>
+            </div>
+            <div className='flex justify-between gap-4'>
+              <span className='text-muted-foreground'>{t('Added quota')}</span>
+              <span>{preview.added_quota}</span>
+            </div>
+            {preview.earliest_log_at ? (
+              <div className='flex justify-between gap-4'>
+                <span className='text-muted-foreground'>
+                  {`${t('Log range')} (${t('Beijing Time')})`}
+                </span>
+                <span className='whitespace-nowrap'>
+                  {formatTimestampInBeijingTime(preview.earliest_log_at)} ~{' '}
+                  {formatTimestampInBeijingTime(preview.latest_log_at)}
+                </span>
+              </div>
+            ) : null}
+            {preview.earliest_retained_at ? (
+              <div className='flex justify-between gap-4'>
+                <span className='text-muted-foreground'>
+                  {`${t('Earliest retained log')} (${t('Beijing Time')})`}
+                </span>
+                <span>
+                  {formatTimestampInBeijingTime(preview.earliest_retained_at)}
+                </span>
+              </div>
+            ) : null}
+            {conflict ? (
+              <div className='text-destructive'>{t('Window conflict')}</div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </Dialog>
   )
 }
@@ -1803,9 +1764,41 @@ export function OrganizationUsagePage() {
   const canViewChannels = canViewOrganizationBillingChannels(role)
   const usageSnapshot = usageSnapshotQuery.data?.data
 
-  if (contextQuery.isLoading) return <LoadingBlock label={t('Loading...')} />
-  if (!self) return <OrganizationEmptyState />
-  if (!canViewBilling(role)) return <AccessDeniedState />
+  if (contextQuery.isLoading) {
+    return (
+      <OrganizationStatePage title={t('Organization billing')}>
+        <LoadingBlock label={t('Loading...')} />
+      </OrganizationStatePage>
+    )
+  }
+  if (contextQuery.isError || contextQuery.data?.success === false) {
+    return (
+      <OrganizationStatePage title={t('Organization billing')}>
+        <ErrorState
+          description={
+            contextQuery.error?.message ||
+            contextQuery.data?.message ||
+            t('Failed to load')
+          }
+          onRetry={() => void contextQuery.refetch()}
+        />
+      </OrganizationStatePage>
+    )
+  }
+  if (!self) {
+    return (
+      <OrganizationStatePage title={t('Organization billing')}>
+        <OrganizationEmptyState />
+      </OrganizationStatePage>
+    )
+  }
+  if (!canViewBilling(role)) {
+    return (
+      <OrganizationStatePage title={t('Organization billing')}>
+        <AccessDeniedState />
+      </OrganizationStatePage>
+    )
+  }
 
   return (
     <SectionPageLayout>
@@ -1956,9 +1949,41 @@ export function OrganizationMembersPage() {
     },
   })
 
-  if (contextQuery.isLoading) return <LoadingBlock label={t('Loading...')} />
-  if (!self) return <OrganizationEmptyState />
-  if (!canManageMembers(role)) return <AccessDeniedState />
+  if (contextQuery.isLoading) {
+    return (
+      <OrganizationStatePage title={t('Organization members')}>
+        <LoadingBlock label={t('Loading...')} />
+      </OrganizationStatePage>
+    )
+  }
+  if (contextQuery.isError || contextQuery.data?.success === false) {
+    return (
+      <OrganizationStatePage title={t('Organization members')}>
+        <ErrorState
+          description={
+            contextQuery.error?.message ||
+            contextQuery.data?.message ||
+            t('Failed to load')
+          }
+          onRetry={() => void contextQuery.refetch()}
+        />
+      </OrganizationStatePage>
+    )
+  }
+  if (!self) {
+    return (
+      <OrganizationStatePage title={t('Organization members')}>
+        <OrganizationEmptyState />
+      </OrganizationStatePage>
+    )
+  }
+  if (!canManageMembers(role)) {
+    return (
+      <OrganizationStatePage title={t('Organization members')}>
+        <AccessDeniedState />
+      </OrganizationStatePage>
+    )
+  }
 
   return (
     <SectionPageLayout>
@@ -2000,20 +2025,33 @@ export function OrganizationMembersPage() {
               </NativeSelect>
             }
           >
-            <MembersTable
-              members={membersQuery.data?.data}
-              currentRole={role}
-              isMutating={
-                addMutation.isPending ||
-                roleMutation.isPending ||
-                removeMutation.isPending
-              }
-              onRoleChange={(userId, memberRole) =>
-                roleMutation.mutate({ userId, memberRole })
-              }
-              onRemove={setRemovingMember}
-              onAdjustBillingStart={setAdjustingMember}
-            />
+            {membersQuery.isPending && <LoadingState />}
+            {(membersQuery.isError || membersQuery.data?.success === false) && (
+              <ErrorState
+                description={
+                  membersQuery.error?.message ||
+                  membersQuery.data?.message ||
+                  t('Failed to load')
+                }
+                onRetry={() => void membersQuery.refetch()}
+              />
+            )}
+            {membersQuery.isSuccess && membersQuery.data?.success !== false && (
+              <MembersTable
+                members={membersQuery.data?.data}
+                currentRole={role}
+                isMutating={
+                  addMutation.isPending ||
+                  roleMutation.isPending ||
+                  removeMutation.isPending
+                }
+                onRoleChange={(userId, memberRole) =>
+                  roleMutation.mutate({ userId, memberRole })
+                }
+                onRemove={setRemovingMember}
+                onAdjustBillingStart={setAdjustingMember}
+              />
+            )}
           </Panel>
           <MemberDialog
             open={memberDialogOpen}
@@ -2074,9 +2112,41 @@ export function OrganizationLogsPage() {
     setLogsCursorStack,
   } = usage
 
-  if (contextQuery.isLoading) return <LoadingBlock label={t('Loading...')} />
-  if (!self) return <OrganizationEmptyState />
-  if (!canViewBilling(role)) return <AccessDeniedState />
+  if (contextQuery.isLoading) {
+    return (
+      <OrganizationStatePage title={t('Organization billing logs')}>
+        <LoadingBlock label={t('Loading...')} />
+      </OrganizationStatePage>
+    )
+  }
+  if (contextQuery.isError || contextQuery.data?.success === false) {
+    return (
+      <OrganizationStatePage title={t('Organization billing logs')}>
+        <ErrorState
+          description={
+            contextQuery.error?.message ||
+            contextQuery.data?.message ||
+            t('Failed to load')
+          }
+          onRetry={() => void contextQuery.refetch()}
+        />
+      </OrganizationStatePage>
+    )
+  }
+  if (!self) {
+    return (
+      <OrganizationStatePage title={t('Organization billing logs')}>
+        <OrganizationEmptyState />
+      </OrganizationStatePage>
+    )
+  }
+  if (!canViewBilling(role)) {
+    return (
+      <OrganizationStatePage title={t('Organization billing logs')}>
+        <AccessDeniedState />
+      </OrganizationStatePage>
+    )
+  }
 
   const logsData = logsQuery.data?.data
 
@@ -2124,12 +2194,14 @@ export function OrganizationLogsPage() {
             }
           />
           <Panel title={t('Billing logs')}>
-            {logsQuery.error ? (
+            {logsQuery.isPending && <LoadingState />}
+            {logsQuery.isError ? (
               <ErrorState
                 description={logsQuery.error.message}
                 onRetry={usage.retry}
               />
-            ) : (
+            ) : null}
+            {logsQuery.isSuccess && (
               <UsageLogCursorTable
                 rows={logsData?.items}
                 previewTruncated={logsData?.preview_truncated}
@@ -2171,27 +2243,21 @@ function CreateOrganizationDialog({
   const [name, setName] = useState('')
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-lg'>
-        <DialogHeader>
-          <DialogTitle>{t('Create organization')}</DialogTitle>
-          <DialogDescription>
-            {t('Create an organization first, then add members later.')}
-          </DialogDescription>
-        </DialogHeader>
-        <FieldLabel label={t('Organization name')}>
-          <Input
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder={t('Organization name')}
-          />
-        </FieldLabel>
-        <DialogFooter>
-          <DialogClose
-            render={<Button variant='outline' disabled={isPending} />}
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('Create organization')}
+      description={t('Create an organization first, then add members later.')}
+      contentClassName='sm:max-w-lg'
+      footer={
+        <>
+          <Button
+            variant='outline'
+            disabled={isPending}
+            onClick={() => onOpenChange(false)}
           >
             {t('Cancel')}
-          </DialogClose>
+          </Button>
           <Button
             disabled={!name.trim() || isPending}
             onClick={() => onSubmit(name.trim())}
@@ -2199,8 +2265,16 @@ function CreateOrganizationDialog({
             <Plus />
             {t('Create')}
           </Button>
-        </DialogFooter>
-      </DialogContent>
+        </>
+      }
+    >
+      <FieldLabel label={t('Organization name')}>
+        <Input
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder={t('Organization name')}
+        />
+      </FieldLabel>
     </Dialog>
   )
 }
@@ -2237,159 +2311,164 @@ export function AdminOrganizationsPage() {
   const pageData = organizationsQuery.data?.data
 
   return (
-    <main className='lighting-directory flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto'>
-      <PageHeader
-        title={t('Organization management')}
-        description={t('Manage organizations, owners, members, and billing.')}
-        actions={
-          <Button onClick={() => setCreateOpen(true)}>
-            <Plus />
-            {t('Create organization')}
-          </Button>
-        }
-      />
-      <ListContext area='organizations' />
-      <div
-        data-slot='table-filters'
-        className='grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[minmax(0,1fr)_180px_auto]'
-      >
-        <Input
-          type='search'
-          aria-label={t('Search organizations')}
-          className='col-span-full sm:col-auto'
-          value={keyword}
-          onChange={(event) => {
-            setKeyword(event.target.value)
-            setPage(1)
-          }}
-          placeholder={t('Search organizations')}
-        />
-        <NativeSelect
-          className='w-full'
-          aria-label={t('Status')}
-          value={status}
-          onChange={(event) => {
-            setStatus(event.target.value)
-            setPage(1)
-          }}
-        >
-          <NativeSelectOption value=''>{t('All statuses')}</NativeSelectOption>
-          <NativeSelectOption value={String(ORGANIZATION_STATUS_ENABLED)}>
-            {t('Active')}
-          </NativeSelectOption>
-          <NativeSelectOption value={String(ORGANIZATION_STATUS_DISABLED)}>
-            {t('Suspended')}
-          </NativeSelectOption>
-        </NativeSelect>
-        <Button
-          variant='outline'
-          size='icon'
-          disabled={organizationsQuery.isFetching}
-          onClick={() => void organizationsQuery.refetch()}
-        >
-          <RefreshCw />
-          <span className='sr-only'>{t('Refresh')}</span>
+    <SectionPageLayout>
+      <SectionPageLayout.Title>
+        {t('Organization management')}
+      </SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <Button onClick={() => setCreateOpen(true)}>
+          <Plus />
+          {t('Create organization')}
         </Button>
-      </div>
-      <Panel
-        className='organization-list'
-        title={t('Organization list')}
-        actions={
-          <OrganizationListSummary
-            rows={pageData?.items ?? []}
-            total={pageData?.total}
-          />
-        }
-      >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t('Name')}</TableHead>
-              <TableHead>{t('Status')}</TableHead>
-              <TableHead>{t('Updated at')}</TableHead>
-              <TableHead className='text-right'>{t('Actions')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {(pageData?.items ?? []).map((organization) => (
-              <TableRow key={organization.id}>
-                <TableCell>
-                  <div className='flex items-center gap-3'>
-                    <EntityAvatar name={organization.name} size='sm' />
-                    <div className='min-w-0'>
-                      <div className='truncate font-medium'>
-                        {organization.name}
+      </SectionPageLayout.Actions>
+      <SectionPageLayout.Content>
+        <div className='space-y-4'>
+          <ListContext area='organizations' />
+          <div
+            data-slot='table-filters'
+            className='grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[minmax(0,1fr)_180px_auto]'
+          >
+            <Input
+              type='search'
+              aria-label={t('Search organizations')}
+              className='col-span-full sm:col-auto'
+              value={keyword}
+              onChange={(event) => {
+                setKeyword(event.target.value)
+                setPage(1)
+              }}
+              placeholder={t('Search organizations')}
+            />
+            <NativeSelect
+              className='w-full'
+              aria-label={t('Status')}
+              value={status}
+              onChange={(event) => {
+                setStatus(event.target.value)
+                setPage(1)
+              }}
+            >
+              <NativeSelectOption value=''>
+                {t('All statuses')}
+              </NativeSelectOption>
+              <NativeSelectOption value={String(ORGANIZATION_STATUS_ENABLED)}>
+                {t('Active')}
+              </NativeSelectOption>
+              <NativeSelectOption value={String(ORGANIZATION_STATUS_DISABLED)}>
+                {t('Suspended')}
+              </NativeSelectOption>
+            </NativeSelect>
+            <Button
+              variant='outline'
+              size='icon'
+              disabled={organizationsQuery.isFetching}
+              onClick={() => void organizationsQuery.refetch()}
+            >
+              <RefreshCw />
+              <span className='sr-only'>{t('Refresh')}</span>
+            </Button>
+          </div>
+          <section className='organization-list partner-list'>
+            <ListHeading
+              title={t('Organization list')}
+              summary={
+                <OrganizationListSummary
+                  rows={pageData?.items ?? []}
+                  total={pageData?.total}
+                />
+              }
+            />
+            <StaticDataTable>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('Name')}</TableHead>
+                  <TableHead>{t('Status')}</TableHead>
+                  <TableHead>{t('Updated at')}</TableHead>
+                  <TableHead className='text-right'>{t('Actions')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(pageData?.items ?? []).map((organization) => (
+                  <TableRow key={organization.id}>
+                    <TableCell>
+                      <div className='flex items-center gap-3'>
+                        <EntityAvatar name={organization.name} size='sm' />
+                        <div className='min-w-0'>
+                          <div className='truncate font-medium'>
+                            {organization.name}
+                          </div>
+                          <div className='text-muted-foreground text-xs'>
+                            ID {organization.id}
+                          </div>
+                        </div>
                       </div>
-                      <div className='text-muted-foreground text-xs'>
-                        ID {organization.id}
-                      </div>
-                    </div>
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <DotBadge tone={orgStatusTone(organization.status)}>
-                    {statusLabel(organization.status, t)}
-                  </DotBadge>
-                </TableCell>
-                <TableCell>
-                  {formatTimestampToDate(organization.updated_at)}
-                </TableCell>
-                <TableCell className='text-right'>
-                  <Button
-                    variant='outline'
-                    size='sm'
-                    nativeButton={false}
-                    render={
-                      <Link
-                        to='/admin/organizations/$id'
-                        params={{ id: String(organization.id) }}
+                    </TableCell>
+                    <TableCell>
+                      <DotBadge tone={orgStatusTone(organization.status)}>
+                        {statusLabel(organization.status, t)}
+                      </DotBadge>
+                    </TableCell>
+                    <TableCell>
+                      {formatTimestampToDate(organization.updated_at)}
+                    </TableCell>
+                    <TableCell className='text-right'>
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        nativeButton={false}
+                        render={
+                          <Link
+                            to='/admin/organizations/$id'
+                            params={{ id: String(organization.id) }}
+                          />
+                        }
+                      >
+                        {t('Manage')}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {organizationsQuery.isLoading && (
+                  <TableRow>
+                    <TableCell colSpan={4}>
+                      <LoadingState />
+                    </TableCell>
+                  </TableRow>
+                )}
+                {organizationsQuery.isError && (
+                  <TableRow>
+                    <TableCell colSpan={4}>
+                      <ErrorState
+                        className='min-h-36'
+                        title={t('Could not load organizations')}
+                        onRetry={() => void organizationsQuery.refetch()}
                       />
-                    }
-                  >
-                    {t('Manage')}
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-            {organizationsQuery.isLoading && (
-              <TableRow>
-                <TableCell colSpan={4}>
-                  <LoadingState />
-                </TableCell>
-              </TableRow>
+                    </TableCell>
+                  </TableRow>
+                )}
+                {organizationsQuery.isSuccess && !pageData?.items?.length ? (
+                  <EmptyTableRow colSpan={4} />
+                ) : null}
+              </TableBody>
+            </StaticDataTable>
+            {pageData && (
+              <Pager
+                page={pageData.page ?? page}
+                total={pageData.total ?? 0}
+                pageSize={pageData.page_size ?? 20}
+                onPageChange={setPage}
+              />
             )}
-            {organizationsQuery.isError && (
-              <TableRow>
-                <TableCell colSpan={4}>
-                  <ErrorState
-                    className='min-h-36'
-                    title={t('Could not load organizations')}
-                    onRetry={() => void organizationsQuery.refetch()}
-                  />
-                </TableCell>
-              </TableRow>
-            )}
-            {organizationsQuery.isSuccess && !pageData?.items?.length ? (
-              <EmptyTableRow colSpan={4} />
-            ) : null}
-          </TableBody>
-        </Table>
-        {pageData && (
-          <Pager
-            page={pageData.page ?? page}
-            total={pageData.total ?? 0}
-            pageSize={pageData.page_size ?? 20}
-            onPageChange={setPage}
+          </section>
+          <CreateOrganizationDialog
+            open={createOpen}
+            onOpenChange={setCreateOpen}
+            isPending={createMutation.isPending}
+            onSubmit={(name) => createMutation.mutate(name)}
           />
-        )}
-      </Panel>
-      <CreateOrganizationDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        isPending={createMutation.isPending}
-        onSubmit={(name) => createMutation.mutate(name)}
-      />
-    </main>
+        </div>
+      </SectionPageLayout.Content>
+    </SectionPageLayout>
   )
 }
 
@@ -2510,14 +2589,36 @@ function AdminOrganizationDetailView({ id, directoryPath }: DetailProps) {
   const logsData = logsQuery.data?.data
 
   if (organizationQuery.isLoading) {
-    return <LoadingBlock label={t('Loading...')} />
+    return (
+      <OrganizationStatePage title={t('Organization management')}>
+        <LoadingBlock label={t('Loading...')} />
+      </OrganizationStatePage>
+    )
+  }
+  if (organizationQuery.isError || organizationQuery.data?.success === false) {
+    return (
+      <OrganizationStatePage title={t('Organization management')}>
+        <ErrorState
+          description={
+            organizationQuery.error?.message ||
+            organizationQuery.data?.message ||
+            t('Failed to load')
+          }
+          onRetry={() => void organizationQuery.refetch()}
+        />
+      </OrganizationStatePage>
+    )
   }
   if (!organization) {
-    return <OrganizationEmptyState />
+    return (
+      <OrganizationStatePage title={t('Organization management')}>
+        <OrganizationEmptyState />
+      </OrganizationStatePage>
+    )
   }
 
   return (
-    <div className='lighting-directory flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto'>
+    <Main className='lighting-directory flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto'>
       <header className='border-b'>
         {directoryPath && (
           <Button
@@ -2613,20 +2714,33 @@ function AdminOrganizationDetailView({ id, directoryPath }: DetailProps) {
             </div>
           </div>
           <div className='[&_[data-slot=table-header]]:bg-muted/20 [&_[data-slot=table-body]>tr]:h-20 [&_[data-slot=table-cell]]:px-5 [&_[data-slot=table-head]]:h-12 [&_[data-slot=table-head]]:px-5'>
-            <MembersTable
-              members={membersQuery.data?.data}
-              currentRole='admin'
-              isMutating={
-                addMutation.isPending ||
-                roleMutation.isPending ||
-                removeMutation.isPending
-              }
-              onRoleChange={(userId, memberRole) =>
-                roleMutation.mutate({ userId, memberRole })
-              }
-              onRemove={setRemovingMember}
-              onAdjustBillingStart={setAdjustingMember}
-            />
+            {membersQuery.isPending && <LoadingState />}
+            {(membersQuery.isError || membersQuery.data?.success === false) && (
+              <ErrorState
+                description={
+                  membersQuery.error?.message ||
+                  membersQuery.data?.message ||
+                  t('Failed to load')
+                }
+                onRetry={() => void membersQuery.refetch()}
+              />
+            )}
+            {membersQuery.isSuccess && membersQuery.data?.success !== false && (
+              <MembersTable
+                members={membersQuery.data?.data}
+                currentRole='admin'
+                isMutating={
+                  addMutation.isPending ||
+                  roleMutation.isPending ||
+                  removeMutation.isPending
+                }
+                onRoleChange={(userId, memberRole) =>
+                  roleMutation.mutate({ userId, memberRole })
+                }
+                onRemove={setRemovingMember}
+                onAdjustBillingStart={setAdjustingMember}
+              />
+            )}
           </div>
         </section>
       ) : null}
@@ -2728,12 +2842,14 @@ function AdminOrganizationDetailView({ id, directoryPath }: DetailProps) {
             }
           />
           <Panel title={t('Billing logs')}>
-            {logsQuery.error ? (
+            {logsQuery.isPending && <LoadingState />}
+            {logsQuery.isError ? (
               <ErrorState
                 description={logsQuery.error.message}
                 onRetry={usage.retry}
               />
-            ) : (
+            ) : null}
+            {logsQuery.isSuccess && (
               <UsageLogCursorTable
                 rows={logsData?.items}
                 previewTruncated={logsData?.preview_truncated}
@@ -2796,6 +2912,6 @@ function AdminOrganizationDetailView({ id, directoryPath }: DetailProps) {
           removingMember && removeMutation.mutate(removingMember.user_id)
         }
       />
-    </div>
+    </Main>
   )
 }

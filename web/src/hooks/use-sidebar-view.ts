@@ -60,9 +60,9 @@ export function useSidebarView(rootNavigation = false): ResolvedSidebarView {
   const rootSidebarData = useSidebarData(badges)
   const configFilteredRoot = useSidebarConfig(rootSidebarData.navGroups)
 
+  const role = userRole ?? ROLE.GUEST
+  const isAdmin = role >= ROLE.ADMIN
   const rootNavGroups = useMemo<NavGroup[]>(() => {
-    const role = userRole ?? ROLE.GUEST
-    const isAdmin = role >= ROLE.ADMIN
     return configFilteredRoot
       .filter((group) => (group.id === 'admin' ? isAdmin : true))
       .map((group) => {
@@ -71,9 +71,10 @@ export function useSidebarView(rootNavigation = false): ResolvedSidebarView {
         )
         return items.length === group.items.length ? group : { ...group, items }
       })
-  }, [configFilteredRoot, userRole])
+  }, [configFilteredRoot, role, isAdmin])
 
   const view = resolveSidebarView(pathname)
+  const consoleGroups = consoleNavigation(rootNavGroups, t, isAdmin)
 
   if (
     view &&
@@ -84,12 +85,14 @@ export function useSidebarView(rootNavigation = false): ResolvedSidebarView {
       key: view.id,
       view,
       navGroups: view.getNavGroups(t, badges),
+      rootNavGroups: consoleGroups,
     }
   }
 
   return {
     key: ROOT_VIEW_KEY,
     view: null,
-    navGroups: consoleNavigation(rootNavGroups, t),
+    navGroups: consoleGroups,
+    rootNavGroups: consoleGroups,
   }
 }

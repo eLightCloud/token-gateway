@@ -16,13 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
 interface PanelWrapperProps {
+  id?: string
   title: ReactNode
   description?: ReactNode
   loading?: boolean
@@ -74,7 +75,7 @@ export function PanelWrapper(props: PanelWrapperProps) {
 
   if (props.loading) {
     return (
-      <div className={frameClassName}>
+      <div id={props.id} className={frameClassName}>
         <PanelHeader title={props.title} description={props.description} />
         <div className={cn('p-4 sm:p-5', props.contentClassName)}>
           <Skeleton className={`w-full ${height}`} />
@@ -85,7 +86,7 @@ export function PanelWrapper(props: PanelWrapperProps) {
 
   if (props.empty) {
     return (
-      <div className={frameClassName}>
+      <div id={props.id} className={frameClassName}>
         <PanelHeader title={props.title} description={props.description} />
         <div
           className={cn(

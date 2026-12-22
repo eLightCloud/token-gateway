@@ -71,7 +71,13 @@ export function Gateway({ isAuthenticated }: { isAuthenticated?: boolean }) {
       <nav className='mobile-sections'>
         <HomeSections />
       </nav>
-      <Banner item={items.find((item) => item.featured)} />
+      <Banner
+        item={
+          items.find((item) => item.featured) ??
+          items.find((item) => item.pinned) ??
+          items[0]
+        }
+      />
       <div className='wrap hero'>
         <div>
           <div className='k'>{t('Enterprise AI gateway')}　/　LIGHTING</div>

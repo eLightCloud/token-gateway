@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Button } from '@/components/ui/button'
 import {
   Popover,
   PopoverContent,
@@ -464,9 +465,11 @@ export function useCommonLogsColumns(
                         <Popover>
                           <PopoverTrigger
                             render={
-                              <button
+                              <Button
                                 type='button'
-                                className='text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex size-5 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:ring-2 focus-visible:outline-none'
+                                variant='ghost'
+                                size='icon-xs'
+                                className='text-muted-foreground hover:text-foreground size-5 rounded-full hover:bg-transparent'
                                 aria-label={t('Retry Chain')}
                                 onClick={(e) => e.stopPropagation()}
                               />
@@ -492,9 +495,12 @@ export function useCommonLogsColumns(
                         </Popover>
                       )}
                       {affinity && (
-                        <button
+                        <Button
                           type='button'
-                          className='absolute -top-1 -right-1 leading-none text-amber-500'
+                          variant='ghost'
+                          size='icon-xs'
+                          className='absolute -top-1 -right-1 size-3 p-0 leading-none text-amber-500 hover:bg-transparent'
+                          aria-label={t('Channel Affinity')}
                           onClick={(e) => {
                             e.stopPropagation()
                             setAffinityTarget({
@@ -510,7 +516,7 @@ export function useCommonLogsColumns(
                           }}
                         >
                           <Sparkles className='size-3 fill-current' />
-                        </button>
+                        </Button>
                       )}
                     </div>
                     {log.channel_name && (
@@ -572,9 +578,10 @@ export function useCommonLogsColumns(
             if (!log.username) return null
 
             return (
-              <button
+              <Button
                 type='button'
-                className='flex items-center gap-1.5 text-left'
+                variant='ghost'
+                className='h-auto gap-1.5 p-0 text-left font-normal hover:bg-transparent'
                 onClick={(e) => {
                   e.stopPropagation()
                   setSelectedUserId(log.user_id)
@@ -612,7 +619,7 @@ export function useCommonLogsColumns(
                     )}
                   </Tooltip>
                 </TooltipProvider>
-              </button>
+              </Button>
             )
           },
         }
@@ -890,14 +897,15 @@ export function useCommonLogsColumns(
 
           return (
             <>
-              <button
+              <Button
                 type='button'
-                className='group flex max-w-[200px] items-center gap-1 text-left text-xs'
+                variant='ghost'
+                className='group h-auto max-w-[200px] gap-1 p-0 text-left text-xs font-normal whitespace-normal hover:bg-transparent'
                 onClick={() => setDialogOpen(true)}
                 title={t('Click to view full details')}
               >
                 {detailPreview}
-              </button>
+              </Button>
               <DetailsDialog
                 log={log}
                 isAdmin={isAdmin}

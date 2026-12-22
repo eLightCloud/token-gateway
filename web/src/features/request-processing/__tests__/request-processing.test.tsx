@@ -239,6 +239,35 @@ test('the page shows its title and each instance in order with its scope and plu
   ).not.toBeChecked()
 })
 
+test('an auxiliary group failure keeps instances visible and retries independently', async () => {
+  const user = userEvent.setup()
+  let groupAttempts = 0
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/request_plugin/instances') {
+      return { data: { success: true, data: { instances } } }
+    }
+    if (url === '/api/task_plugin_options') {
+      return { data: { success: true, data: [filterPlugin, taskPlugin] } }
+    }
+    if (url === '/api/group/') {
+      groupAttempts += 1
+      if (groupAttempts === 1) {
+        return { data: { success: false, message: 'Groups unavailable' } }
+      }
+      return { data: { success: true, data: ['default', 'vip', 'svip'] } }
+    }
+    return { data: { success: true, data: ['gpt-4o'] } }
+  })
+  renderInstances()
+
+  expect(await screen.findByText('Groups unavailable')).toBeVisible()
+  expect(screen.getByText('Block secrets')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(groupAttempts).toBe(2))
+  expect(screen.queryByText('Groups unavailable')).toBeNull()
+  expect(screen.getByText('Block secrets')).toBeVisible()
+})
+
 test('moving an instance down saves the whole list in the new order', async () => {
   const put = mockSave()
   const user = userEvent.setup()

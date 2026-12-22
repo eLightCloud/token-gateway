@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { CalendarDays, RefreshCw } from 'lucide-react'
+import { Building2, CalendarDays, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { useBillingDateRange } from '@/components/billing/use-billing-date-range'
@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/card'
 import {
   Empty,
+  EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
@@ -539,7 +540,26 @@ export function OrganizationInvoicePage() {
             className='min-h-80'
           />
         ) : null}
-        {!selfQuery.isLoading && !selfError && self?.member.role !== 'admin' ? (
+        {!selfQuery.isLoading && !selfError && !self ? (
+          <Empty className='min-h-80 border'>
+            <EmptyHeader>
+              <EmptyMedia variant='icon'>
+                <Building2 />
+              </EmptyMedia>
+              <EmptyTitle>{t('No organization')}</EmptyTitle>
+              <EmptyDescription>
+                {t('You are not a member of an organization yet.')}
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              {t('Ask an administrator to add you first.')}
+            </EmptyContent>
+          </Empty>
+        ) : null}
+        {!selfQuery.isLoading &&
+        !selfError &&
+        self &&
+        self.member.role !== 'admin' ? (
           <Empty className='min-h-80'>
             <EmptyHeader>
               <EmptyTitle>{t('Organization admin access required')}</EmptyTitle>

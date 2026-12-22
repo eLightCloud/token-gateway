@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 
 import { DataTablePage, useDataTable } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
+import { ListSummary } from '@/components/lighting/list-summary'
 import { Button } from '@/components/ui/button'
 import { CompactDateTimeRangePicker } from '@/features/usage-logs/components/compact-date-time-range-picker'
 
@@ -112,6 +113,31 @@ export function AssetList(
   }
   return (
     <DataTablePage
+      panelTitle={t('My assets')}
+      summary={
+        <ListSummary
+          rows={assets.data?.items ?? empty}
+          total={assets.data?.total}
+          pending={assets.isLoading}
+          metrics={[
+            {
+              label: t('Active'),
+              tone: 'positive',
+              matches: (asset) => asset.status === 'Active',
+            },
+            {
+              label: t('Processing'),
+              tone: 'info',
+              matches: (asset) => asset.status === 'Processing',
+            },
+            {
+              label: t('Failed'),
+              tone: 'warning',
+              matches: (asset) => asset.status === 'Failed',
+            },
+          ]}
+        />
+      }
       table={table}
       columns={columns}
       isLoading={assets.isLoading}

@@ -83,6 +83,9 @@
     & > .lighting-detail-body {
       padding: 18px var(--lighting-overlay-pad) 30px;
     }
+    & > .lighting-detail-body[data-flush] {
+      padding: 0;
+    }
     & > form [data-slot='form-item']:not(.flex) {
       gap: 5px;
     }

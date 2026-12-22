@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 
+import { CursorPagination } from '@/components/lighting/cursor-pagination'
 import { Button } from '@/components/ui/button'
 import {
   Table,
@@ -266,24 +267,16 @@ export function ChannelBillPagination(props: {
   const { t } = useTranslation()
   if (props.page === 1 && !props.more) return null
   return (
-    <nav aria-label={t('Page')} className='flex justify-end gap-2 p-2'>
-      <Button
-        size='sm'
-        variant='outline'
-        disabled={props.busy || props.page === 1}
-        onClick={() => props.onPage(props.page - 1)}
-      >
-        {t('Previous page')}
-      </Button>
-      <Button
-        size='sm'
-        variant='outline'
-        disabled={props.busy || !props.more}
-        onClick={() => props.onPage(props.page + 1)}
-      >
-        {t('Next page')}
-      </Button>
-    </nav>
+    <CursorPagination
+      className='p-2'
+      canGoBack={props.page > 1}
+      canGoNext={props.more}
+      busy={props.busy}
+      onPrevious={() => props.onPage(props.page - 1)}
+      onNext={() => props.onPage(props.page + 1)}
+      previousLabel={t('Previous page')}
+      nextLabel={t('Next page')}
+    />
   )
 }
 

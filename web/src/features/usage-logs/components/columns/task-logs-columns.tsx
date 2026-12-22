@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Button } from '@/components/ui/button'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatTimestampToDate } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
@@ -53,9 +54,10 @@ function TaskDetailsCell(props: {
   return (
     <>
       <div className='flex max-w-[220px] flex-col items-start gap-1'>
-        <button
+        <Button
           type='button'
-          className='text-foreground inline-flex items-center gap-1 text-xs font-medium hover:underline'
+          variant='ghost'
+          className='text-foreground h-auto gap-1 p-0 text-xs font-medium hover:bg-transparent hover:underline'
           onClick={() => setDialogOpen(true)}
         >
           <HugeiconsIcon
@@ -65,7 +67,7 @@ function TaskDetailsCell(props: {
             aria-hidden='true'
           />
           {t('View details')}
-        </button>
+        </Button>
         {props.log.fail_reason ? (
           <span className='max-w-full truncate text-xs text-red-600 dark:text-red-400'>
             {translateServerText(t, props.log.fail_reason)}
@@ -133,9 +135,10 @@ export function useTaskLogsColumns(
             const displayName = log.username || String(log.user_id || '?')
 
             return (
-              <button
+              <Button
                 type='button'
-                className='flex items-center gap-1.5 text-left'
+                variant='ghost'
+                className='h-auto gap-1.5 p-0 text-left font-normal hover:bg-transparent'
                 onClick={(e) => {
                   e.stopPropagation()
                   setSelectedUserId(log.user_id)
@@ -162,7 +165,7 @@ export function useTaskLogsColumns(
                 <span className='text-muted-foreground truncate text-sm hover:underline'>
                   {sensitiveVisible ? displayName : '••••'}
                 </span>
-              </button>
+              </Button>
             )
           },
         },

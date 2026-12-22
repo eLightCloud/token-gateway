@@ -206,16 +206,18 @@ export function FlowNodeFilterControl(props: FlowNodeFilterControlProps) {
             <span className='truncate'>
               {t(props.stageLabels[option.kind])}: {option.label}
             </span>
-            <button
+            <Button
               type='button'
-              className='hover:bg-muted-foreground/15 flex size-4 shrink-0 items-center justify-center rounded-sm'
+              variant='ghost'
+              size='icon-xs'
+              className='hover:bg-muted-foreground/15 size-4 rounded-sm'
               aria-label={t('Remove node filter')}
               onClick={() =>
                 props.onRemoveNode({ kind: option.kind, id: option.id })
               }
             >
               <X aria-hidden='true' />
-            </button>
+            </Button>
           </Badge>
         ))}
 

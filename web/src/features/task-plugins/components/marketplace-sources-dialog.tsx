@@ -22,17 +22,12 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { Dialog } from '@/components/dialog'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -57,6 +52,7 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<DraftRow[]>([])
+  const [draftLoaded, setDraftLoaded] = useState(false)
   const nextRowId = useRef(0)
   const makeRowId = () => {
     nextRowId.current += 1
@@ -71,10 +67,16 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
   // The dialog edits a local copy so a half-typed row is never pushed to the
   // server; it is re-seeded whenever the dialog opens with fresh server data.
   useEffect(() => {
-    if (props.open && sourcesQuery.data) {
+    if (!props.open) {
+      setDraft([])
+      setDraftLoaded(false)
+      return
+    }
+    if (sourcesQuery.data) {
       setDraft(
         sourcesQuery.data.map((source) => ({ ...source, rowId: makeRowId() }))
       )
+      setDraftLoaded(true)
     }
   }, [props.open, sourcesQuery.data])
 
@@ -100,23 +102,55 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
   const invalidRow = draft.some(
     (row) => !row.name.trim() || !row.index_url.trim()
   )
+  const sourcesReady = sourcesQuery.isSuccess && draftLoaded
+  const editingDisabled = !sourcesReady || saveMutation.isPending
+
+  const saveSources = () => {
+    if (!sourcesReady) return
+    saveMutation.mutate(
+      draft.map((row) => ({
+        name: row.name.trim(),
+        index_url: row.index_url.trim(),
+      }))
+    )
+  }
 
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className='max-w-2xl'>
-        <DialogHeader>
-          <DialogTitle>{t('Marketplace sources')}</DialogTitle>
-          <DialogDescription>
-            {t('The marketplace lists the plugins these sources offer.')}
-          </DialogDescription>
-        </DialogHeader>
-        <div className='space-y-3'>
-          {draft.length === 0 && (
-            <p className='text-muted-foreground text-sm'>
-              {t('No marketplace sources configured.')}
-            </p>
-          )}
-          {draft.map((row, index) => (
+    <Dialog
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      title={t('Marketplace sources')}
+      description={t('The marketplace lists the plugins these sources offer.')}
+      contentClassName='max-w-2xl'
+      footer={
+        <>
+          <Button variant='outline' onClick={() => props.onOpenChange(false)}>
+            {t('Cancel')}
+          </Button>
+          <Button
+            disabled={invalidRow || editingDisabled}
+            onClick={saveSources}
+          >
+            {saveMutation.isPending ? t('Saving...') : t('Save')}
+          </Button>
+        </>
+      }
+    >
+      <div className='space-y-3'>
+        {!sourcesReady && !sourcesQuery.isError && <LoadingState />}
+        {sourcesQuery.isError && (
+          <ErrorState
+            description={sourcesQuery.error.message}
+            onRetry={() => void sourcesQuery.refetch()}
+          />
+        )}
+        {sourcesReady && draft.length === 0 && (
+          <p className='text-muted-foreground text-sm'>
+            {t('No marketplace sources configured.')}
+          </p>
+        )}
+        {sourcesReady &&
+          draft.map((row, index) => (
             <div key={row.rowId} className='space-y-2 rounded-md border p-3'>
               <div className='flex items-center justify-between gap-2'>
                 <Label htmlFor={`marketplace-source-name-${row.rowId}`}>
@@ -137,6 +171,7 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
                   <Button
                     variant='ghost'
                     size='icon-sm'
+                    disabled={editingDisabled}
                     aria-label={t('Remove source {{name}}', {
                       name: row.name || row.index_url,
                     })}
@@ -153,6 +188,7 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
               <Input
                 id={`marketplace-source-name-${row.rowId}`}
                 value={row.name}
+                disabled={editingDisabled}
                 onChange={(event) =>
                   updateRow(index, { name: event.target.value })
                 }
@@ -165,6 +201,7 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
                 type='url'
                 inputMode='url'
                 value={row.index_url}
+                disabled={editingDisabled}
                 placeholder='https://example.com/index.json'
                 onChange={(event) =>
                   updateRow(index, { index_url: event.target.value })
@@ -172,46 +209,28 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
               />
             </div>
           ))}
-          <Button
-            variant='outline'
-            onClick={() =>
-              setDraft((rows) => [
-                ...rows,
-                { name: '', index_url: '', rowId: makeRowId() },
-              ])
-            }
-          >
-            <Plus />
-            {t('Add source')}
-          </Button>
-          <Alert>
-            <AlertTitle>{t('Third-party source risk')}</AlertTitle>
-            <AlertDescription>
-              {t(
-                'Third-party sources are run by others. Read the plugin code before installing it.'
-              )}
-            </AlertDescription>
-          </Alert>
-        </div>
-        <DialogFooter>
-          <Button variant='outline' onClick={() => props.onOpenChange(false)}>
-            {t('Cancel')}
-          </Button>
-          <Button
-            disabled={invalidRow || saveMutation.isPending}
-            onClick={() =>
-              saveMutation.mutate(
-                draft.map((row) => ({
-                  name: row.name.trim(),
-                  index_url: row.index_url.trim(),
-                }))
-              )
-            }
-          >
-            {saveMutation.isPending ? t('Saving...') : t('Save')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+        <Button
+          variant='outline'
+          disabled={editingDisabled}
+          onClick={() =>
+            setDraft((rows) => [
+              ...rows,
+              { name: '', index_url: '', rowId: makeRowId() },
+            ])
+          }
+        >
+          <Plus />
+          {t('Add source')}
+        </Button>
+        <Alert>
+          <AlertTitle>{t('Third-party source risk')}</AlertTitle>
+          <AlertDescription>
+            {t(
+              'Third-party sources are run by others. Read the plugin code before installing it.'
+            )}
+          </AlertDescription>
+        </Alert>
+      </div>
     </Dialog>
   )
 }

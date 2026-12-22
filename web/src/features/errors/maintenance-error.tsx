@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -23,8 +24,8 @@ import { Button } from '@/components/ui/button'
 export function MaintenanceError() {
   const { t } = useTranslation()
   return (
-    <div className='h-svh'>
-      <div className='m-auto flex h-full w-full flex-col items-center justify-center gap-2'>
+    <div className='flex min-h-svh'>
+      <div className='m-auto flex w-full flex-col items-center justify-center gap-2 py-8'>
         <h1 className='text-[7rem] leading-tight font-bold'>503</h1>
         <span className='font-medium'>
           {t('Website is under maintenance!')}
@@ -34,7 +35,9 @@ export function MaintenanceError() {
           {t("We'll be back online shortly.")}
         </p>
         <div className='mt-6 flex gap-4'>
-          <Button variant='outline'>{t('Learn more')}</Button>
+          <Button variant='outline' render={<Link to='/about' />}>
+            {t('Learn more')}
+          </Button>
         </div>
       </div>
     </div>

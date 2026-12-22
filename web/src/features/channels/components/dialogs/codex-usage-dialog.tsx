@@ -1185,9 +1185,10 @@ export function CodexUsageDialog({
         >
           <CollapsibleTrigger
             render={
-              <button
+              <Button
                 type='button'
-                className='hover:bg-muted/40 flex w-full items-start justify-between gap-3 p-3 text-left transition-colors'
+                variant='ghost'
+                className='hover:bg-muted/40 h-auto w-full items-start justify-between gap-3 rounded-none p-3 text-left font-normal whitespace-normal'
                 aria-expanded={showResetCredits}
               />
             }
@@ -1281,9 +1282,10 @@ export function CodexUsageDialog({
         >
           <CollapsibleTrigger
             render={
-              <button
+              <Button
                 type='button'
-                className='hover:bg-muted/40 flex w-full items-center justify-between gap-2 p-3 transition-colors'
+                variant='ghost'
+                className='hover:bg-muted/40 h-auto w-full justify-between gap-2 rounded-none p-3 font-normal'
                 aria-expanded={showRawJson}
               />
             }

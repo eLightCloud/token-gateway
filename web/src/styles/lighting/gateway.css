@@ -81,17 +81,54 @@
     justify-content: space-between;
   }
   .news {
-    display: block;
-    text-align: center;
-    background: #edf3ff;
+    display: flex;
+    min-height: 48px;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 10px 20px;
+    background: linear-gradient(100deg, #edf3ff 0%, #f5f0ff 52%, #ecf9ff 100%);
+    border-bottom: 1px solid #dce7fa;
     color: #2148ae;
-    padding: 9px;
     font-size: 14px;
     font-weight: 600;
   }
-  .news span {
-    display: inline-block;
-    margin-inline: 12px;
+  .news strong {
+    max-width: min(52vw, 680px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .news .news-tag {
+    padding: 2px 8px;
+    border: 1px solid #c8d9fa;
+    border-radius: 999px;
+    background: rgb(255 255 255 / 65%);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+  }
+  .news .news-summary {
+    max-width: 280px;
+    overflow: hidden;
+    color: #52658b;
+    font-size: 13px;
+    font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .news .news-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .news:hover {
+    text-decoration: none;
+    filter: saturate(1.15);
+  }
+  .news:hover strong {
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
   .hero,
   .pair {
@@ -484,10 +521,17 @@
       font-size: 25px;
     }
     .news {
+      justify-content: flex-start;
+      padding-inline: 14px;
       font-size: 12px;
     }
-    .news span {
-      margin: 0 3px;
+    .news strong {
+      max-width: none;
+      flex: 1;
+    }
+    .news .news-summary,
+    .news .news-action {
+      display: none;
     }
     .inputs,
     .support {

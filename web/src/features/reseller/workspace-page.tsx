@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { StaticDataTable } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { CursorPagination } from '@/components/lighting/cursor-pagination'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -123,20 +124,14 @@ export function ResellerAdjustments({
           ]}
         />
       )}
-      <Button
-        variant='outline'
-        disabled={after === 0}
-        onClick={() => setAfter(0)}
-      >
-        {t('First page')}
-      </Button>
-      <Button
-        variant='outline'
-        disabled={!query.data?.next_cursor}
-        onClick={() => setAfter(query.data?.next_cursor ?? 0)}
-      >
-        {t('Next page')}
-      </Button>
+      <CursorPagination
+        canGoBack={after !== 0}
+        canGoNext={Boolean(query.data?.next_cursor)}
+        busy={query.isFetching}
+        onFirst={() => setAfter(0)}
+        onNext={() => setAfter(query.data?.next_cursor ?? 0)}
+        nextLabel={t('Next page')}
+      />
     </div>
   )
 }

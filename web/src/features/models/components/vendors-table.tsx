@@ -48,6 +48,7 @@ import type { Vendor } from '../types'
 import { vendorErrorMessage, type VendorOperation } from '../vendor-api'
 import { VendorOperationDialog } from './dialogs/vendor-operation-dialog'
 import { useModels } from './models-provider'
+import { VendorListSummary } from './vendor-list-summary'
 
 const route = getRouteApi('/_authenticated/models/$section')
 
@@ -252,6 +253,13 @@ export function VendorsTable() {
     <>
       <DataTablePage
         panelTitle={t('Vendor capabilities')}
+        summary={
+          <VendorListSummary
+            pending={query.isPlaceholderData}
+            rows={query.data?.items ?? []}
+            total={query.data?.total}
+          />
+        }
         showMobileBulkActions
         mobileProps={{ enableRowSelection: true }}
         table={table}

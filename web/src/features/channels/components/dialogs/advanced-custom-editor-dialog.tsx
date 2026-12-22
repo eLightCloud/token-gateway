@@ -834,9 +834,10 @@ export function AdvancedCustomEditorDialog({
               >
                 <CollapsibleTrigger
                   render={
-                    <button
+                    <Button
                       type='button'
-                      className='hover:bg-muted/50 focus-visible:ring-ring/50 flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left outline-none focus-visible:ring-3'
+                      variant='ghost'
+                      className='hover:bg-muted/50 focus-visible:ring-ring/50 h-auto min-h-11 w-full justify-start gap-3 rounded-md px-3 py-2 text-left font-normal whitespace-normal focus-visible:ring-3'
                     />
                   }
                 >

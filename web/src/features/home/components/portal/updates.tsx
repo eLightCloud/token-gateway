@@ -1,8 +1,9 @@
-import { useEffect, useState, useRef } from 'react'
+import { ArrowRight, Megaphone } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { AnnouncementReminder } from '@/components/announcements/announcement-reminder'
 import { Button } from '@/components/ui/button'
-import { AnnouncementDetailModal } from '@/features/dashboard/components/overview/announcement-detail-dialog'
 import { getPreviewText } from '@/features/dashboard/lib/text'
 import {
   announcementUrl,
@@ -24,63 +25,27 @@ function headline(item: Publication) {
 export function Banner({ item }: { item?: Publication }) {
   const { t } = useTranslation()
   if (!item) return null
+  const label = item.featured ? t('Featured') : t('Announcement')
   return (
     <a className='news' href={announcementUrl(item)}>
-      {isNewPublication(item) ? 'NEW' : t('Featured')}
-      <span>{headline(item)}</span>
-      {t('View details')} →
+      <Megaphone className='size-4 shrink-0' aria-hidden='true' />
+      <span className='news-tag'>{isNewPublication(item) ? 'NEW' : label}</span>
+      <strong>{headline(item)}</strong>
+      {(item.summary || item.content) && (
+        <span className='news-summary'>
+          {item.summary || getPreviewText(item.content || '', 100)}
+        </span>
+      )}
+      <span className='news-action'>
+        {t('View details')}
+        <ArrowRight className='size-4' aria-hidden='true' />
+      </span>
     </a>
   )
 }
 
 export function Reminder({ items }: { items: Publication[] }) {
-  const read = useNotificationStore((s) => s.readAnnouncementKeys)
-  const seen = useNotificationStore((s) => s.shownReminderKeys)
-  const mark = useNotificationStore((s) => s.markReminderShown)
-  const [shown, setShown] = useState<string>()
-  const [open, setOpen] = useState(false)
-  const { t } = useTranslation()
-  const deferred = useRef(new Set<string>())
-  const item = items.find(
-    (post) => post.popup && getAnnouncementKey(post) === shown
-  )
-  useEffect(() => {
-    if (open && item) return
-    const pending = items
-      .filter((post) => post.popup)
-      .map(getAnnouncementKey)
-      .filter(
-        (key) =>
-          !read.includes(key) &&
-          !seen.includes(key) &&
-          !deferred.current.has(key)
-      )
-    const key = pending[0]
-    if (!key) return
-    // Only one automatic reminder per batch. Later publications can still appear.
-    for (const id of pending) deferred.current.add(id)
-    setShown(key)
-    setOpen(true)
-    mark(key)
-  }, [items, item, open, read, seen, mark])
-  if (!item || !shown) return null
-  return (
-    <AnnouncementDetailModal
-      announcement={item}
-      open={open}
-      onOpenChange={setOpen}
-      footer={
-        <>
-          <Button variant='outline' onClick={() => setOpen(false)}>
-            {t('Read later')}
-          </Button>
-          <Button render={<a href={announcementUrl(item)} />}>
-            {t('View details')}
-          </Button>
-        </>
-      }
-    />
-  )
+  return <AnnouncementReminder items={items} />
 }
 
 export function Updates({ items }: { items: Publication[] }) {

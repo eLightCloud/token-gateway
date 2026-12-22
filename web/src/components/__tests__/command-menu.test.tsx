@@ -73,7 +73,11 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
+async function searchEntriesFor(
+  role: number,
+  sidebarModulesAdmin = '',
+  initialPath = '/dashboard/overview'
+) {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -90,7 +94,7 @@ async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
         </SearchProvider>
       ),
     }),
-    history: createMemoryHistory({ initialEntries: ['/dashboard/overview'] }),
+    history: createMemoryHistory({ initialEntries: [initialPath] }),
   })
   await router.load()
   render(
@@ -119,6 +123,7 @@ test('admins find admin pages in search but not super admin pages', async () => 
   const entries = await searchEntriesFor(ROLE.ADMIN)
 
   expect(entries).toEqual(expect.arrayContaining(adminEntries))
+  expect(entries).not.toContain('Customer bill')
   for (const entry of superAdminEntries) {
     expect(entries).not.toContain(entry)
   }
@@ -128,8 +133,24 @@ test('super admins find Request processing right after Plugins', async () => {
   const entries = await searchEntriesFor(ROLE.SUPER_ADMIN)
 
   expect(entries).toEqual(expect.arrayContaining(superAdminEntries))
+  expect(entries).toContain('Customer bill')
   expect(entries.indexOf('Request processing')).toBe(
     entries.indexOf('Plugins') + 1
+  )
+})
+
+test('settings search includes both root destinations and nested settings sections', async () => {
+  const entries = await searchEntriesFor(
+    ROLE.SUPER_ADMIN,
+    '',
+    '/system-settings/site/system-info'
+  )
+
+  expect(entries).toEqual(
+    expect.arrayContaining(['API Keys', 'Organizations', 'Wallet'])
+  )
+  expect(entries.some((entry) => entry?.includes('System Information'))).toBe(
+    true
   )
 })
 

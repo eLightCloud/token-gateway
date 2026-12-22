@@ -58,6 +58,7 @@ import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
+import { UsageLogListSummary } from './usage-log-list-summary'
 import { UsageLogPagination } from './usage-log-pagination'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
 import { useLogsViewScope, type LogsViewAccess } from './usage-logs-provider'
@@ -306,6 +307,18 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const page = (
     <DataTablePage
       panelTitle={t('Request records')}
+      summary={
+        <UsageLogListSummary
+          logCategory={logCategory}
+          pending={
+            isLoadingData ||
+            legacyPage.isPlaceholderData ||
+            cursorPage.query.isPlaceholderData
+          }
+          rows={logs}
+          total={cursorMode ? undefined : legacyPage.data?.total}
+        />
+      }
       table={table}
       compactPagination={isMobile && isCommon}
       paginationContent={

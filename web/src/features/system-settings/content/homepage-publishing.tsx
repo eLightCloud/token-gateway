@@ -134,7 +134,7 @@ export function PublicationFields() {
       </div>
       <p className='text-muted-foreground text-sm sm:col-span-2'>
         {t(
-          'Featured posts appear in the banner and highlights. Popups appear once per browser. Use HTTPS or a site path for links.'
+          'Featured posts appear in the banner and highlights. Popup announcements open automatically on the homepage and dashboard. Use HTTPS or a site path for links.'
         )}
       </p>
     </fieldset>

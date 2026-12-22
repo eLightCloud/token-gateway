@@ -28,6 +28,8 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { api } from '@/lib/api'
+
 import { TaskPlugins } from '..'
 import { taskPluginsSearchSchema } from '../lib/plugin-kinds'
 import type {
@@ -92,19 +94,21 @@ let client: QueryClient
 afterEach(() => {
   cleanup()
   client.clear()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 async function renderPluginsPage(
   initialEntry: string,
-  plugins: TaskPluginListItem[] = installedPlugins
+  plugins: TaskPluginListItem[] = installedPlugins,
+  seedEnabled = true
 ) {
   client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   })
-  client.setQueryData(['task-plugin-enabled'], true)
+  if (seedEnabled) client.setQueryData(['task-plugin-enabled'], true)
   client.setQueryData(['task-plugins'], plugins)
   client.setQueryData(
     ['task-plugin-marketplace-sources'],
@@ -135,6 +139,33 @@ async function renderPluginsPage(
   return { router, user: userEvent.setup() }
 }
 
+test('an enabled-option failure hides the false switch and retries without blocking plugins', async () => {
+  let optionUnavailable = true
+  vi.spyOn(api, 'get').mockImplementation(async () => {
+    if (optionUnavailable) throw new Error('Plugin option unavailable')
+    return {
+      data: {
+        success: true,
+        data: [{ key: 'TaskPluginEnabled', value: 'true' }],
+      },
+    }
+  })
+  const { user } = await renderPluginsPage(
+    '/task-plugins',
+    installedPlugins,
+    false
+  )
+
+  expect(await screen.findByText('Plugin option unavailable')).toBeVisible()
+  expect(screen.queryByRole('switch', { name: 'Enable plugins' })).toBeNull()
+  expect(screen.getByText('Kling')).toBeVisible()
+  optionUnavailable = false
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(
+    await screen.findByRole('switch', { name: 'Enable plugins' })
+  ).toBeChecked()
+})
+
 test('switching the kind shows only that kind and keeps it in the URL', async () => {
   const { router, user } = await renderPluginsPage('/task-plugins')
 
@@ -150,6 +181,18 @@ test('switching the kind shows only that kind and keeps it in the URL', async ()
   expect(await screen.findByText('Relay')).toBeInTheDocument()
   expect(screen.queryByText('Kling')).toBeNull()
   expect(router.state.location.search).toEqual({ kind: 'provider' })
+})
+
+test('installed plugin summary uses the filtered kind and current page', async () => {
+  await renderPluginsPage('/task-plugins')
+
+  expect(await screen.findByText('Kling')).toBeInTheDocument()
+  expect(screen.getByText('Matching results').parentElement).toHaveTextContent(
+    'Matching results 2'
+  )
+  expect(screen.getByRole('group', { name: 'On this page' })).toHaveTextContent(
+    'On this page 2'
+  )
 })
 
 test('a kind in the URL opens that list, and a two-part plugin is under both kinds', async () => {

@@ -56,7 +56,7 @@
 }
 .ops-metrics article > .group > div:first-child > div {
   width: 100%;
-  font-size: 11px;
+  font-size: 12px;
   flex-direction: row-reverse;
   justify-content: space-between;
 }
@@ -77,7 +77,7 @@
   font-variant-numeric: tabular-nums;
 }
 .ops-metrics p {
-  font-size: 10.5px;
+  font-size: 11px;
   color: #667085;
 }
 .ops-panels {

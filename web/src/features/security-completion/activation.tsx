@@ -224,10 +224,10 @@ function SecurityLinkActivation({ link }: { link: ActivationLink }) {
         </p>
       )}
       {link.purpose === 'security_email' && (
-        <Link to='/security-setup'>{t('Continue')}</Link>
+        <Button render={<Link to='/security-setup' />}>{t('Continue')}</Button>
       )}
       {link.purpose === 'security_email_change' && (
-        <Link to='/sign-in'>{t('Sign In')}</Link>
+        <Button render={<Link to='/sign-in' />}>{t('Sign In')}</Button>
       )}
     </main>
   )

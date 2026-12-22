@@ -256,18 +256,6 @@
   align-items: flex-start;
   margin-bottom: 4px;
 }
-.lighting-directory .organization-list > div:first-child {
-  padding: 10px 16px;
-  min-height: 55px;
-  flex-wrap: wrap;
-}
-.organization-list h2 {
-  font-size: 14px;
-  font-weight: 650;
-}
-.organization-list > div:last-child {
-  padding: 0;
-}
 .organization-list [data-slot='table-head'],
 .organization-list [data-slot='table-cell'] {
   padding-inline: 14px;
@@ -280,16 +268,8 @@
   border: none;
   box-shadow: none;
 }
-.organization-list > div:last-child > div:last-child:not([data-slot]) {
-  border-top: 1px solid var(--border);
-  padding: 10px 16px;
-}
-.organization-list
-  > div:last-child
-  > div:last-child:not([data-slot])
-  > div:first-child {
-  margin-inline-end: auto;
-  font-size: 11px;
+.organization-list > [data-slot='data-table-frame'] + div {
+  padding-top: 10px;
 }
 .partner-list .console-table-title {
   margin: 0;

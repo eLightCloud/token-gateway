@@ -136,16 +136,22 @@ export function SecurityCompletionPage() {
             <p role='status'>{t('Account security setup is complete.')}</p>
           )}
           {status.data.complete && status.data.kind === '' && (
-            <Link to='/dashboard'>{t('Continue')}</Link>
+            <Button render={<Link to='/dashboard' />}>{t('Continue')}</Button>
           )}
           {status.data.kind !== '' && status.data.complete && (
-            <Link
-              to={
-                status.data.kind === 'agent' ? '/reseller/customers' : '/wallet'
+            <Button
+              render={
+                <Link
+                  to={
+                    status.data.kind === 'agent'
+                      ? '/reseller/customers'
+                      : '/wallet'
+                  }
+                />
               }
             >
               {t('Continue')}
-            </Link>
+            </Button>
           )}
         </>
       )}

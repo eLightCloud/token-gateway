@@ -20,6 +20,7 @@ import { Megaphone } from 'lucide-react'
 import { memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useAnnouncements } from '@/features/dashboard/hooks/use-status-data'
@@ -63,6 +64,8 @@ export function AnnouncementsPanel() {
 
   return (
     <PanelWrapper
+      id='announcements'
+      className='scroll-mt-24'
       title={
         <span className='flex items-center gap-2'>
           <IconBadge tone='warning' size='sm'>
@@ -83,12 +86,13 @@ export function AnnouncementsPanel() {
           {list.map((item: AnnouncementItem, idx: number) => {
             const key = item.id ?? `announcement-${idx}`
             return (
-              <button
+              <Button
                 key={key}
                 type='button'
+                variant='ghost'
                 onClick={() => handleAnnouncementClick(item)}
                 className={cn(
-                  'group hover:bg-muted/40 w-full px-3 py-3 text-left transition-colors sm:px-5 sm:py-3.5',
+                  'group hover:bg-muted/40 h-auto w-full justify-start rounded-none px-3 py-3 text-left font-normal whitespace-normal sm:px-5 sm:py-3.5',
                   idx < list.length - 1 && 'border-border/60 border-b'
                 )}
               >
@@ -110,7 +114,7 @@ export function AnnouncementsPanel() {
                     </div>
                   </div>
                 </div>
-              </button>
+              </Button>
             )
           })}
         </div>

@@ -89,3 +89,54 @@ test.each([true, false])(
     expect(entry).toHaveAttribute('data-active')
   }
 )
+
+test.each([
+  {
+    currentPath: '/admin/organizations/42',
+    url: '/admin/organizations',
+    title: 'Organizations',
+    label: 'Organization management',
+    active: true,
+  },
+  {
+    currentPath: '/reseller/agents/7',
+    url: '/reseller/agents',
+    title: 'Resellers',
+    label: 'Reseller administration',
+    active: true,
+  },
+  {
+    currentPath: '/admin/organizations-archive',
+    url: '/admin/organizations',
+    title: 'Organizations',
+    label: 'Organization management',
+    active: false,
+  },
+])(
+  'detail navigation at $currentPath has active=$active',
+  async ({ currentPath, url, title, label, active }) => {
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: [currentPath] }),
+      routeTree: createRootRoute({
+        component: () => (
+          <SidebarProvider>
+            <SidebarDirectory
+              groups={[
+                {
+                  id: 'admin',
+                  title: 'Admin',
+                  items: [{ title, url, activeDescendants: true }],
+                },
+              ]}
+            />
+          </SidebarProvider>
+        ),
+      }),
+    })
+    await router.load()
+    render(<RouterProvider router={router} />)
+    const entry = screen.getByRole('link', { name: label })
+    if (active) expect(entry).toHaveAttribute('data-active')
+    else expect(entry).not.toHaveAttribute('data-active')
+  }
+)

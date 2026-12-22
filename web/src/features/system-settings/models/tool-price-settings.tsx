@@ -27,6 +27,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Field, FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 
 import { useUpdateOption } from '../hooks/use-update-option'
 
@@ -137,6 +138,7 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
 }: ToolPriceSettingsProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
+  const { copyToClipboard } = useCopyToClipboard()
   const [editMode, setEditMode] = useState<'visual' | 'json'>('visual')
   const [rows, setRows] = useState<ToolPriceRow[]>([])
   const [jsonText, setJsonText] = useState('')
@@ -231,15 +233,6 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
     setNextRowId(initialRows.length + 1)
   }, [])
 
-  const handleCopyJson = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(jsonText)
-      toast.success(t('Copied to clipboard'))
-    } catch {
-      toast.error(t('Failed to copy'))
-    }
-  }, [jsonText, t])
-
   const handleSave = useCallback(async () => {
     if (invalidRowIds.size > 0) {
       toast.error(t('Please enter a valid number'))
@@ -296,7 +289,11 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
             </>
           ) : (
             <>
-              <Button variant='ghost' size='sm' onClick={handleCopyJson}>
+              <Button
+                variant='ghost'
+                size='sm'
+                onClick={() => void copyToClipboard(jsonText)}
+              >
                 <Copy className='mr-2 h-4 w-4' />
                 {t('Copy')}
               </Button>

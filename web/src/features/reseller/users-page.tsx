@@ -24,6 +24,7 @@ import { toast } from 'sonner'
 
 import { StaticDataTable } from '@/components/data-table'
 import { SectionPageLayout } from '@/components/layout'
+import { CursorPagination } from '@/components/lighting/cursor-pagination'
 import { ListHeading } from '@/components/lighting/list-heading'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -278,22 +279,14 @@ export function ResellerUsersPage({ admin = false }: { admin?: boolean }) {
               />
             </section>
           )}
-          <div className='flex gap-2'>
-            <Button
-              variant='outline'
-              disabled={after === 0}
-              onClick={() => setAfter(0)}
-            >
-              {t('First page')}
-            </Button>
-            <Button
-              variant='outline'
-              disabled={!query.data?.next_cursor}
-              onClick={() => setAfter(query.data?.next_cursor ?? 0)}
-            >
-              {t('Next page')}
-            </Button>
-          </div>
+          <CursorPagination
+            canGoBack={after !== 0}
+            canGoNext={Boolean(query.data?.next_cursor)}
+            busy={query.isFetching}
+            onFirst={() => setAfter(0)}
+            onNext={() => setAfter(query.data?.next_cursor ?? 0)}
+            nextLabel={t('Next page')}
+          />
         </div>
         {quotaTarget?.account && (
           <ResellerQuotaDialog

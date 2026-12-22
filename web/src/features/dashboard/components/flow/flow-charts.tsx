@@ -43,6 +43,7 @@ import { useTranslation } from 'react-i18next'
 
 import { MultiSelect } from '@/components/multi-select'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 import {
   Empty,
   EmptyDescription,
@@ -553,9 +554,11 @@ export function FlowCharts(props: FlowChartsProps) {
                 <Tooltip>
                   <TooltipTrigger
                     render={
-                      <button
+                      <Button
                         type='button'
-                        className='text-muted-foreground/60 hover:text-foreground flex size-5 shrink-0 items-center justify-center rounded-md'
+                        variant='ghost'
+                        size='icon-xs'
+                        className='text-muted-foreground/60 hover:text-foreground size-5 hover:bg-transparent'
                         aria-label={t('Flow width metric')}
                       />
                     }
@@ -687,9 +690,11 @@ export function FlowCharts(props: FlowChartsProps) {
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    <button
+                    <Button
                       type='button'
-                      className='text-muted-foreground/60 hover:text-foreground flex size-6 shrink-0 items-center justify-center rounded-md'
+                      variant='ghost'
+                      size='icon-xs'
+                      className='text-muted-foreground/60 hover:text-foreground size-6 hover:bg-transparent'
                       aria-label={t('Show or hide flow columns')}
                     />
                   }

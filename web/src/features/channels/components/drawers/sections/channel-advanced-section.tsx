@@ -38,6 +38,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
 import {
   Collapsible,
   CollapsibleContent,
@@ -59,9 +60,10 @@ export function ChannelAdvancedSection(props: ChannelAdvancedSectionProps) {
     <Collapsible open={props.open} onOpenChange={props.onOpenChange}>
       <CollapsibleTrigger
         render={
-          <button
+          <Button
             type='button'
-            className='hover:bg-muted/40 border-border/60 flex w-full items-center justify-between rounded-lg border px-3 py-3 text-left transition-colors'
+            variant='ghost'
+            className='hover:bg-muted/40 border-border/60 h-auto w-full justify-between rounded-lg border px-3 py-3 text-left font-normal whitespace-normal'
             aria-expanded={props.open}
           />
         }

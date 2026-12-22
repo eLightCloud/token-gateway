@@ -21,6 +21,7 @@ import { ListRestart, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -210,6 +211,12 @@ export function MarketplacePanel(props: MarketplacePanelProps) {
         </div>
 
         {sourcesQuery.isLoading && <Skeleton className='h-24 w-full' />}
+        {sourcesQuery.isError && (
+          <ErrorState
+            description={sourcesQuery.error.message}
+            onRetry={() => void sourcesQuery.refetch()}
+          />
+        )}
 
         {codeMatch && (
           <PluginCodeResult
@@ -221,26 +228,30 @@ export function MarketplacePanel(props: MarketplacePanelProps) {
           />
         )}
 
-        {!sourcesQuery.isLoading && groupSources.length === 0 && (
-          <Empty className='border'>
-            <EmptyHeader>
-              <EmptyTitle>{t('No marketplace sources configured.')}</EmptyTitle>
-              <EmptyDescription>
-                {activeGroup === 'community'
-                  ? t('Add this address in Manage sources:')
-                  : t('Add a source to browse its plugins.')}
-              </EmptyDescription>
-              {activeGroup === 'community' && (
-                <code className='bg-muted rounded px-2 py-1 font-mono text-xs break-all'>
-                  {COMMUNITY_MARKETPLACE_INDEX_URL}
-                </code>
-              )}
-            </EmptyHeader>
-            <Button onClick={() => setSourcesOpen(true)}>
-              {t('Manage sources')}
-            </Button>
-          </Empty>
-        )}
+        {!sourcesQuery.isLoading &&
+          !sourcesQuery.isError &&
+          groupSources.length === 0 && (
+            <Empty className='border'>
+              <EmptyHeader>
+                <EmptyTitle>
+                  {t('No marketplace sources configured.')}
+                </EmptyTitle>
+                <EmptyDescription>
+                  {activeGroup === 'community'
+                    ? t('Add this address in Manage sources:')
+                    : t('Add a source to browse its plugins.')}
+                </EmptyDescription>
+                {activeGroup === 'community' && (
+                  <code className='bg-muted rounded px-2 py-1 font-mono text-xs break-all'>
+                    {COMMUNITY_MARKETPLACE_INDEX_URL}
+                  </code>
+                )}
+              </EmptyHeader>
+              <Button onClick={() => setSourcesOpen(true)}>
+                {t('Manage sources')}
+              </Button>
+            </Empty>
+          )}
 
         {selectedSource && (
           <section aria-labelledby={titleId} className='space-y-3'>

@@ -100,6 +100,7 @@ import {
   buildEstimatorTokens,
   generateExprFromVisualConfig,
 } from '@/features/pricing/lib/tier-expr'
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -1072,6 +1073,7 @@ type LlmPromptHelperProps = {
 
 function LlmPromptHelper({ modelName }: LlmPromptHelperProps) {
   const { t } = useTranslation()
+  const { copyToClipboard } = useCopyToClipboard()
   const [open, setOpen] = useState(false)
 
   const prompt = useMemo(() => {
@@ -1080,15 +1082,6 @@ function LlmPromptHelper({ modelName }: LlmPromptHelperProps) {
     }
     return LLM_PROMPT_TEMPLATE
   }, [modelName])
-
-  const handleCopy = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(prompt)
-      toast.success(t('Copied to clipboard'))
-    } catch {
-      toast.error(t('Failed to copy'))
-    }
-  }, [prompt, t])
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -1112,7 +1105,7 @@ function LlmPromptHelper({ modelName }: LlmPromptHelperProps) {
               variant='outline'
               size='sm'
               className='ml-3 shrink-0'
-              onClick={handleCopy}
+              onClick={() => void copyToClipboard(prompt)}
             >
               <Copy className='mr-1.5 h-3 w-3' />
               {t('Copy prompt')}

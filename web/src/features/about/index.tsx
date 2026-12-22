@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Construction } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { RichContent } from '@/components/rich-content'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -115,7 +116,7 @@ function EmptyAboutState() {
 
 export function About() {
   const { t } = useTranslation()
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['about-content'],
     queryFn: async () => requireServerSuccess(await getAboutContent()),
   })
@@ -138,6 +139,18 @@ export function About() {
     )
   }
 
+  if (isError) {
+    return (
+      <PublicLayout>
+        <ErrorState
+          title={t('Failed to load')}
+          description={t('Please try again later.')}
+          onRetry={() => void refetch()}
+        />
+      </PublicLayout>
+    )
+  }
+
   if (!hasContent) {
     return (
       <PublicLayout>
@@ -151,7 +164,7 @@ export function About() {
       <PublicLayout showMainContainer={false}>
         <iframe
           src={rawContent}
-          className='h-[calc(100vh-3.5rem)] w-full border-0'
+          className='h-[calc(100svh-4rem)] w-full border-0'
           title={t('About')}
           sandbox='allow-forms allow-popups allow-popups-to-escape-sandbox allow-scripts'
         />

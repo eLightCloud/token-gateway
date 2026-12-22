@@ -27,6 +27,7 @@ import {
   DataTablePage,
   useDataTable,
 } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { createServerError } from '@/lib/server-error-message'
@@ -82,7 +83,15 @@ export function RedemptionsTable() {
   const statusFilterValue = statusFilter[0] ?? ''
 
   // Fetch data with React Query
-  const { data, isPlaceholderData, isLoading, isFetching } = useQuery({
+  const {
+    data,
+    isPlaceholderData,
+    isLoading,
+    isFetching,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: [
       'redemptions',
       pagination.pageIndex + 1,
@@ -157,6 +166,12 @@ export function RedemptionsTable() {
     () => getRedemptionStatusOptions(t),
     [t]
   )
+
+  if (isError) {
+    return (
+      <ErrorState description={error.message} onRetry={() => void refetch()} />
+    )
+  }
 
   return (
     <DataTablePage

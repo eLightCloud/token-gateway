@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Activity, BarChart3, WalletCards } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatQuota } from '@/lib/format'
@@ -28,6 +29,8 @@ import type { UserWalletData } from '../types'
 interface WalletStatsCardProps {
   user: UserWalletData | null
   loading?: boolean
+  error?: string | null
+  onRetry?: () => void
 }
 
 export function WalletStatsCard(props: WalletStatsCardProps) {
@@ -43,6 +46,17 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
           </div>
         ))}
       </div>
+    )
+  }
+
+  if (props.error) {
+    return (
+      <ErrorState
+        title={t('Failed to load')}
+        description={props.error}
+        onRetry={props.onRetry}
+        className='min-h-32'
+      />
     )
   }
 

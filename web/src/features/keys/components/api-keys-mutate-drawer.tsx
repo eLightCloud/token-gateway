@@ -673,9 +673,10 @@ export function ApiKeysMutateDrawer({
               <SideDrawerSection>
                 <CollapsibleTrigger
                   render={
-                    <button
+                    <Button
                       type='button'
-                      className='hover:bg-muted/40 flex w-full items-center gap-3 rounded-md py-1.5 text-left transition-colors'
+                      variant='ghost'
+                      className='hover:bg-muted/40 h-auto w-full justify-start gap-3 rounded-md px-0 py-1.5 text-left font-normal whitespace-normal'
                     />
                   }
                 >

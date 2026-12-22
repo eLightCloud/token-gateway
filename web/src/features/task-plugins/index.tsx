@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { ListContext } from '@/components/lighting/list-context'
 import { Button } from '@/components/ui/button'
@@ -100,15 +101,17 @@ export function TaskPlugins() {
             )}
           />
           <div className='flex items-center gap-2'>
-            <Switch
-              id='task-plugin-enabled-switch'
-              checked={enabledQuery.data ?? false}
-              disabled={enabledQuery.isLoading || enabledMutation.isPending}
-              onCheckedChange={(checked) => {
-                if (checked) enabledMutation.mutate(true)
-                else setConfirmDisable(true)
-              }}
-            />
+            {!enabledQuery.isError && (
+              <Switch
+                id='task-plugin-enabled-switch'
+                checked={enabledQuery.data ?? false}
+                disabled={enabledQuery.isLoading || enabledMutation.isPending}
+                onCheckedChange={(checked) => {
+                  if (checked) enabledMutation.mutate(true)
+                  else setConfirmDisable(true)
+                }}
+              />
+            )}
             <Label
               htmlFor='task-plugin-enabled-switch'
               className='hidden text-sm font-normal sm:inline'
@@ -155,6 +158,13 @@ export function TaskPlugins() {
           )}
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
+          {enabledQuery.isError && (
+            <ErrorState
+              className='mb-4 min-h-32'
+              description={enabledQuery.error.message}
+              onRetry={() => void enabledQuery.refetch()}
+            />
+          )}
           <Tabs
             value={tab}
             onValueChange={setTab}

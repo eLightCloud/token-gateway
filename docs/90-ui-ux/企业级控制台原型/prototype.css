@@ -168,12 +168,12 @@ ul { margin: 0; padding: 0; }
 .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
 .metric-grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .metric-card { position: relative; min-width: 0; padding: 15px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
-.metric-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ink-secondary); font-size: 11px; font-weight: 550; }
+.metric-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ink-secondary); font-size: 12px; font-weight: 550; }
 .metric-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; background: var(--brand-soft); color: var(--brand); }
 .metric-icon .icon { width: 15px; height: 15px; }
 .metric-value { margin-top: 7px; color: #101828; font-size: 27px; line-height: 1.2; font-weight: 700; letter-spacing: -0.035em; }
 .metric-value small { margin-left: 3px; color: var(--ink-secondary); font-size: 12px; font-weight: 500; letter-spacing: 0; }
-.metric-note { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 7px; color: var(--ink-tertiary); font-size: 10.5px; }
+.metric-note { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 7px; color: var(--ink-tertiary); font-size: 11px; }
 .delta { display: inline-flex; align-items: center; gap: 2px; font-weight: 600; }
 .delta-good { color: var(--good); }
 .delta-bad { color: var(--critical); }

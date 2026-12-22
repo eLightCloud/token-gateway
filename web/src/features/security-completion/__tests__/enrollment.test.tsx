@@ -161,7 +161,7 @@ describe('Email password setup', () => {
       await renderPage(true)
       const password = await screen.findByLabelText('Password', { exact: true })
       expect(
-        screen.queryByRole('link', { name: 'Sign In' })
+        screen.queryByRole('button', { name: 'Sign In' })
       ).not.toBeInTheDocument()
       expect(window.location.hash).toBe('')
       expect(post).not.toHaveBeenCalled()
@@ -300,7 +300,9 @@ it('opens login after reseller activation even when another user is signed in', 
   await user.click(screen.getByRole('button', { name: 'Next' }))
   await user.type(screen.getByLabelText('Verification Code'), '123456')
   await user.click(screen.getByRole('button', { name: 'Enable 2FA' }))
-  await user.click(await screen.findByRole('link', { name: 'Sign In' }))
+  const signIn = await screen.findByRole('button', { name: 'Sign In' })
+  expect(signIn).toHaveAttribute('data-slot', 'button')
+  await user.click(signIn)
   expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeVisible()
   expect(post).toHaveBeenCalledWith(
     '/api/security/agent-activation/mfa',
@@ -336,6 +338,10 @@ it('allows anonymous email-change confirmation without requiring or refreshing a
     )
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Email verified. Continue with security setup.'
+    )
+    expect(screen.getByRole('button', { name: 'Sign In' })).toHaveAttribute(
+      'data-slot',
+      'button'
     )
     expect(requests).toEqual(['/api/security/email-change/complete'])
     expect(useAuthStore.getState().auth.accessToken).toBeNull()
@@ -410,9 +416,37 @@ describe('Security enrollment', () => {
     expect(
       await screen.findByRole('button', { name: 'Replace authenticator' })
     ).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Continue' })).toHaveAttribute(
+      'data-slot',
+      'button'
+    )
+    expect(screen.getByRole('button', { name: 'Continue' })).toHaveAttribute(
+      'href',
+      '/dashboard'
+    )
     expect(
       screen.queryByRole('button', { name: 'Disable 2FA' })
     ).not.toBeInTheDocument()
+  })
+
+  it('renders a completed reseller continuation as a shared button link', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          ...state,
+          email_verified: true,
+          mfa_required: false,
+          complete: true,
+          kind: 'agent',
+        },
+      },
+    })
+    await renderPage()
+
+    const continueLink = await screen.findByRole('button', { name: 'Continue' })
+    expect(continueLink).toHaveAttribute('data-slot', 'button')
+    expect(continueLink).toHaveAttribute('href', '/reseller/customers')
   })
 
   it('removes the email token from the URL and waits for explicit confirmation', async () => {
@@ -441,6 +475,10 @@ describe('Security enrollment', () => {
     )
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Email verified. Continue with security setup.'
+    )
+    expect(screen.getByRole('button', { name: 'Continue' })).toHaveAttribute(
+      'data-slot',
+      'button'
     )
   })
 })

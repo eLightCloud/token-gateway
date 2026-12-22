@@ -24,6 +24,7 @@ import { BadgeCell } from '@/components/data-table'
 import { MaskedValueTrigger } from '@/components/masked-value-display'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import {
   Popover,
   PopoverContent,
@@ -104,12 +105,13 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
                 </span>
               </div>
             ) : (
-              <input
+              <Input
                 readOnly
                 value={resolvedFullKey || maskedKey}
                 autoFocus
+                aria-label={t('Full API Key')}
                 onFocus={(e) => e.target.select()}
-                className='bg-muted/50 w-full min-w-[280px] rounded-md border px-3 py-2 font-mono text-xs outline-none'
+                className='bg-muted/50 h-auto min-w-[280px] rounded-md px-3 py-2 font-mono text-xs'
               />
             )}
           </div>

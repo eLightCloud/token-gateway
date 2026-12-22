@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { BillingAmountBasis } from '@/components/billing/billing-display-amount'
 import { StaticDataTable } from '@/components/data-table'
 import { SectionPageLayout } from '@/components/layout'
+import { CursorPagination } from '@/components/lighting/cursor-pagination'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { BillingExportButton } from '@/features/billing-export/report-export-button'
@@ -145,18 +146,14 @@ function ProcurementAdjustments() {
           ]}
         />
       )}
-      <div className='flex gap-2'>
-        <Button variant='outline' disabled={!after} onClick={() => setAfter(0)}>
-          {t('First page')}
-        </Button>
-        <Button
-          variant='outline'
-          disabled={!query.data?.next_cursor}
-          onClick={() => setAfter(query.data?.next_cursor ?? 0)}
-        >
-          {t('Next page')}
-        </Button>
-      </div>
+      <CursorPagination
+        canGoBack={after !== 0}
+        canGoNext={Boolean(query.data?.next_cursor)}
+        busy={query.isFetching}
+        onFirst={() => setAfter(0)}
+        onNext={() => setAfter(query.data?.next_cursor ?? 0)}
+        nextLabel={t('Next page')}
+      />
     </div>
   )
 }

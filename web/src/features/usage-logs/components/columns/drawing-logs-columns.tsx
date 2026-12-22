@@ -39,6 +39,7 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
 import { formatTimestampToDate } from '@/lib/format'
 
 import { MJ_TASK_TYPES } from '../../constants'
@@ -205,16 +206,17 @@ export function useDrawingLogsColumns(
 
           return (
             <>
-              <button
+              <Button
                 type='button'
-                className='group text-left text-xs'
+                variant='ghost'
+                className='group h-auto p-0 text-left text-xs font-normal hover:bg-transparent'
                 onClick={() => setDialogOpen(true)}
                 title={t('Click to view image')}
               >
                 <span className='text-foreground truncate leading-snug group-hover:underline'>
                   {t('View')}
                 </span>
-              </button>
+              </Button>
               <ImageDialog
                 imageUrl={imageUrl}
                 taskId={log.mj_id}
@@ -239,16 +241,17 @@ export function useDrawingLogsColumns(
 
           return (
             <>
-              <button
+              <Button
                 type='button'
-                className='group flex max-w-[220px] items-center text-left text-xs'
+                variant='ghost'
+                className='group h-auto max-w-[220px] p-0 text-left text-xs font-normal hover:bg-transparent'
                 onClick={() => setDialogOpen(true)}
                 title={t('Click to view full prompt')}
               >
                 <span className='text-muted-foreground truncate leading-snug group-hover:underline'>
                   {prompt}
                 </span>
-              </button>
+              </Button>
               <PromptDialog
                 prompt={prompt}
                 promptEn={log.prompt_en}

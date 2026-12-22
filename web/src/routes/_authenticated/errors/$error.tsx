@@ -18,9 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute } from '@tanstack/react-router'
 
-import { Header } from '@/components/layout'
-import { ProfileDropdown } from '@/components/profile-dropdown'
-import { Search } from '@/components/search'
+import { Main } from '@/components/layout'
 import { ForbiddenError } from '@/features/errors/forbidden'
 import { GeneralError } from '@/features/errors/general-error'
 import { MaintenanceError } from '@/features/errors/maintenance-error'
@@ -38,22 +36,14 @@ function RouteComponent() {
     unauthorized: UnauthorisedError,
     forbidden: ForbiddenError,
     'not-found': NotFoundError,
-    'internal-server-error': GeneralError,
+    'internal-server-error': () => <GeneralError statusCode={500} />,
     'maintenance-error': MaintenanceError,
   }
   const ErrorComponent = errorMap[error] || NotFoundError
 
   return (
-    <>
-      <Header>
-        <Search />
-        <div className='ms-auto flex items-center md:space-x-4'>
-          <ProfileDropdown />
-        </div>
-      </Header>
-      <div className='flex-1 [&>div]:h-full'>
-        <ErrorComponent />
-      </div>
-    </>
+    <Main className='min-h-0 flex-1 overflow-auto [&>div]:h-auto [&>div]:min-h-full'>
+      <ErrorComponent />
+    </Main>
   )
 }

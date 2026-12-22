@@ -409,9 +409,10 @@ function TaskMatrixGroup(props: TaskMatrixGroupProps) {
     <Collapsible open={props.open} onOpenChange={props.onOpenChange}>
       <CollapsibleTrigger
         render={
-          <button
+          <Button
             type='button'
-            className='hover:bg-muted/40 flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left transition-colors'
+            variant='ghost'
+            className='hover:bg-muted/40 h-auto w-full justify-between rounded-lg border px-3 py-2 text-left font-normal whitespace-normal'
             aria-expanded={props.open}
           />
         }

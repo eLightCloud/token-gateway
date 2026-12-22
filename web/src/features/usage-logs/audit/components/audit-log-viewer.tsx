@@ -29,6 +29,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getAuditLogs, type AuditFilters, type AuditLog } from '../api'
+import { AuditListSummary } from './audit-list-summary'
 import { useAuditLogColumns } from './audit-log-columns'
 import { AuditLogFilterBar } from './audit-log-filter-bar'
 
@@ -77,12 +78,11 @@ export function AuditLogViewer(props: {
     if (accessDenied) void onAccessDenied?.()
   }, [accessDenied, onAccessDenied])
   const columns = useAuditLogColumns(props.accessOnly)
+  const rows =
+    canQuery && !query.isError ? (query.data?.items ?? EMPTY_LOGS) : EMPTY_LOGS
   const { table } = useDataTable({
     columns,
-    data:
-      canQuery && !query.isError
-        ? (query.data?.items ?? EMPTY_LOGS)
-        : EMPTY_LOGS,
+    data: rows,
     getRowId: (entry) => entry.event_id,
     totalCount: query.isError ? 0 : (query.data?.total ?? 0),
     pagination: { pageIndex: filters.p - 1, pageSize: filters.page_size },
@@ -114,6 +114,13 @@ export function AuditLogViewer(props: {
       <DataTablePage
         panelTitle={props.accessOnly ? undefined : t('Administrative activity')}
         notice={!props.accessOnly && <ListContext area='audit' />}
+        summary={
+          <AuditListSummary
+            pending={query.isPlaceholderData}
+            rows={rows}
+            total={query.isError ? undefined : query.data?.total}
+          />
+        }
         table={table}
         columns={columns}
         isLoading={query.isPending && canQuery && !invalidRange}

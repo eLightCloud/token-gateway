@@ -8,7 +8,8 @@ import { adminNavigation } from './admin-navigation'
 // future groups and unknown links in their upstream order.
 export function consoleNavigation(
   groups: NavGroup[],
-  t: TFunction
+  t: TFunction,
+  isAdmin: boolean
 ): NavGroup[] {
   const workspace: NavGroup = {
     id: 'workspace',
@@ -75,7 +76,5 @@ export function consoleNavigation(
   const visible = [workspace, developer, usage, ...remaining].filter(
     (group) => group.items.length > 0
   )
-  return visible.some((group) => group.id === 'admin')
-    ? adminNavigation(visible, t)
-    : visible
+  return isAdmin ? adminNavigation(visible, t) : visible
 }

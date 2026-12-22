@@ -21,6 +21,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTablePage, useDataTable } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getAdminPlans } from '../api'
@@ -33,14 +34,15 @@ export function SubscriptionsTable() {
   const columns = useSubscriptionsColumns()
   const { refreshTrigger } = useSubscriptions()
 
-  const { data, isPlaceholderData, isLoading } = useQuery({
-    queryKey: ['admin-subscription-plans', refreshTrigger],
-    queryFn: async () => {
-      const result = requireServerSuccess(await getAdminPlans())
-      return result.data || []
-    },
-    placeholderData: (prev) => prev,
-  })
+  const { data, isPlaceholderData, isLoading, isError, error, refetch } =
+    useQuery({
+      queryKey: ['admin-subscription-plans', refreshTrigger],
+      queryFn: async () => {
+        const result = requireServerSuccess(await getAdminPlans())
+        return result.data || []
+      },
+      placeholderData: (prev) => prev,
+    })
 
   const plans = useMemo(() => data || [], [data])
 
@@ -50,6 +52,12 @@ export function SubscriptionsTable() {
     withFilteredRowModel: false,
     withFacetedRowModel: false,
   })
+
+  if (isError) {
+    return (
+      <ErrorState description={error.message} onRetry={() => void refetch()} />
+    )
+  }
 
   return (
     <DataTablePage

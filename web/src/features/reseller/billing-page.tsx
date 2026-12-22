@@ -34,6 +34,7 @@ import {
 } from '@/components/data-table'
 import { DatePicker } from '@/components/date-picker'
 import { SectionPageLayout } from '@/components/layout'
+import { CursorPagination } from '@/components/lighting/cursor-pagination'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -567,29 +568,21 @@ export function ResellerBillingTable({
           ]}
         />
       )}
-      <div className='flex gap-2'>
-        <Button
-          variant='outline'
-          disabled={after === 0}
-          onClick={() => {
-            setAfter(0)
-            setProjectionRevision(undefined)
-          }}
-        >
-          {t('First page')}
-        </Button>
-        <Button
-          variant='outline'
-          disabled={!query.data?.next_cursor}
-          onClick={() => {
-            setProjectionRevision(query.data?.projection_revision)
-            setCutoff(query.data?.until ?? cutoff)
-            setAfter(query.data?.next_cursor ?? 0)
-          }}
-        >
-          {t('Next page')}
-        </Button>
-      </div>
+      <CursorPagination
+        canGoBack={after !== 0}
+        canGoNext={Boolean(query.data?.next_cursor)}
+        busy={query.isFetching}
+        onFirst={() => {
+          setAfter(0)
+          setProjectionRevision(undefined)
+        }}
+        onNext={() => {
+          setProjectionRevision(query.data?.projection_revision)
+          setCutoff(query.data?.until ?? cutoff)
+          setAfter(query.data?.next_cursor ?? 0)
+        }}
+        nextLabel={t('Next page')}
+      />
     </div>
   )
 }

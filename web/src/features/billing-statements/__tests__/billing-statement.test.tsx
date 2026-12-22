@@ -100,3 +100,60 @@ test.each(['agent', 'platform'] as const)(
     )
   }
 )
+
+test('statement errors retry and the shared cursor pager preserves page ownership', async () => {
+  useAuthStore.getState().auth.setUser({ id: 3, username: 'alice', role: 1 })
+  let attempts = 0
+  const get = vi.spyOn(api, 'get').mockImplementation(async () => {
+    attempts += 1
+    if (attempts === 1) {
+      return { data: { success: false, message: 'Statement unavailable' } }
+    }
+    return {
+      data: {
+        success: true,
+        data: {
+          as_of: 1791068400,
+          recorded_until: 1791068400,
+          logging_enabled: true,
+          totals: { confirmed: 0, refund: 0, net: 0 },
+          items: [],
+          next: attempts === 2,
+        },
+      },
+    }
+  })
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: { en: { translation: {} } } })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <BillingStatement
+          view='self'
+          initial={{ start: '2026-10-01', end: '2026-10-03' }}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+
+  expect(await screen.findByText('Statement unavailable')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  const next = await screen.findByRole('button', { name: 'Next page' })
+  await waitFor(() => expect(next).toBeEnabled())
+  expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+  fireEvent.click(next)
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      expect.stringContaining('page=2'),
+      expect.any(Object)
+    )
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Previous page' })).toBeEnabled()
+  )
+  expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+})

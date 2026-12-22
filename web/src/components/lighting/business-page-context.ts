@@ -19,6 +19,12 @@ export function describePage(path: string, t: TFunction): BusinessPage | null {
       ),
     }
   }
+  if (/^\/reseller\/(agents|customers)\/[^/]+$/.test(path)) {
+    return { area: 'partners' }
+  }
+  if (path.startsWith('/reseller/observe/')) {
+    return { area: 'analytics' }
+  }
   switch (path) {
     case '/dashboard/overview':
       return {
@@ -200,6 +206,11 @@ export function describePage(path: string, t: TFunction): BusinessPage | null {
           'Review usage attributed to your organization and its members.'
         ),
       }
+    case '/admin/organizations':
+      return {
+        area: 'organization',
+        description: t('Manage organizations, owners, members, and billing.'),
+      }
     case '/organization/members':
       return { area: 'organization' }
     case '/organization/logs':
@@ -211,6 +222,7 @@ export function describePage(path: string, t: TFunction): BusinessPage | null {
           'Review recorded usage for the selected billing period.'
         ),
       }
+    case '/profile':
     case '/security':
       return { area: 'account' }
     default:

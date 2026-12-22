@@ -3,13 +3,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
+import { DetailSheet } from '@/components/lighting/detail-sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { BillingExportButton } from '@/features/billing-export/report-export-button'
 import { formatBeijingDateRange } from '@/lib/beijing-time'
@@ -82,76 +76,71 @@ export function BillDetailsDrawer(props: {
   )
 
   return (
-    <Sheet open={Boolean(props.selected)} onOpenChange={props.onOpenChange}>
-      <SheetContent className='w-full gap-0 sm:w-[96vw] sm:max-w-4xl'>
-        <SheetHeader className='border-border gap-1 border-b px-3 py-3 pr-12 sm:px-5 sm:pr-12'>
-          <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1'>
-            <SheetTitle className='min-w-0 wrap-anywhere'>
-              {t('Bill details')}: {selectedLabel}
-            </SheetTitle>
-            <BillingExportButton
-              report={
-                props.selected
-                  ? reconciliationExportReport(
-                      t,
-                      selectedFilters,
-                      () => {
-                        void detailsQuery.refetch()
-                      },
-                      undefined,
-                      selectedLabel
-                    )
-                  : undefined
-              }
-              disabled={detailsQuery.isFetching || detailsQuery.isError}
-            />
-          </div>
-          <SheetDescription className='text-xs tabular-nums'>
-            {t('Billing period (Beijing time)')}{' '}
-            {formatBeijingDateRange(
-              selectedFilters.startTimestamp,
-              selectedFilters.endTimestamp
+    <DetailSheet
+      open={Boolean(props.selected)}
+      onOpenChange={props.onOpenChange}
+      title={`${t('Bill details')}: ${selectedLabel}`}
+      description={`${t('Billing period (Beijing time)')} ${formatBeijingDateRange(
+        selectedFilters.startTimestamp,
+        selectedFilters.endTimestamp
+      )}`}
+      descriptionVisible
+      wide
+      flush
+      headerActions={
+        <BillingExportButton
+          report={
+            props.selected
+              ? reconciliationExportReport(
+                  t,
+                  selectedFilters,
+                  () => {
+                    void detailsQuery.refetch()
+                  },
+                  undefined,
+                  selectedLabel
+                )
+              : undefined
+          }
+          disabled={detailsQuery.isFetching || detailsQuery.isError}
+        />
+      }
+    >
+      {breakdownDimension ? (
+        <Tabs
+          key={props.selected?.key}
+          defaultValue='records'
+          className='gap-0'
+        >
+          <TabsList className='mx-3 mt-3 mb-1 h-auto max-w-[calc(100%-1.5rem)] flex-wrap justify-start sm:mx-5'>
+            <TabsTrigger value='records'>{t('Bill records')}</TabsTrigger>
+            <TabsTrigger value='breakdown'>
+              {breakdownDimension === 'user_channel'
+                ? t('By channel')
+                : t('By model')}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value='records'>{entries}</TabsContent>
+          <TabsContent value='breakdown'>
+            {breakdownQuery.isError ? (
+              <ErrorState
+                title={t('Unable to load customer bill')}
+                onRetry={() => void breakdownQuery.refetch()}
+              />
+            ) : (
+              <BillDetailBreakdown
+                dimension={breakdownDimension}
+                customer={props.filters.perspective === 'customer'}
+                page={breakdownQuery.data}
+                isLoading={breakdownQuery.isLoading}
+                onPageChange={setBreakdownPage}
+              />
             )}
-          </SheetDescription>
-        </SheetHeader>
-        <div className='min-h-0 flex-1 overflow-auto'>
-          {breakdownDimension ? (
-            <Tabs
-              key={props.selected?.key}
-              defaultValue='records'
-              className='gap-0'
-            >
-              <TabsList className='mx-3 mt-3 mb-1 h-auto max-w-[calc(100%-1.5rem)] flex-wrap justify-start sm:mx-5'>
-                <TabsTrigger value='records'>{t('Bill records')}</TabsTrigger>
-                <TabsTrigger value='breakdown'>
-                  {breakdownDimension === 'user_channel'
-                    ? t('By channel')
-                    : t('By model')}
-                </TabsTrigger>
-              </TabsList>
-              <TabsContent value='records'>{entries}</TabsContent>
-              <TabsContent value='breakdown'>
-                {breakdownQuery.isError ? (
-                  <ErrorState
-                    title={t('Unable to load customer bill')}
-                    onRetry={() => void breakdownQuery.refetch()}
-                  />
-                ) : (
-                  <BillDetailBreakdown
-                    dimension={breakdownDimension}
-                    customer={props.filters.perspective === 'customer'}
-                    page={breakdownQuery.data}
-                    isLoading={breakdownQuery.isLoading}
-                    onPageChange={setBreakdownPage}
-                  />
-                )}
-              </TabsContent>
-            </Tabs>
-          ) : (
-            entries
-          )}
-        </div>
-      </SheetContent>
-    </Sheet>
+          </TabsContent>
+        </Tabs>
+      ) : (
+        entries
+      )}
+    </DetailSheet>
   )
 }

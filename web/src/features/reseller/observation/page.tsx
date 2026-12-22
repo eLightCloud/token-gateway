@@ -26,6 +26,7 @@ import {
 } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { SectionPageLayout } from '@/components/layout'
+import { CursorPagination } from '@/components/lighting/cursor-pagination'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -308,22 +309,15 @@ function LogTable<T>(props: {
             />
           )}
           {(props.onPrevious || props.data.has_more) && (
-            <div className='flex justify-end gap-2'>
-              <Button
-                variant='outline'
-                disabled={!props.onPrevious}
-                onClick={props.onPrevious}
-              >
-                {t('Previous page')}
-              </Button>
-              <Button
-                variant='outline'
-                disabled={!props.data.has_more}
-                onClick={props.onNext}
-              >
-                {t('Next page')}
-              </Button>
-            </div>
+            <CursorPagination
+              canGoBack={Boolean(props.onPrevious)}
+              canGoNext={props.data.has_more}
+              busy={props.pending}
+              onPrevious={props.onPrevious}
+              onNext={props.onNext}
+              previousLabel={t('Previous page')}
+              nextLabel={t('Next page')}
+            />
           )}
         </>
       )}

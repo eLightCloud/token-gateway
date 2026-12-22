@@ -37,22 +37,31 @@ export function useProfile() {
   const [profile, setProfile] = useState<UserProfile | null>(null)
   const [loading, setLoading] = useState(true)
   const [updating, setUpdating] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   // Fetch user profile (with optional silent mode)
   const fetchProfile = useCallback(async (silent = false) => {
     try {
       if (!silent) {
         setLoading(true)
+        setError(null)
       }
       const response = await getUserProfile()
 
       if (response.success && response.data) {
         setProfile(response.data)
+        if (!silent) setError(null)
       } else if (!silent) {
+        setError(response.message || i18next.t('Failed to load profile'))
         handleServerError(response, i18next.t('Failed to load profile'))
       }
     } catch (error) {
       if (!silent) {
+        setError(
+          error instanceof Error
+            ? error.message
+            : i18next.t('Failed to load profile')
+        )
         handleServerError(error, i18next.t('Failed to load profile'))
       }
     } finally {
@@ -126,6 +135,8 @@ export function useProfile() {
     profile,
     loading,
     updating,
+    error,
+    retry: fetchProfile,
     fetchProfile,
     refreshProfile,
     updateProfile,

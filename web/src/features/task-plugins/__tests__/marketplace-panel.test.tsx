@@ -21,6 +21,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import { api } from '@/lib/api'
 import { usePluginSiteStore } from '@/stores/plugin-site-store'
 
 import type { MarketplaceInstallTarget } from '../components/marketplace-install-dialog'
@@ -131,10 +132,38 @@ async function menuChoices(user: ReturnType<typeof userEvent.setup>) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const queryClient of queryClients) queryClient.clear()
   queryClients.length = 0
   vi.unstubAllGlobals()
   usePluginSiteStore.setState({ site: 'ai' })
+})
+
+test('a failed source query shows retry rather than an empty marketplace', async () => {
+  const user = userEvent.setup()
+  installIndexFetchMock()
+  let sourcesUnavailable = true
+  vi.spyOn(api, 'get').mockImplementation(async () => {
+    if (sourcesUnavailable) throw new Error('Source settings unavailable')
+    return { data: { success: true, data: [officialSource] } }
+  })
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  queryClients.push(queryClient)
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MarketplacePanel onKindChange={() => undefined} />
+    </QueryClientProvider>
+  )
+
+  expect(await screen.findByText('Source settings unavailable')).toBeVisible()
+  expect(screen.queryByText('No marketplace sources configured.')).toBeNull()
+  sourcesUnavailable = false
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(
+    await screen.findByRole('heading', { name: officialIndex.name })
+  ).toBeVisible()
 })
 
 describe('MarketplacePanel source switch', () => {

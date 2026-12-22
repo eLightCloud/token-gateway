@@ -20,7 +20,12 @@ import { Loader2, Send, Shield, UserRound, type LucideIcon } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { IconGithub, IconLinuxDo, IconWeChat } from '@/assets/brand-icons'
+import {
+  IconDiscord,
+  IconGithub,
+  IconLinuxDo,
+  IconWeChat,
+} from '@/assets/brand-icons'
 
 import { AuthLayout } from '../auth-layout'
 
@@ -35,6 +40,12 @@ type ProviderMeta = {
 }
 
 const providerDictionary: Record<string, ProviderMeta> = {
+  discord: {
+    label: 'Discord',
+    Icon: (props: { className?: string }) => (
+      <IconDiscord className={props.className} focusable='false' />
+    ),
+  },
   github: {
     label: 'GitHub',
     Icon: (props: { className?: string }) => (

@@ -78,9 +78,13 @@ export function AgentActivation(props: {
                 )}
           </p>
           {completed.enabled && (
-            <Link to='/sign-in' search={{ passwordSetupComplete: true }}>
+            <Button
+              render={
+                <Link to='/sign-in' search={{ passwordSetupComplete: true }} />
+              }
+            >
               {t('Sign In')}
-            </Link>
+            </Button>
           )}
         </>
       )}

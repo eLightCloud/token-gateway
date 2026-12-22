@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { FileWarning } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { RichContent } from '@/components/rich-content'
 import { Button } from '@/components/ui/button'
@@ -43,7 +44,7 @@ export function LegalDocument({
   emptyMessage,
 }: LegalDocumentProps) {
   const { t } = useTranslation()
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: [queryKey],
     queryFn: fetchDocument,
     staleTime: 10 * 60 * 1000,
@@ -68,7 +69,19 @@ export function LegalDocument({
     )
   }
 
-  if (!success || !hasContent) {
+  if (isError || !success) {
+    return (
+      <PublicLayout>
+        <ErrorState
+          title={t('Failed to load')}
+          description={data?.message || t('Please try again later.')}
+          onRetry={() => void refetch()}
+        />
+      </PublicLayout>
+    )
+  }
+
+  if (!hasContent) {
     return (
       <PublicLayout>
         <div className='mx-auto max-w-2xl py-12'>

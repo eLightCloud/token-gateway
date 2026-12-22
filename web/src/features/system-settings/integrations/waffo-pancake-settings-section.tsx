@@ -21,6 +21,7 @@ import type { SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
@@ -79,6 +80,8 @@ export function WaffoPancakeSettingsSection({
   const [phase, setPhase] = React.useState<'idle' | 'verifying'>('idle')
   const [catalog, setCatalog] = React.useState<CatalogStore[]>([])
   const [creatingPair, setCreatingPair] = React.useState(false)
+  const [showCreatePairConfirm, setShowCreatePairConfirm] =
+    React.useState(false)
   const chosenStoreID = selectedBinding.storeID
   const chosenProductID = selectedBinding.productID
   const storeID = savedBinding.storeID
@@ -95,6 +98,7 @@ export function WaffoPancakeSettingsSection({
   // skips when nothing changed.
   const lastVerifiedSignature = React.useRef('')
   const fetchSerialRef = React.useRef(0)
+  const createPairButtonRef = React.useRef<HTMLButtonElement>(null)
 
   // Mount-only — never re-sync from props after the first render. The
   // backend strips PrivateKey from GET /api/option/, so a re-sync would
@@ -268,26 +272,9 @@ export function WaffoPancakeSettingsSection({
 
   // The minted product's SuccessURL is pinned to the current Return URL
   // field, so we prompt before creating when that field is empty.
-  const handleCreatePair = async () => {
-    if (!credsReady) {
-      toast.error(
-        t('Fill in both Merchant ID and API Private Key before creating.')
-      )
-      return
-    }
+  const createPair = async () => {
     const { merchantID, privateKey } = readCreds()
     const trimmedReturn = removeTrailingSlash(returnURL.trim())
-    if (!trimmedReturn) {
-      if (
-        !window.confirm(
-          t(
-            'Payment return URL is empty. Create the product without a SuccessURL redirect?'
-          )
-        )
-      ) {
-        return
-      }
-    }
     setCreatingPair(true)
     try {
       const body = await createWaffoPancakePair({
@@ -341,6 +328,20 @@ export function WaffoPancakeSettingsSection({
     } finally {
       setCreatingPair(false)
     }
+  }
+
+  const handleCreatePair = () => {
+    if (!credsReady) {
+      toast.error(
+        t('Fill in both Merchant ID and API Private Key before creating.')
+      )
+      return
+    }
+    if (!removeTrailingSlash(returnURL.trim())) {
+      setShowCreatePairConfirm(true)
+      return
+    }
+    void createPair()
   }
 
   const verifying = phase === 'verifying'
@@ -513,6 +514,7 @@ export function WaffoPancakeSettingsSection({
                 className='flex-1'
               />
               <Button
+                ref={createPairButtonRef}
                 type='button'
                 variant='outline'
                 onClick={handleCreatePair}
@@ -603,6 +605,20 @@ export function WaffoPancakeSettingsSection({
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        open={showCreatePairConfirm}
+        onOpenChange={setShowCreatePairConfirm}
+        title={t('Confirm')}
+        desc={t(
+          'Payment return URL is empty. Create the product without a SuccessURL redirect?'
+        )}
+        confirmText={t('Create')}
+        finalFocus={createPairButtonRef}
+        handleConfirm={() => {
+          setShowCreatePairConfirm(false)
+          void createPair()
+        }}
+      />
     </div>
   )
 }

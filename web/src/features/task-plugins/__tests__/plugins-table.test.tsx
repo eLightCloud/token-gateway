@@ -369,6 +369,34 @@ test('deleting the active custom version lists what the version taking over cann
   ).toBeVisible()
 })
 
+test('a failed plugin query offers retry instead of showing an empty inventory', async () => {
+  const user = userEvent.setup()
+  let pluginsUnavailable = true
+  vi.spyOn(api, 'get').mockImplementation(async () => {
+    if (pluginsUnavailable) throw new Error('Plugin inventory unavailable')
+    return { data: { success: true, data: [] } }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <QueryClientProvider client={client}>
+      <PluginsTable
+        onKindChange={() => undefined}
+        onDetails={() => undefined}
+        onUpload={() => undefined}
+      />
+    </QueryClientProvider>
+  )
+
+  expect(await screen.findByText('Plugin inventory unavailable')).toBeVisible()
+  expect(screen.queryByText('No plugins of this kind')).toBeNull()
+  pluginsUnavailable = false
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('No plugins of this kind')).toBeVisible()
+})
+
 test('a long pricing notice names five models and counts the rest', async () => {
   const user = userEvent.setup()
   const issues = Array.from({ length: 7 }, (_, index) =>

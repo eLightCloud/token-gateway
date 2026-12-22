@@ -1,3 +1,5 @@
+import { useLocation } from '@tanstack/react-router'
+
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -29,6 +31,7 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AppSidebar } from './app-sidebar'
+import { Main } from './main'
 
 type AuthenticatedLayoutProps = {
   children?: React.ReactNode
@@ -37,8 +40,17 @@ type AuthenticatedLayoutProps = {
 export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
   const defaultOpen = getCookie('sidebar_state') !== 'false'
   const signedIn = useAuthStore((s) => !!s.auth.user)
+  const chatRoute = useLocation({
+    select: (location) => location.pathname.startsWith('/chat/'),
+  })
   // Unmount pages on sign-out, otherwise their queries refetch and toast "Session expired!" / "invalid access token"
   if (!signedIn) return null
+
+  const content = props.children ?? (
+    <BusinessPageScope>
+      <AnimatedOutlet />
+    </BusinessPageScope>
+  )
 
   return (
     <LayoutProvider>
@@ -56,10 +68,11 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
               )}
             >
               <ConsoleHeader />
-              {props.children ?? (
-                <BusinessPageScope>
-                  <AnimatedOutlet />
-                </BusinessPageScope>
+              {chatRoute ? (
+                // Iframe-only chat routes do not use SectionPageLayout.
+                <Main>{content}</Main>
+              ) : (
+                content
               )}
             </SidebarInset>
           </div>

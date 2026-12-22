@@ -38,7 +38,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
@@ -48,7 +47,7 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import { Separator } from '@/components/ui/separator'
-import { handleServerError } from '@/lib/handle-server-error'
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getDeployment, listDeploymentContainers } from '../../api'
@@ -63,6 +62,7 @@ export function ViewDetailsDialog({
   deploymentId: string | number | null
 }) {
   const { t } = useTranslation()
+  const { copyToClipboard } = useCopyToClipboard()
 
   const {
     data: detailsRes,
@@ -116,16 +116,9 @@ export function ViewDetailsDialog({
       .filter(Boolean) as string[]
   }, [details])
 
-  const handleCopyId = async () => {
-    if (deploymentId === null || deploymentId === undefined) {
-      return
-    }
-    try {
-      await navigator.clipboard.writeText(String(deploymentId))
-      toast.success(t('Copied'))
-    } catch (error) {
-      handleServerError(error, t('Copy failed'))
-    }
+  const handleCopyId = () => {
+    if (deploymentId === null) return
+    void copyToClipboard(String(deploymentId))
   }
 
   const handleRefresh = () => {

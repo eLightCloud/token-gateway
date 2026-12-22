@@ -21,6 +21,7 @@ import i18next from 'i18next'
 import { useEffect } from 'react'
 
 import { wechatLoginByCode } from '@/features/auth/api'
+import { OAuthCallbackScreen } from '@/features/auth/components/oauth-callback-screen'
 import { sanitizeAuthRedirect } from '@/features/auth/lib/auth-redirect'
 import { applyAuthBundle, isAuthBundle } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -61,7 +62,9 @@ function OAuthComponent() {
     })()
   }, [navigate, search])
 
-  return null
+  return (
+    <OAuthCallbackScreen provider={search.provider ?? 'wechat'} mode='login' />
+  )
 }
 
 export const Route = createFileRoute('/(auth)/oauth')({

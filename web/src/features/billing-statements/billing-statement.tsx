@@ -15,6 +15,8 @@ import { BillingPeriodControls } from '@/components/billing/billing-period-contr
 import { formatHistoricalCNY } from '@/components/billing/historical-billing'
 import { useBillingDateRange } from '@/components/billing/use-billing-date-range'
 import { StaticDataTable } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
+import { CursorPagination } from '@/components/lighting/cursor-pagination'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -504,9 +506,13 @@ export function BillingStatement(props: {
         </BillingFilterPanel>
         {query.isPending ? <p role='status'>{t('Loading...')}</p> : null}
         {query.isError ? (
-          <p role='alert'>
-            {t(query.error.message || 'Unable to load billing statement')}
-          </p>
+          <ErrorState
+            className='min-h-32'
+            description={t(
+              query.error.message || 'Unable to load billing statement'
+            )}
+            onRetry={() => void query.refetch()}
+          />
         ) : null}
         {statement && total ? (
           <>
@@ -831,22 +837,15 @@ export function BillingStatement(props: {
                   : []),
               ]}
             />
-            <div className='flex gap-2'>
-              <Button
-                variant='outline'
-                disabled={page <= 1}
-                onClick={() => setPage(page - 1)}
-              >
-                {t('Previous page')}
-              </Button>
-              <Button
-                variant='outline'
-                disabled={!statement.next}
-                onClick={() => setPage(page + 1)}
-              >
-                {t('Next page')}
-              </Button>
-            </div>
+            <CursorPagination
+              canGoBack={page > 1}
+              canGoNext={statement.next}
+              busy={query.isFetching}
+              onPrevious={() => setPage(page - 1)}
+              onNext={() => setPage(page + 1)}
+              previousLabel={t('Previous page')}
+              nextLabel={t('Next page')}
+            />
           </>
         ) : null}
       </CardContent>

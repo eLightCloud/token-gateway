@@ -29,7 +29,8 @@ test('groups only visible routes and preserves new upstream entries and badge me
       },
       tools,
     ],
-    i18next.t
+    i18next.t,
+    false
   )
   expect(result.map((g) => [g.title, g.items.map((item) => item.url)])).toEqual(
     [
@@ -51,7 +52,7 @@ test('does not add missing modules to an agent workspace', () => {
       items: [{ title: 'Customers', url: '/reseller/customers' }],
     },
   ]
-  expect(consoleNavigation(agent, i18next.t)).toEqual(agent)
+  expect(consoleNavigation(agent, i18next.t, false)).toEqual(agent)
 })
 
 test('admin entries follow the console work areas without restoring hidden links', () => {
@@ -80,7 +81,8 @@ test('admin entries follow the console work areas without restoring hidden links
         ],
       },
     ],
-    i18next.t
+    i18next.t,
+    true
   )
   expect(
     result.map((group) => [group.title, group.items.map((item) => item.url)])
@@ -92,4 +94,57 @@ test('admin entries follow the console work areas without restoring hidden links
     ['Admin', ['/future-admin']],
   ])
   expect(result[3].items[1]).toEqual(settings)
+})
+
+test('admin grouping uses the explicit role when all admin links are hidden', () => {
+  const result = consoleNavigation(
+    [
+      {
+        id: 'general',
+        title: 'General',
+        items: [
+          { title: 'Overview', url: '/dashboard/overview' },
+          { title: 'Keys', url: '/keys' },
+        ],
+      },
+      {
+        id: 'chat',
+        title: 'Chat',
+        items: [{ title: 'Playground', url: '/playground' }],
+      },
+      {
+        id: 'personal',
+        title: 'Personal',
+        items: [{ title: 'Wallet', url: '/wallet' }],
+      },
+    ],
+    i18next.t,
+    true
+  )
+
+  expect(
+    result.map((group) => [group.title, group.items.map((item) => item.url)])
+  ).toEqual([
+    ['Workspace', ['/dashboard/overview', '/playground']],
+    ['API services', ['/keys']],
+    ['Organizations and billing', ['/wallet']],
+  ])
+})
+
+test('Playground stays in Workspace when overview is hidden for an admin', () => {
+  const result = consoleNavigation(
+    [
+      {
+        id: 'chat',
+        title: 'Chat',
+        items: [{ title: 'Playground', url: '/playground' }],
+      },
+    ],
+    i18next.t,
+    true
+  )
+
+  expect(
+    result.map((group) => [group.title, group.items.map((item) => item.url)])
+  ).toEqual([['Workspace', ['/playground']]])
 })

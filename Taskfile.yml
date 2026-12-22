@@ -38,8 +38,9 @@ tasks:
       - test -s docs/60-marketing/发布说明.md
       - test -s docs/70-research/参考资料.md
       - test -s docs/70-research/备选方案.md
-      - test -s docs/90-ui-ux/页面清单.md
-      - test -s docs/90-ui-ux/交互模式.md
+      - test -s docs/90-ui-ux/公开站与品牌设计规范.md
+      - test -s docs/90-ui-ux/控制台界面设计规范.md
+      - test -s docs/90-ui-ux/组织与账务界面设计规范.md
       - test -s docs/00-context/术语表.md
       - test -s docs/10-product/用户与角色.md
       - test -s docs/templates/adr.md

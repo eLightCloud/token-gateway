@@ -1,23 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { RotateCcw, X } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
+import { DetailSheetContent } from '@/components/lighting/detail-sheet'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
-import {
-  Sheet,
-  SheetContent,
-  SheetClose,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
+import { Sheet } from '@/components/ui/sheet'
 import {
   Table,
   TableBody,
@@ -170,24 +164,12 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
     Object.keys(detail?.meta.usageSchema ?? {}).length > 0 &&
     (usageProfiles.length === 0 || defaultUsageModels.length > 0)
   return (
-    <SheetContent
-      showCloseButton={false}
-      className='w-full gap-0 overflow-hidden sm:max-w-4xl'
-    >
-      <SheetClose
-        render={
-          <Button
-            variant='ghost'
-            size='icon-sm'
-            className='absolute top-3 right-3'
-            aria-label={t('Close')}
-          />
-        }
-      >
-        <X aria-hidden='true' />
-      </SheetClose>
-      <SheetHeader className='shrink-0 gap-2 border-b p-4 pr-12 sm:p-6 sm:pr-14'>
-        <SheetTitle className='flex min-w-0 items-start gap-3'>
+    <DetailSheetContent
+      wide
+      flush
+      bodyClassName='flex min-h-0 flex-col overflow-hidden'
+      title={
+        <span className='flex min-w-0 items-start gap-3'>
           <span className='shrink-0'>
             <PluginIcon
               plugin={{
@@ -203,37 +185,41 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
               i18n.language
             )}
           </span>
-        </SheetTitle>
-        <div className='flex min-w-0 items-center gap-1'>
-          <span className='text-muted-foreground min-w-0 font-mono text-xs break-all'>
-            {key}
-          </span>
-          <CopyButton
-            value={key}
-            className='size-7'
-            iconClassName='size-3.5'
-            aria-label={t('Copy plugin key')}
-          />
-          <Badge
-            variant='secondary'
-            className='ml-auto h-auto max-w-[35%] shrink-0 font-mono break-all whitespace-normal'
-          >
-            {detail?.meta.version ?? props.plugin.meta.version}
-          </Badge>
-        </div>
-        {(parts.provider || parts.login || parts.transform) && (
-          <div className='flex flex-wrap items-center gap-1.5'>
-            <PluginPartsBadges
-              provider={parts.provider}
-              login={parts.login}
-              transform={parts.transform}
+        </span>
+      }
+      description={description || t('Not declared')}
+      descriptionVisible
+      headerContent={
+        <>
+          <div className='flex min-w-0 items-center gap-1'>
+            <span className='text-muted-foreground min-w-0 font-mono text-xs break-all'>
+              {key}
+            </span>
+            <CopyButton
+              value={key}
+              className='size-7'
+              iconClassName='size-3.5'
+              aria-label={t('Copy plugin key')}
             />
+            <Badge
+              variant='secondary'
+              className='ml-auto h-auto max-w-[35%] shrink-0 font-mono break-all whitespace-normal'
+            >
+              {detail?.meta.version ?? props.plugin.meta.version}
+            </Badge>
           </div>
-        )}
-        <SheetDescription className='max-h-24 overflow-y-auto text-xs leading-relaxed break-words'>
-          {description || t('Not declared')}
-        </SheetDescription>
-      </SheetHeader>
+          {(parts.provider || parts.login || parts.transform) && (
+            <div className='flex flex-wrap items-center gap-1.5'>
+              <PluginPartsBadges
+                provider={parts.provider}
+                login={parts.login}
+                transform={parts.transform}
+              />
+            </div>
+          )}
+        </>
+      }
+    >
       <Tabs
         value={tab}
         onValueChange={(value) => {
@@ -401,6 +387,6 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
           {sandboxVisited && <PluginSandbox pluginKey={key} />}
         </TabsContent>
       </Tabs>
-    </SheetContent>
+    </DetailSheetContent>
   )
 }

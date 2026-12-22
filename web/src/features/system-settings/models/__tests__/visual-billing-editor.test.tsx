@@ -16,23 +16,68 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
+import { toast } from 'sonner'
 import { assert, describe, expect, test, vi } from 'vitest'
 
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 import { evaluateBillingExpression } from '@/features/pricing/lib/billing-expression/runtime'
+import { copyToClipboard } from '@/lib/copy-to-clipboard'
 
 import { BillingConditionValueInput } from '../billing-time-fields'
 import { TieredPricingEditor } from '../tiered-pricing-editor'
+
+vi.mock('@/lib/copy-to-clipboard', () => ({ copyToClipboard: vi.fn() }))
 
 const expression =
   'weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5 && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18))\n  ? tier("peak", p * 3 + cr * 0.10 + c * 9)\n  : tier("off_peak", p * 1.5 + cr * 0.05 + c * 4.5)'
 
 const chainedExpression =
   'len <= 32000 && c <= 200 ? tier("discount", p * 0.8 + c * 2 + cr * 0.16 + cc * 0.17) : len <= 32000 ? tier("short", p * 0.8 + c * 8 + cr * 0.16 + cc * 0.17) : len <= 128000 ? tier("mid", p * 1.2 + c * 16 + cr * 0.16 + cc * 0.17) : tier("long", p * 2.4 + c * 24 + cr * 0.16 + cc * 0.17)'
+
+test('copies the model-specific LLM prompt and reports clipboard outcomes', async () => {
+  vi.mocked(copyToClipboard)
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(false)
+  const success = vi.spyOn(toast, 'success')
+  const failure = vi.spyOn(toast, 'error')
+  const user = userEvent.setup()
+  render(
+    <TieredPricingEditor
+      modelName='example-model'
+      billingExpr='tier("base", p * 2 + c * 4)'
+      requestRuleExpr=''
+      onBillingExprChange={vi.fn()}
+      onRequestRuleExprChange={vi.fn()}
+    />
+  )
+
+  await user.click(screen.getByRole('combobox', { name: 'Editor mode' }))
+  await user.click(screen.getByRole('option', { name: 'Expression editor' }))
+  await user.click(screen.getByRole('button', { name: 'LLM prompt helper' }))
+  const copy = screen.getByRole('button', { name: 'Copy prompt' })
+  await user.click(copy)
+  await waitFor(() => expect(copyToClipboard).toHaveBeenCalledTimes(1))
+  expect(vi.mocked(copyToClipboard).mock.calls[0][0]).toContain(
+    'Current model: example-model'
+  )
+  expect(success).toHaveBeenCalledWith('Copied to clipboard')
+
+  await user.click(copy)
+  await waitFor(() =>
+    expect(failure).toHaveBeenCalledWith('Failed to copy to clipboard')
+  )
+})
 
 test.each([
   [

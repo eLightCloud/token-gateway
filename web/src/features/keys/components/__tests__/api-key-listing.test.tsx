@@ -371,6 +371,16 @@ it.each(['row', 'selection'])(
   }
 )
 
+it('summarizes the server total separately from the current page status', async () => {
+  await renderKeysPage()
+  expect(screen.getByText('Matching results').parentElement).toHaveTextContent(
+    'Matching results 1'
+  )
+  expect(screen.getByRole('group', { name: 'On this page' })).toHaveTextContent(
+    'On this page 1Enabled 1'
+  )
+})
+
 it('combines creation and last use while keeping expiry, models and IP restrictions separate', async () => {
   await renderKeysPage()
   for (const name of ['Name', 'API Key', 'Group', 'Models', 'IP Restriction']) {
@@ -427,7 +437,9 @@ it.each([
         status: nextStatus,
       })
     )
-    await screen.findByText(nextLabel)
+    await screen.findByText(nextLabel, {
+      selector: '[data-slot="status-badge"] > span',
+    })
     expect(post).not.toHaveBeenCalled()
   }
 )
@@ -437,8 +449,16 @@ it('keeps expired status when the server refuses reactivation', async () => {
   put.mockResolvedValue({ data: { success: false, message: 'Token expired' } })
   await userEvent.click(screen.getByRole('button', { name: 'Enable' }))
   await screen.findByText('Token expired')
-  expect(screen.getByText('Expired')).toBeInTheDocument()
-  expect(screen.queryByText('Enabled')).not.toBeInTheDocument()
+  expect(
+    screen.getByText('Expired', {
+      selector: '[data-slot="status-badge"] > span',
+    })
+  ).toBeInTheDocument()
+  expect(
+    screen.queryByText('Enabled', {
+      selector: '[data-slot="status-badge"] > span',
+    })
+  ).not.toBeInTheDocument()
   expect(post).not.toHaveBeenCalled()
 })
 

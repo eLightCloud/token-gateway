@@ -201,6 +201,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           {
             title: t('Reseller management'),
             url: '/reseller/agents',
+            activeDescendants: true,
             icon: Users,
           },
           {
@@ -222,6 +223,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Organizations'),
             url: '/admin/organizations',
             activeUrls: ['/admin/organizations'],
+            activeDescendants: true,
             icon: Building2,
           },
           {
@@ -244,6 +246,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Customer bill'),
             url: '/reconciliation',
             icon: ReceiptText,
+            requiredRole: ROLE.SUPER_ADMIN,
           },
           {
             title: t('Plugins'),

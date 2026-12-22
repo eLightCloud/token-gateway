@@ -29,6 +29,7 @@ const FEEDBACK_URL = 'https://github.com/QuantumNous/new-api/issues'
 type GeneralErrorProps = React.HTMLAttributes<HTMLDivElement> & {
   minimal?: boolean
   error?: unknown
+  statusCode?: number
 }
 
 function getHttpStatus(error: unknown): number | undefined {
@@ -43,6 +44,7 @@ export function GeneralError({
   className,
   minimal = false,
   error,
+  statusCode,
 }: GeneralErrorProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -50,7 +52,7 @@ export function GeneralError({
   useEffect(() => {
     recoverFromChunkLoadError(error)
   }, [error])
-  const status = getHttpStatus(error)
+  const status = statusCode ?? getHttpStatus(error)
   const isRateLimited = status === 429
   const title = isRateLimited
     ? t('Too many requests')
@@ -60,8 +62,8 @@ export function GeneralError({
     : t('Please try again later.')
 
   return (
-    <div className={cn('h-svh w-full', className)}>
-      <div className='m-auto flex h-full w-full flex-col items-center justify-center gap-2'>
+    <div className={cn('flex min-h-svh w-full', className)}>
+      <div className='m-auto flex w-full flex-col items-center justify-center gap-2 py-8'>
         {!minimal && status !== undefined && (
           <h1 className='text-[7rem] leading-tight font-bold'>{status}</h1>
         )}

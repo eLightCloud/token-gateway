@@ -32,20 +32,20 @@ export function adminNavigation(groups: NavGroup[], t: TFunction): NavGroup[] {
   }
   const personal: NavGroup[] = []
   const remaining: NavGroup[] = []
-  const workspace: NavGroup[] = []
+  const workspace: NavGroup = {
+    id: 'workspace',
+    title: t('Workspace'),
+    items: [],
+  }
   for (const group of groups) {
     switch (group.id) {
       case 'workspace':
-        workspace.push(group)
+        workspace.items.push(...group.items)
         break
       case 'developer':
         for (const item of group.items) {
-          if (item.url === '/playground' && workspace[0]) {
-            workspace[0] = {
-              ...workspace[0],
-              items: [...workspace[0].items, item],
-            }
-          } else if (item.url === '/keys') api.items.push(item)
+          if (item.url === '/playground') workspace.items.push(item)
+          else if (item.url === '/keys') api.items.push(item)
           else tools.items.push(item)
         }
         break
@@ -124,7 +124,7 @@ export function adminNavigation(groups: NavGroup[], t: TFunction): NavGroup[] {
     )
   }
   return [
-    ...workspace,
+    workspace,
     api,
     monitoring,
     business,

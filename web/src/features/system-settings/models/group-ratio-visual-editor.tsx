@@ -40,12 +40,8 @@ import { AutoGroupOrderItem } from '@/components/auto-group-order-item'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { Dialog } from '@/components/dialog'
-import {
-  sideDrawerContentClassName,
-  sideDrawerFormClassName,
-  sideDrawerHeaderClassName,
-} from '@/components/drawer-layout'
 import { EmptyState } from '@/components/empty-state'
+import { DetailSheet } from '@/components/lighting/detail-sheet'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -71,13 +67,6 @@ import {
 } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -1351,153 +1340,148 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
   ])
 
   return (
-    <Sheet open={name !== null} onOpenChange={props.onOpenChange}>
-      <SheetContent
-        side='right'
-        className={sideDrawerContentClassName('sm:max-w-lg')}
-      >
-        <SheetHeader className={sideDrawerHeaderClassName()}>
-          <SheetTitle>
-            {t('Group details')}
-            {name ? `: ${name}` : ''}
-          </SheetTitle>
-          <SheetDescription>
-            {t('Everything configured for this group, in one place.')}
-          </SheetDescription>
-        </SheetHeader>
-
-        {detail && (
-          <div className={sideDrawerFormClassName('gap-5')}>
-            <section className='space-y-2'>
-              <h3 className='text-sm font-semibold'>{t('Overview')}</h3>
-              <dl className='space-y-1.5 text-sm'>
-                <div className='flex justify-between'>
-                  <dt className='text-muted-foreground'>{t('Ratio')}</dt>
-                  <dd className='font-medium'>{detail.ratio ?? '-'}</dd>
-                </div>
-                <div className='flex justify-between'>
-                  <dt className='text-muted-foreground'>{t('Top-up ratio')}</dt>
-                  <dd className='font-medium'>
-                    {detail.topupRatio ?? t('Not set')}
+    <DetailSheet
+      open={name !== null}
+      onOpenChange={props.onOpenChange}
+      title={
+        <>
+          {t('Group details')}
+          {name ? `: ${name}` : ''}
+        </>
+      }
+      description={t('Everything configured for this group, in one place.')}
+      descriptionVisible
+      bodyClassName='gap-5'
+    >
+      {detail && (
+        <>
+          <section className='space-y-2'>
+            <h3 className='text-sm font-semibold'>{t('Overview')}</h3>
+            <dl className='space-y-1.5 text-sm'>
+              <div className='flex justify-between'>
+                <dt className='text-muted-foreground'>{t('Ratio')}</dt>
+                <dd className='font-medium'>{detail.ratio ?? '-'}</dd>
+              </div>
+              <div className='flex justify-between'>
+                <dt className='text-muted-foreground'>{t('Top-up ratio')}</dt>
+                <dd className='font-medium'>
+                  {detail.topupRatio ?? t('Not set')}
+                </dd>
+              </div>
+              <div className='flex justify-between'>
+                <dt className='text-muted-foreground'>
+                  {t('User selectable')}
+                </dt>
+                <dd className='font-medium'>
+                  {detail.selectable ? t('Yes') : t('No')}
+                </dd>
+              </div>
+              {detail.selectable && detail.description && (
+                <div className='flex justify-between gap-4'>
+                  <dt className='text-muted-foreground'>{t('Description')}</dt>
+                  <dd className='text-right font-medium'>
+                    {detail.description}
                   </dd>
                 </div>
-                <div className='flex justify-between'>
-                  <dt className='text-muted-foreground'>
-                    {t('User selectable')}
-                  </dt>
-                  <dd className='font-medium'>
-                    {detail.selectable ? t('Yes') : t('No')}
-                  </dd>
-                </div>
-                {detail.selectable && detail.description && (
-                  <div className='flex justify-between gap-4'>
-                    <dt className='text-muted-foreground'>
-                      {t('Description')}
-                    </dt>
-                    <dd className='text-right font-medium'>
-                      {detail.description}
-                    </dd>
-                  </div>
-                )}
-                <div className='flex justify-between'>
-                  <dt className='text-muted-foreground'>
-                    {t('Auto group order')}
-                  </dt>
-                  <dd className='font-medium'>
-                    {detail.autoIndex >= 0
-                      ? t('Position {{position}}', {
-                          position: detail.autoIndex + 1,
-                        })
-                      : t('Not included')}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-
-            <section className='space-y-2'>
-              <h3 className='text-sm font-semibold'>
-                {t('Ratio overrides when billed as this group')}
-              </h3>
-              {detail.incomingOverrides.length === 0 ? (
-                <p className='text-muted-foreground text-sm'>{t('None')}</p>
-              ) : (
-                <ul className='space-y-1 text-sm'>
-                  {detail.incomingOverrides.map((item) => (
-                    <li
-                      key={item.userGroup}
-                      className='flex justify-between rounded-md border px-3 py-1.5'
-                    >
-                      <span>
-                        {t('Users in {{group}}', { group: item.userGroup })}
-                      </span>
-                      <span className='font-medium'>{item.ratio}</span>
-                    </li>
-                  ))}
-                </ul>
               )}
-            </section>
+              <div className='flex justify-between'>
+                <dt className='text-muted-foreground'>
+                  {t('Auto group order')}
+                </dt>
+                <dd className='font-medium'>
+                  {detail.autoIndex >= 0
+                    ? t('Position {{position}}', {
+                        position: detail.autoIndex + 1,
+                      })
+                    : t('Not included')}
+                </dd>
+              </div>
+            </dl>
+          </section>
 
-            <section className='space-y-2'>
-              <h3 className='text-sm font-semibold'>
-                {t('Ratio overrides for users of this group')}
-              </h3>
-              {detail.outgoingOverrides.length === 0 ? (
-                <p className='text-muted-foreground text-sm'>{t('None')}</p>
-              ) : (
-                <ul className='space-y-1 text-sm'>
-                  {detail.outgoingOverrides.map((item) => (
-                    <li
-                      key={item.targetGroup}
-                      className='flex justify-between rounded-md border px-3 py-1.5'
-                    >
-                      <span>
-                        {t('When billed as {{group}}', {
-                          group: item.targetGroup,
-                        })}
-                      </span>
-                      <span className='font-medium'>{item.ratio}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
+          <section className='space-y-2'>
+            <h3 className='text-sm font-semibold'>
+              {t('Ratio overrides when billed as this group')}
+            </h3>
+            {detail.incomingOverrides.length === 0 ? (
+              <p className='text-muted-foreground text-sm'>{t('None')}</p>
+            ) : (
+              <ul className='space-y-1 text-sm'>
+                {detail.incomingOverrides.map((item) => (
+                  <li
+                    key={item.userGroup}
+                    className='flex justify-between rounded-md border px-3 py-1.5'
+                  >
+                    <span>
+                      {t('Users in {{group}}', { group: item.userGroup })}
+                    </span>
+                    <span className='font-medium'>{item.ratio}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
-            <section className='space-y-2'>
-              <h3 className='text-sm font-semibold'>
-                {t('Special visibility rules')}
-              </h3>
-              {detail.visibilityRules.length === 0 ? (
-                <p className='text-muted-foreground text-sm'>{t('None')}</p>
-              ) : (
-                <ul className='space-y-1 text-sm'>
-                  {detail.visibilityRules.map((rule) => (
-                    <li
-                      key={`${rule.userGroup}-${rule.visible}`}
-                      className='flex items-center justify-between rounded-md border px-3 py-1.5'
+          <section className='space-y-2'>
+            <h3 className='text-sm font-semibold'>
+              {t('Ratio overrides for users of this group')}
+            </h3>
+            {detail.outgoingOverrides.length === 0 ? (
+              <p className='text-muted-foreground text-sm'>{t('None')}</p>
+            ) : (
+              <ul className='space-y-1 text-sm'>
+                {detail.outgoingOverrides.map((item) => (
+                  <li
+                    key={item.targetGroup}
+                    className='flex justify-between rounded-md border px-3 py-1.5'
+                  >
+                    <span>
+                      {t('When billed as {{group}}', {
+                        group: item.targetGroup,
+                      })}
+                    </span>
+                    <span className='font-medium'>{item.ratio}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className='space-y-2'>
+            <h3 className='text-sm font-semibold'>
+              {t('Special visibility rules')}
+            </h3>
+            {detail.visibilityRules.length === 0 ? (
+              <p className='text-muted-foreground text-sm'>{t('None')}</p>
+            ) : (
+              <ul className='space-y-1 text-sm'>
+                {detail.visibilityRules.map((rule) => (
+                  <li
+                    key={`${rule.userGroup}-${rule.visible}`}
+                    className='flex items-center justify-between rounded-md border px-3 py-1.5'
+                  >
+                    <span>
+                      {rule.visible
+                        ? t('Extra visible to {{group}}', {
+                            group: rule.userGroup,
+                          })
+                        : t('Hidden from {{group}}', {
+                            group: rule.userGroup,
+                          })}
+                    </span>
+                    <StatusBadge
+                      variant={rule.visible ? 'info' : 'danger'}
+                      copyable={false}
                     >
-                      <span>
-                        {rule.visible
-                          ? t('Extra visible to {{group}}', {
-                              group: rule.userGroup,
-                            })
-                          : t('Hidden from {{group}}', {
-                              group: rule.userGroup,
-                            })}
-                      </span>
-                      <StatusBadge
-                        variant={rule.visible ? 'info' : 'danger'}
-                        copyable={false}
-                      >
-                        {rule.visible ? t('Visible') : t('Hidden')}
-                      </StatusBadge>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          </div>
-        )}
-      </SheetContent>
-    </Sheet>
+                      {rule.visible ? t('Visible') : t('Hidden')}
+                    </StatusBadge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      )}
+    </DetailSheet>
   )
 }

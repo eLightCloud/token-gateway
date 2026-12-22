@@ -128,7 +128,9 @@ describe('group settings workspace', () => {
         .map((input) => input.value)
     ).toEqual(['group_2', 'group_1', 'default', 'vip'])
 
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     const saved = onSave.mock.calls[0][0]
     expect(JSON.parse(saved.GroupRatio)).toEqual({
@@ -347,5 +349,32 @@ describe('group settings workspace', () => {
     expect(
       screen.getAllByRole('textbox', { name: 'Group description' })[1]
     ).toHaveValue('Updated description')
+  })
+
+  it('opens read-only group details in the shared detail sheet with all configured fields', async () => {
+    const user = userEvent.setup()
+    render(
+      <Fixture
+        initial={{
+          GroupGroupRatio: '{"default":{"vip":0.5}}',
+          GroupSpecialUsableGroup:
+            '{"vip":{"+:default":"Visible to premium users"}}',
+        }}
+      />
+    )
+
+    await user.click(screen.getAllByRole('button', { name: 'Details' })[0])
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Group details: default',
+    })
+    expect(dialog).toHaveClass('lighting-detail-sheet')
+    expect(dialog).toHaveTextContent(
+      'Everything configured for this group, in one place.'
+    )
+    expect(dialog).toHaveTextContent('Standard access')
+    expect(dialog).toHaveTextContent('Position 1')
+    expect(dialog).toHaveTextContent('When billed as vip')
+    expect(dialog).toHaveTextContent('0.5')
+    expect(dialog).toHaveTextContent('Extra visible to vip')
   })
 })

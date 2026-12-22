@@ -22,17 +22,8 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTablePage, useDataTable } from '@/components/data-table'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -42,6 +33,7 @@ import { deleteDeployment, listDeployments, searchDeployments } from '../api'
 import { getDeploymentStatusOptions } from '../constants'
 import { deploymentsQueryKeys } from '../lib'
 import type { Deployment } from '../types'
+import { DeploymentListSummary } from './deployment-list-summary'
 import { useDeploymentsColumns } from './deployments-columns'
 import { ExtendDeploymentDialog } from './dialogs/extend-deployment-dialog'
 import { RenameDeploymentDialog } from './dialogs/rename-deployment-dialog'
@@ -116,7 +108,7 @@ export function DeploymentsTable() {
   const [deleteTarget, setDeleteTarget] = useState<Deployment | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isPlaceholderData } = useQuery({
     queryKey: deploymentsQueryKeys.list({
       keyword,
       status: activeStatus,
@@ -225,6 +217,13 @@ export function DeploymentsTable() {
     <>
       <DataTablePage
         panelTitle={t('Model deployments')}
+        summary={
+          <DeploymentListSummary
+            pending={isPlaceholderData}
+            rows={deployments}
+            total={data?.data?.total}
+          />
+        }
         table={table}
         columns={columns}
         isLoading={isLoading}
@@ -295,36 +294,24 @@ export function DeploymentsTable() {
         currentName={renameCurrentName}
       />
 
-      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('Confirm delete')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t(
-                'Are you sure you want to delete deployment "{{name}}"? This action cannot be undone.',
-                {
-                  name:
-                    deleteTarget?.container_name ||
-                    deleteTarget?.deployment_name ||
-                    deleteTarget?.id,
-                }
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isDeleting}>
-              {t('Cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              disabled={isDeleting}
-              variant='destructive'
-            >
-              {isDeleting ? t('Deleting...') : t('Delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title={t('Confirm delete')}
+        desc={t(
+          'Are you sure you want to delete deployment "{{name}}"? This action cannot be undone.',
+          {
+            name:
+              deleteTarget?.container_name ||
+              deleteTarget?.deployment_name ||
+              deleteTarget?.id,
+          }
+        )}
+        confirmText={isDeleting ? t('Deleting...') : t('Delete')}
+        destructive
+        isLoading={isDeleting}
+        handleConfirm={handleDelete}
+      />
     </>
   )
 }

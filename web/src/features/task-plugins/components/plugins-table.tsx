@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTablePage, useDataTable } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -64,6 +65,7 @@ import type { TaskPluginListItem, TaskPluginUsage } from '../types'
 import { PluginCard } from './plugin-card'
 import { PluginIcon } from './plugin-icon'
 import { PluginKindSwitch } from './plugin-kind-switch'
+import { PluginListSummary } from './plugin-list-summary'
 import { PluginPartsBadges } from './plugin-parts-badges'
 import { PluginWebsiteLink } from './plugin-website-link'
 import { RevokedPluginWarning } from './revoked-plugin-warning'
@@ -443,37 +445,56 @@ export function PluginsTable(props: PluginsTableProps) {
   )
   return (
     <>
-      <DataTablePage
-        panelTitle={t('Installed plugins')}
-        table={table}
-        columns={columns}
-        isLoading={pluginsQuery.isLoading}
-        isFetching={pluginsQuery.isFetching}
-        emptyTitle={t('No plugins of this kind')}
-        emptyDescription={t('Upload a JavaScript plugin.')}
-        skeletonKeyPrefix='task-plugin'
-        applyHeaderSize
-        enableCardView
-        cardGridClassName='grid grid-cols-1 gap-4 @min-[48rem]/content:grid-cols-2'
-        viewModeStorageKey={VIEW_MODE_STORAGE_KEY}
-        renderCard={(row) => (
-          <PluginCard
-            row={row}
-            kind={kind}
-            revoked={findRevokedEntry(communityIndex, row.original.source_hash)}
-          />
-        )}
-        toolbarProps={{
-          searchPlaceholder: t('Filter plugins...'),
-          additionalSearch: (
-            <PluginKindSwitch
-              value={kind}
-              counts={kindCounts}
-              onValueChange={props.onKindChange}
+      {pluginsQuery.isError ? (
+        <ErrorState
+          description={pluginsQuery.error.message}
+          onRetry={() => void pluginsQuery.refetch()}
+        />
+      ) : (
+        <DataTablePage
+          panelTitle={t('Installed plugins')}
+          summary={
+            <PluginListSummary
+              rows={table
+                .getPaginationRowModel()
+                .rows.map((row) => row.original)}
+              total={table.getFilteredRowModel().rows.length}
+              pending={pluginsQuery.isLoading}
             />
-          ),
-        }}
-      />
+          }
+          table={table}
+          columns={columns}
+          isLoading={pluginsQuery.isLoading}
+          isFetching={pluginsQuery.isFetching}
+          emptyTitle={t('No plugins of this kind')}
+          emptyDescription={t('Upload a JavaScript plugin.')}
+          skeletonKeyPrefix='task-plugin'
+          applyHeaderSize
+          enableCardView
+          cardGridClassName='grid grid-cols-1 gap-4 @min-[48rem]/content:grid-cols-2'
+          viewModeStorageKey={VIEW_MODE_STORAGE_KEY}
+          renderCard={(row) => (
+            <PluginCard
+              row={row}
+              kind={kind}
+              revoked={findRevokedEntry(
+                communityIndex,
+                row.original.source_hash
+              )}
+            />
+          )}
+          toolbarProps={{
+            searchPlaceholder: t('Filter plugins...'),
+            additionalSearch: (
+              <PluginKindSwitch
+                value={kind}
+                counts={kindCounts}
+                onValueChange={props.onKindChange}
+              />
+            ),
+          }}
+        />
+      )}
       <ConfirmDialog
         open={Boolean(statusConfirmation)}
         onOpenChange={(open) => {

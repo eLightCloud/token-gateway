@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 
 import { DataTableColumnHeader } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
 import {
   Tooltip,
   TooltipContent,
@@ -225,16 +226,17 @@ export function createFailReasonColumn<T>(config: {
 
       return (
         <>
-          <button
+          <Button
             type='button'
-            className='group flex max-w-[200px] items-center gap-1 text-left text-xs'
+            variant='ghost'
+            className='group h-auto max-w-[200px] gap-1 p-0 text-left text-xs font-normal whitespace-normal hover:bg-transparent'
             onClick={() => setDialogOpen(true)}
             title={cellTitle}
           >
             <span className='truncate leading-snug text-red-600 group-hover:underline dark:text-red-400'>
               {failReason}
             </span>
-          </button>
+          </Button>
           <FailReasonDialog
             failReason={failReason}
             open={dialogOpen}

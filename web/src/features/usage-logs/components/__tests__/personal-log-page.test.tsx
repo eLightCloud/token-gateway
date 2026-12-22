@@ -371,7 +371,8 @@ test('returning to the first numbered page reuses the count for the same snapsho
   const previous = screen.getByRole('button', { name: 'Go to previous page' })
   await user.click(previous)
   await waitFor(() => expect(previous).toBeDisabled())
-  expect(screen.getByText('237')).toBeVisible()
+  const pager = screen.getByRole('navigation', { name: 'Page' })
+  expect(within(pager).getByText('237')).toBeVisible()
   expect(calls.filter((url) => url.startsWith('/api/log?'))).toHaveLength(2)
 })
 

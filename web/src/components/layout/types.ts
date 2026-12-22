@@ -27,6 +27,8 @@ type BaseNavItem = {
   badge?: string
   icon?: React.ElementType
   activeUrls?: (LinkProps['to'] | (string & {}))[]
+  /** Mark this entry active for direct child routes, but not lookalike prefixes. */
+  activeDescendants?: boolean
   configUrls?: (LinkProps['to'] | (string & {}))[]
   /**
    * Minimum role required to see this item in the sidebar. When set, the item
@@ -147,4 +149,6 @@ export type ResolvedSidebarView = {
   key: string
   view: SidebarView | null
   navGroups: NavGroup[]
+  /** Visible root destinations, retained while a nested workspace is active. */
+  rootNavGroups: NavGroup[]
 }

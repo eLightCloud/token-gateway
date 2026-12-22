@@ -110,7 +110,7 @@ Token 字段只展示当前账单事实中已经保存的数值。系统不在�
 
 ## 6. 对账工作台
 
-更新后的对账主体视觉基准：[`../90-ui-ux/uis/token-bill-reconciliation-subjects.png`](../90-ui-ux/uis/token-bill-reconciliation-subjects.png)。
+现行页面入口、视觉参考和验收范围见[客户对账界面规范](../90-ui-ux/组织与账务界面设计规范.md#客户对账)。
 
 侧边栏保留一个 `root` 专属入口：“Token 账单”。页面为单一工作台，不再展示数据源、采集健康、差异处置、关账或同步任务。
 

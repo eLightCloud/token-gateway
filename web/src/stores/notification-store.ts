@@ -19,6 +19,20 @@ For commercial licensing, please contact support@quantumnous.com
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
+const REMINDER_SESSION_KEY = 'notification-reminders'
+
+function getSessionReminderKeys(): string[] {
+  try {
+    const value: unknown = JSON.parse(
+      window.sessionStorage.getItem(REMINDER_SESSION_KEY) || '[]'
+    )
+    if (!Array.isArray(value)) return []
+    return value.filter((key): key is string => typeof key === 'string')
+  } catch {
+    return []
+  }
+}
+
 interface NotificationState {
   // Last read Notice content signature (full trimmed message)
   lastReadNotice: string
@@ -46,11 +60,20 @@ export const useNotificationStore = create<NotificationState>()(
     (set, get) => ({
       lastReadNotice: '',
       readAnnouncementKeys: [],
-      shownReminderKeys: [],
+      shownReminderKeys: getSessionReminderKeys(),
       markReminderShown: (key) =>
-        set((state) => ({
-          shownReminderKeys: [...new Set([...state.shownReminderKeys, key])],
-        })),
+        set((state) => {
+          const keys = [...new Set([...state.shownReminderKeys, key])]
+          try {
+            window.sessionStorage.setItem(
+              REMINDER_SESSION_KEY,
+              JSON.stringify(keys)
+            )
+          } catch {
+            // Keep the in-memory reminder state when session storage is unavailable.
+          }
+          return { shownReminderKeys: keys }
+        }),
       closedUntilDate: null,
 
       markNoticeRead: (noticeContent: string) => {
@@ -88,8 +111,13 @@ export const useNotificationStore = create<NotificationState>()(
       partialize: (state) => ({
         lastReadNotice: state.lastReadNotice,
         readAnnouncementKeys: state.readAnnouncementKeys,
-        shownReminderKeys: state.shownReminderKeys,
         closedUntilDate: state.closedUntilDate,
+      }),
+      // Automatic reminders are session-scoped; read status remains persistent.
+      merge: (persistedState, currentState) => ({
+        ...currentState,
+        ...(persistedState as Partial<NotificationState> | undefined),
+        shownReminderKeys: currentState.shownReminderKeys,
       }),
     }
   )

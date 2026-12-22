@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { ExternalLink, Copy, Music } from 'lucide-react'
 import { useState, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
@@ -27,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Spinner } from '@/components/ui/spinner'
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 
 import type { AudioClip } from '../../types'
 
@@ -48,6 +48,7 @@ function formatDuration(seconds?: number): string {
 
 function AudioClipCard({ clip }: { clip: AudioClip }) {
   const { t } = useTranslation()
+  const { copyToClipboard } = useCopyToClipboard()
   const [hasError, setHasError] = useState(false)
   const audioRef = useRef<HTMLAudioElement>(null)
 
@@ -111,10 +112,7 @@ function AudioClipCard({ clip }: { clip: AudioClip }) {
               variant='outline'
               size='sm'
               className='h-7 gap-1 text-xs'
-              onClick={() => {
-                navigator.clipboard.writeText(audioUrl)
-                toast.success(t('Copied'))
-              }}
+              onClick={() => void copyToClipboard(audioUrl)}
             >
               <Copy className='h-3 w-3' />
               {t('Copy Link')}

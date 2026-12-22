@@ -68,6 +68,7 @@ export function Wallet(props: WalletProps) {
   const [statementView, setStatementView] = useState<'self' | 'wallet'>()
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)
+  const [userError, setUserError] = useState<string | null>(null)
   const [topupAmount, setTopupAmount] = useState(0)
   const [selectedPreset, setSelectedPreset] = useState<number | null>(null)
   const [selectedPaymentMethod, setSelectedPaymentMethod] =
@@ -122,17 +123,19 @@ export function Wallet(props: WalletProps) {
   const fetchUser = useCallback(async () => {
     try {
       setUserLoading(true)
+      setUserError(null)
       const response = await getSelf()
       if (response.success && response.data) {
         setUser(response.data as UserWalletData)
+      } else {
+        setUserError(response.message || t('Failed to load'))
       }
     } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to fetch user data:', error)
+      setUserError(error instanceof Error ? error.message : t('Failed to load'))
     } finally {
       setUserLoading(false)
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     fetchUser()
@@ -332,7 +335,12 @@ export function Wallet(props: WalletProps) {
             }
           >
             <div className='wallet-totals'>
-              <WalletStatsCard user={user} loading={userLoading} />
+              <WalletStatsCard
+                user={user}
+                loading={userLoading}
+                error={user ? null : userError}
+                onRetry={() => void fetchUser()}
+              />
             </div>
 
             {props.managedFunding ? (
@@ -395,15 +403,17 @@ export function Wallet(props: WalletProps) {
                   />
                 </div>
 
-                <AffiliateRewardsCard
-                  user={user}
-                  affiliateLink={affiliateLink}
-                  onTransfer={() => setTransferDialogOpen(true)}
-                  complianceConfirmed={
-                    topupInfo?.payment_compliance_confirmed !== false
-                  }
-                  loading={affiliateLoading}
-                />
+                {(!userError || user) && (
+                  <AffiliateRewardsCard
+                    user={user}
+                    affiliateLink={affiliateLink}
+                    onTransfer={() => setTransferDialogOpen(true)}
+                    complianceConfirmed={
+                      topupInfo?.payment_compliance_confirmed !== false
+                    }
+                    loading={affiliateLoading}
+                  />
+                )}
               </>
             )}
             <PersonalPricingHistory />
