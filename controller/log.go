@@ -248,10 +248,7 @@ func GetLogByKey(c *gin.Context) {
 	defer release()
 	logs, err := model.GetLogByTokenIdWithContext(ctx, tokenId)
 	if err != nil {
-		c.JSON(200, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
 		return
 	}
 	visible, err := resellerVisibleLogsWithContext(ctx, c.GetInt("id"), logs)
@@ -303,8 +300,6 @@ func GetLogsStat(c *gin.Context) {
 }
 
 func GetLogsSelfStat(c *gin.Context) {
-	username := c.GetString("username")
-	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	if c.GetInt("role") < common.RoleAdminUser {
@@ -332,21 +327,10 @@ func GetLogsSelfStat(c *gin.Context) {
 		return
 	}
 	group := c.Query("group")
-	quotaNum, err := model.SumUsedQuotaWithContext(ctx, logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
+	stat, err := model.SumUserUsedQuotaWithContext(ctx, c.GetInt("id"), startTimestamp, endTimestamp, modelName, tokenName, channel, group)
 	if err != nil {
 		resellerResponse(c, nil, err)
 		return
 	}
-	//tokenNum := model.SumUsedToken(logType, startTimestamp, endTimestamp, modelName, username, tokenName)
-	c.JSON(200, gin.H{
-		"success": true,
-		"message": "",
-		"data": gin.H{
-			"quota": quotaNum.Quota,
-			"rpm":   quotaNum.Rpm,
-			"tpm":   quotaNum.Tpm,
-			//"token": tokenNum,
-		},
-	})
-	return
+	common.ApiSuccess(c, stat)
 }

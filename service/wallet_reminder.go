@@ -55,11 +55,27 @@ func deliverDueWalletReminders(ctx context.Context, now time.Time) error {
 			continue
 		}
 		setting := user.GetSetting()
+		// A single configured threshold uses the upstream per-drop latch.
+		// Tiered reminders keep their independent, durable threshold claims.
+		singleThreshold := (setting.QuotaWarningMode == dto.QuotaWarningModeCustom || setting.QuotaWarningMode == "") &&
+			setting.QuotaWarningThreshold > 0 && setting.QuotaWarningThreshold <= float64(common.MaxWalletQuota)
+		if singleThreshold {
+			balance, due := walletQuotaReminderDue(user.Id, setting.QuotaWarningThreshold)
+			if !due {
+				continue
+			}
+			user.Quota = balance
+		}
 		title := i18n.Translate(setting.Language, i18n.MsgNotifyWalletBelowThreshold,
 			map[string]any{"Threshold": logger.FormatQuota(reminder.PendingThreshold)})
 		content, values := quotaNotifyContent(setting.Language, setting.NotifyType, title, logger.FormatQuota(user.Quota))
 		// ClaimWalletReminder owns the cross-instance limit for wallet notices.
 		if err := deliverUserNotification(user.Id, user.Email, setting, dto.NewNotify(dto.NotifyTypeQuotaExceed, title, content, values)); err != nil {
+			if singleThreshold && !errors.Is(err, errNotificationLimitExceeded) {
+				if clearErr := model.ClearWalletQuotaReminder(user.Id); clearErr != nil {
+					common.SysLog(common.LogText("failed to clear the quota reminder mark of user %d: %s", user.Id, clearErr.Error()))
+				}
+			}
 			common.SysError(common.LogText("failed to send wallet reminder to user %d: %s", user.Id, err.Error()))
 		}
 	}

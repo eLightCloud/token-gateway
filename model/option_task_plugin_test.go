@@ -9,6 +9,8 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,6 +19,41 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
 )
+
+func TestPluginRuntimeOptions(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useSystemTaskMatrixDB(t, dialect)
+			require.NoError(t, db.AutoMigrate(&Option{}))
+			oldMap, oldType := common.OptionMap, common.MainDatabaseType()
+			settings := config.GlobalConfig.Get("plugin_runtime_setting")
+			previous, err := config.ConfigToMap(settings)
+			require.NoError(t, err)
+			common.OptionMap = make(map[string]string)
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			t.Cleanup(func() {
+				common.OptionMap = oldMap
+				common.SetMainDatabaseType(oldType)
+				require.NoError(t, config.UpdateConfigFromMap(settings, previous))
+				operation_setting.PublishPluginRuntimeSetting()
+				require.NoError(t, db.Migrator().DropTable(&Option{}))
+			})
+
+			const key = "plugin_runtime_setting.concurrency"
+			require.NoError(t, UpdateOptionsBulk(map[string]string{
+				key: "2", "plugin_runtime_setting.max_parked": "3", "plugin_runtime_setting.idle_pool_size": "1",
+			}))
+			assert.Equal(t, operation_setting.PluginRuntimeSetting{Concurrency: 2, MaxParked: 3, IdlePoolSize: 1}, operation_setting.GetPluginRuntimeSetting())
+			for _, value := range []string{"-1", "1.5", "18446744073709551616"} {
+				assert.Error(t, UpdateOption(key, value))
+			}
+			assert.Equal(t, "2", requireOptionValue(t, db, key))
+			assert.Equal(t, 2, operation_setting.GetPluginRuntimeSetting().Concurrency)
+			require.NoError(t, UpdateOption(key, "0"))
+			assert.Equal(t, 0, operation_setting.GetPluginRuntimeSetting().Concurrency)
+		})
+	}
+}
 
 func TestTaskPluginEnabledOptionUpdatesRegistry(t *testing.T) {
 	originalEnabled := constant.TaskPluginEnabled

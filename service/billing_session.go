@@ -102,8 +102,8 @@ func (s *BillingSession) settle(ctx context.Context, actualQuota int, channelId 
 	}
 	s.fundingSettled = true
 	// 更新 relayInfo 上的订阅 PostDelta（用于日志）
-	if s.funding.Source() == BillingSourceSubscription {
-		s.relayInfo.SubscriptionPostDelta += int64(delta)
+	if result := journal.SubscriptionSettlement; result != nil {
+		s.relayInfo.SubscriptionPostDelta += result.Delta
 	}
 	s.settled = true
 	return nil
@@ -158,8 +158,8 @@ func (s *BillingSession) settleTaskSubmission(ctx context.Context, actualQuota i
 	}
 	task.Quota = journal.FinalQuota
 	s.fundingSettled = true
-	if s.funding.Source() == BillingSourceSubscription {
-		s.relayInfo.SubscriptionPostDelta += int64(delta)
+	if result := journal.SubscriptionSettlement; result != nil {
+		s.relayInfo.SubscriptionPostDelta += result.Delta
 	}
 	s.settled = true
 	return nil

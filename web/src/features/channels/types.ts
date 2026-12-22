@@ -134,6 +134,7 @@ export interface ChannelSettings {
     | 'seedance_zapgogo'
     | string
   tls_insecure_skip_verify?: boolean
+  no_charge_empty_failure?: boolean
 }
 
 export interface ChannelOtherSettings {

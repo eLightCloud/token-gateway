@@ -187,7 +187,7 @@ func TestModelCatalogVisibility(t *testing.T) {
 		model.RealtimePricingItem{Model: domestic, Ratio: "1", ChannelIDs: []int{channel.Id}},
 		model.RealtimePricingItem{Model: unknown, Ratio: "0.7", ChannelIDs: []int{disabledChannel.Id}},
 	)
-	savePrices(agent.Id, "user", managed.Id, model.RealtimePricingItem{Model: foreign, Ratio: "0.8", ChannelIDs: []int{channel.Id}})
+	savePrices(agent.Id, "user", managed.Id, model.RealtimePricingItem{Model: foreign, Ratio: "0.9", ChannelIDs: []int{channel.Id}})
 
 	suffix, err := common.GenerateRandomCharsKey(43)
 	require.NoError(t, err)

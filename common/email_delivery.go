@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/smtp"
 	"net/textproto"
-	"slices"
 	"strings"
 	"time"
 )
@@ -97,7 +96,7 @@ func deliverConfiguredEmail(ctx context.Context, config EmailDeliveryConfig, sub
 	report.Stages[2].Status = "passed"
 	stage = 3
 	if settings.Account != "" && settings.Password != "" {
-		auth := &smtpAutoAuth{username: settings.Account, password: settings.Password, configured: true, server: settings.Host, forceLogin: settings.ForceLogin, preferLogin: isOutlookServer(settings.Account) || slices.Contains(EmailLoginAuthServerList, settings.Host)}
+		auth := &smtpAutoAuth{smtpSettings: smtpSettings{username: settings.Account, password: settings.Password, server: settings.Host, forceLogin: settings.ForceLogin}}
 		if err := client.Auth(auth); err != nil {
 			return report, err
 		}

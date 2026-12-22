@@ -777,7 +777,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
       onOpenChange={props.onOpenChange}
       embedded={props.embedded}
       hideEmbeddedHeading={Boolean(billingSummary)}
-      logType={props.log.type}
+      typeConfig={getLogTypeConfig(props.log.type, other)}
       wide={isTieredBilling}
     >
       <div className='w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden py-1 sm:space-y-3'>
@@ -1598,18 +1598,17 @@ function UsageLogDetailsLayout(props: {
   onOpenChange?: (open: boolean) => void
   embedded?: boolean
   hideEmbeddedHeading?: boolean
-  logType: number
+  typeConfig: ReturnType<typeof getLogTypeConfig>
   wide: boolean
   children: ReactNode
 }) {
   const { t } = useTranslation()
-  const typeConfig = getLogTypeConfig(props.logType)
   const heading = (
     <>
       {t('Log Details')}
       <StatusBadge
-        label={t(typeConfig.label)}
-        variant={typeConfig.color as StatusBadgeProps['variant']}
+        label={t(props.typeConfig.label)}
+        variant={props.typeConfig.color as StatusBadgeProps['variant']}
         size='sm'
         copyable={false}
       />

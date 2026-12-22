@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"fmt"
 	"net/http"
 	"runtime/debug"
 
@@ -9,6 +8,8 @@ import (
 	"github.com/QuantumNous/new-api/pkg/failurereport"
 	"github.com/gin-gonic/gin"
 )
+
+const panicResponseMessage = "Internal server error. Please submit an issue here: https://github.com/Calcium-Ion/new-api"
 
 func RelayPanicRecover() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -18,7 +19,7 @@ func RelayPanicRecover() gin.HandlerFunc {
 				common.SysLog(common.LogText("stacktrace from panic: %s", string(debug.Stack())))
 				c.JSON(http.StatusInternalServerError, gin.H{
 					"error": gin.H{
-						"message": fmt.Sprintf("Panic detected, error: %v. Please submit a issue here: https://github.com/Calcium-Ion/new-api", err),
+						"message": panicResponseMessage,
 						"type":    "new_api_panic",
 					},
 				})
@@ -36,7 +37,7 @@ func PanicRecover() gin.HandlerFunc {
 		common.SysLog(common.LogText("panic detected: %v", err))
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": gin.H{
-				"message": fmt.Sprintf("Panic detected, error: %v. Please submit a issue here: https://github.com/Calcium-Ion/new-api", err),
+				"message": panicResponseMessage,
 				"type":    "new_api_panic",
 			},
 		})

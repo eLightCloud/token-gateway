@@ -497,20 +497,50 @@ func checkAndSendSubscriptionQuotaNotify(relayInfo *relaycommon.RelayInfo) {
 	})
 }
 
-// quotaReminderDue checks whether a subscription charge crossed the user's
-// threshold or the site default when the user set none.
+// walletQuotaReminderDue checks the settled wallet balance against threshold
+// and claims the per-drop reminder latch on the first settlement below the
+// line. Checking the settled balance instead of subtracting one request's cost
+// from RelayInfo.UserQuota catches concurrent requests that cross the
+// threshold together while still reminding once per drop.
+func walletQuotaReminderDue(userId int, threshold float64) (int64, bool) {
+	balance, err := model.GetSettledUserQuota(userId)
+	if err != nil {
+		common.SysError(common.LogText("failed to read the balance for the quota reminder of user %d: %s", userId, err.Error()))
+		return 0, false
+	}
+	due, err := model.ClaimWalletQuotaReminder(userId, float64(balance) < threshold)
+	if err != nil {
+		common.SysError(common.LogText("failed to record the quota reminder of user %d: %s", userId, err.Error()))
+		return balance, false
+	}
+	return balance, due
+}
+
+// quotaReminderDue reports whether a charge that moved a subscription balance
+// from before to after earns a low-balance reminder. The site and the user
+// must both have reminders on, and the charge must cross the user's threshold,
+// or the site default when the user set none. A balance already below the
+// threshold earns nothing more until a top-up lifts it back above, so a user
+// gets one reminder per drop.
 func quotaReminderDue(userSetting dto.UserSetting, before int64, after int64) bool {
+	threshold, on := quotaReminderThreshold(userSetting)
+	return on && float64(before) >= threshold && float64(after) < threshold
+}
+
+// quotaReminderThreshold returns the active reminder threshold for a user and
+// whether low-balance reminders are enabled by both the site and the user.
+func quotaReminderThreshold(userSetting dto.UserSetting) (float64, bool) {
 	if !common.QuotaRemindEnabled {
-		return false
+		return 0, false
 	}
 	if userSetting.QuotaWarningEnabled != nil && !*userSetting.QuotaWarningEnabled {
-		return false
+		return 0, false
 	}
 	threshold := float64(common.QuotaRemindThreshold)
 	if userSetting.QuotaWarningThreshold != 0 {
 		threshold = userSetting.QuotaWarningThreshold
 	}
-	return float64(before) >= threshold && float64(after) < threshold
+	return threshold, true
 }
 
 // quotaNotifyContent renders a low-quota notice in the user's saved language.

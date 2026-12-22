@@ -152,6 +152,32 @@ func TestBatchUpdateAccumulatesTwoMaximumRequestCharges(t *testing.T) {
 	assert.EqualValues(t, int64(100), getUserQuotaFromDB(t, user.Id))
 }
 
+func TestSettledUserQuotaWithPendingBatch(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	oldRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = oldRedis })
+	common.BatchUpdateEnabled = true
+
+	user := createReserveTestUser(t, common.MaxQuota*2+100)
+	require.NoError(t, DecreaseUserQuota(user.Id, common.MaxQuota, false))
+	balance, err := GetSettledUserQuota(user.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, common.MaxQuota+100, balance)
+	assert.EqualValues(t, common.MaxQuota*2+100, getUserQuotaFromDB(t, user.Id))
+
+	for _, tc := range []struct {
+		balance int
+		delta   int64
+	}{{1, math.MaxInt64}, {-1, math.MinInt64}} {
+		user := createReserveTestUser(t, tc.balance)
+		addNewRecord(BatchUpdateTypeUserQuota, user.Id, tc.delta)
+		_, err := GetSettledUserQuota(user.Id)
+		require.ErrorContains(t, err, "overflow")
+	}
+}
+
 func TestBatchUpdateAccumulatorSaturatesOverflow(t *testing.T) {
 	resetBatchUpdateTestState(t)
 

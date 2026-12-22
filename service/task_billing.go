@@ -427,8 +427,6 @@ func resolveTokenKey(ctx context.Context, tokenId int, taskID string) string {
 	return token.Key
 }
 
-// taskIsSubscription 判断任务是否通过订阅计费。
-
 // setTaskImageCount publishes the billed image quantity of an image task as
 // other.image_count, the same field the HTTP image relay writes, so the log
 // detail shows one "billable image count" regardless of the serving path. The

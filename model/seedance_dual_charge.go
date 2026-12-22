@@ -225,6 +225,10 @@ func mergeSeedanceSettlementReceipt(task, current *Task, settled bool) error {
 // refunds and final corrections move usage only. The funding path already
 // holds the task's row lock, so the billing contract is stable at this point.
 func taskSettlementCountsRequest(tx *gorm.DB, journal *TaskSettlementJournal) (bool, error) {
+	// A task was counted at submission. Settling the final cost is not another request.
+	if journal.EntityType == TaskSettlementEntityTask && journal.Operation == TaskSettlementOperationRecalculate {
+		return false, nil
+	}
 	if journal.EntityType != TaskSettlementEntityTask || journal.Operation == TaskSettlementOperationSettle {
 		return journal.EntityType != TaskSettlementEntityMidjourney || journal.Operation != TaskSettlementOperationRefund, nil
 	}

@@ -64,6 +64,14 @@ func TestVideoUpstreamErrorLogVisibility(t *testing.T) {
 	requestError := Log{Type: LogTypeError, Content: "status_code=400, invalid input", Other: `{"request_path":"/v1/videos","error_code":"bad_response_status_code","status_code":400}`}
 	formatUserLogs([]*Log{&requestError}, 0)
 	assert.Equal(t, "status_code=400, invalid input", requestError.Content)
+
+	other.SetAdmin(LogAdminVideoUpstreamError, "dial tcp backend.test:8080: i/o timeout")
+	for _, format := range []func([]*Log){FormatAdminLogs, FormatRootLogs} {
+		record := Log{Type: LogTypeError, Content: public, Other: other.JSONString()}
+		format([]*Log{&record})
+		assert.Equal(t, "Network connection failed or server not responding", record.Content)
+		assert.NotContains(t, record.Other, "backend.test")
+	}
 }
 
 // TestFormatUserLogsStripsQuotaSaturation verifies the admin-only quota
@@ -90,6 +98,12 @@ func TestFormatUserLogsStripsQuotaSaturation(t *testing.T) {
 	require.False(t, hasAdminInfo, "admin_info (and nested quota_saturation) must be stripped for non-admin views")
 	// Non-admin billing fields remain visible.
 	require.Contains(t, parsed, "model_price")
+}
+
+func TestUserConsumeLogHidesStoredStreamConnectionErrors(t *testing.T) {
+	logs := []*Log{{Type: LogTypeConsume, Other: `{"stream_status":{"status":"error","end_reason":"scanner_error","upstream_error":"dial tcp backend.test:8080: i/o timeout","end_error":"read tcp backend.test:8080: i/o timeout","errors":["dial tcp backend.test:8080: i/o timeout","Overloaded"]}}`}}
+	formatUserLogs(logs, 0)
+	assert.JSONEq(t, `{"stream_status":{"status":"error","end_reason":"scanner_error","upstream_error":"Network connection failed or server not responding","end_error":"Network connection failed or server not responding","errors":["Network connection failed or server not responding","Overloaded"]}}`, logs[0].Other)
 }
 
 func TestTaskPluginLogVisibilityIsRoleSeparated(t *testing.T) {

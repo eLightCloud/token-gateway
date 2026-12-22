@@ -15,6 +15,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -23,6 +25,7 @@ import (
 
 func TestVideoSubmissionUpstreamErrors(t *testing.T) {
 	const videoModel = "doubao-seedance-2-0-260128"
+	const imageModel = "doubao-seedream-5-0-lite-260128"
 	const hailuoModel = "T2V-01"
 	const nativePath = "/doubao/api/v3/contents/generations/tasks"
 	h := newRelayHarness(t)
@@ -31,10 +34,10 @@ func TestVideoSubmissionUpstreamErrors(t *testing.T) {
 	constant.ErrorLogEnabled = true
 	t.Cleanup(func() { constant.ErrorLogEnabled = previousErrorLog })
 	previousPrices := ratio_setting.ModelPrice2JSONString()
-	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+videoModel+`":0.01,"`+hailuoModel+`":0.01}`))
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+videoModel+`":0.01,"`+imageModel+`":0.01,"`+hailuoModel+`":0.01}`))
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices)) })
 	ch := h.newChannel(constant.ChannelTypeDoubaoVideo, "test-video-key")
-	ch.Models = videoModel
+	ch.Models = videoModel + "," + imageModel
 	h.install(t, ch)
 
 	engine := gin.New()
@@ -214,13 +217,34 @@ func TestVideoSubmissionUpstreamErrors(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = io.WriteString(w, "image generation failed")
 		}
-		req := httptest.NewRequest(http.MethodPost, "/doubao/api/v3/images/generations", strings.NewReader(`{"model":"`+videoModel+`","prompt":"A lighthouse."}`))
-		req.Header.Set("Authorization", "Bearer "+relayTestToken)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept-Language", "en")
-		recorder := httptest.NewRecorder()
-		engine.ServeHTTP(recorder, req)
-		h.waitIdle(t)
+		submit := func(name string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/doubao/api/v3/images/generations", strings.NewReader(`{"model":"`+name+`","prompt":"A lighthouse."}`))
+			req.Header.Set("Authorization", "Bearer "+relayTestToken)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept-Language", "en")
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
+			h.waitIdle(t)
+			return recorder
+		}
+
+		// The local plugin restricts this route to Seedream models.
+		rejected := submit(videoModel)
+		require.Equal(t, http.StatusBadRequest, rejected.Code, rejected.Body.String())
+		assert.Contains(t, rejected.Body.String(), "InvalidParameter")
+		assert.Contains(t, rejected.Body.String(), "is not allowed on this route")
+		require.Empty(t, h.upstream.captured())
+
+		// An explicit image action overrides a video model for error handling,
+		// even for older plugins without the route's model restriction.
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Generation: registry.Generation(), Plugin: doubao})
+		info := &relaycommon.RelayInfo{OriginModelName: videoModel, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		require.True(t, service.IsVideoSubmission(ctx, info))
+		info.Action = "text_to_image"
+		assert.False(t, service.IsVideoSubmission(ctx, info))
+
+		recorder := submit(imageModel)
 		sent := h.upstream.captured()
 		require.NotEmpty(t, sent, recorder.Body.String())
 		assert.Equal(t, "/api/v3/images/generations", sent[0].URL)

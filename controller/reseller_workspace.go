@@ -29,11 +29,15 @@ func GetResellerWorkspace(c *gin.Context) {
 		return
 	}
 	var result gin.H
+	var readErr error
 	err = model.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
-		var err error
-		result, err = readResellerWorkspace(tx, c.GetInt("id"), userID, c.GetBool("reseller_admin"))
-		return err
+		result, readErr = readResellerWorkspace(tx, c.GetInt("id"), userID, c.GetBool("reseller_admin"))
+		return readErr
 	}, pricingWorkspaceReadOptions())
+	if err != nil && readErr == nil {
+		// Begin and commit failures come from the database, outside the workspace read.
+		err = model.ErrDatabase
+	}
 	resellerResponse(c, result, err)
 }
 

@@ -408,14 +408,16 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, tc.want, response.Data.ExchangePreview.USDExpression)
 				}
 				const failUpdate = "test:fail_exchange_rate_write"
+				writeFailure := errors.New("exchange rate write failed")
 				require.NoError(t, db.Callback().Update().Before("gorm:update").Register(failUpdate, func(tx *gorm.DB) {
 					if tx.Statement.Table == "options" {
-						tx.AddError(fmt.Errorf("exchange rate write failed"))
+						tx.AddError(writeFailure)
 					}
 				}))
 				updateErr := model.UpdateOption("USDExchangeRate", "9")
 				require.NoError(t, db.Callback().Update().Remove(failUpdate))
-				require.ErrorContains(t, updateErr, "exchange rate write failed")
+				require.ErrorIs(t, updateErr, writeFailure)
+				assert.EqualError(t, updateErr, "Database error, please contact the administrator")
 				assert.Equal(t, 8.0, operation_setting.CurrentUSDExchangeRate())
 				var persisted model.Option
 				require.NoError(t, db.Where(map[string]any{"key": "USDExchangeRate"}).First(&persisted).Error)

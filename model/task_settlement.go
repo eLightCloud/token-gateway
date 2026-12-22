@@ -26,6 +26,9 @@ var ErrTaskSettlementJournalConflict = errors.New("task settlement journal confl
 // optional task quota and Applied in one main-database transaction. Recovery
 // calls this same operation and never repeats pricing logic or partial steps.
 type TaskSettlementJournal struct {
+	// Only the worker that applied the transaction returns a live settlement result.
+	SubscriptionSettlement *SubscriptionSettlement `gorm:"-" json:"-"`
+
 	PersonalFact                    string `gorm:"type:text" json:"personal_fact,omitempty"`
 	InvoiceTaskEntity               string `json:"invoice_task_entity,omitempty" gorm:"type:varchar(32)"`
 	InvoiceTaskId                   int64  `json:"invoice_task_id,omitempty"`
@@ -304,12 +307,13 @@ func ApplyTaskSettlementJournal(requestId string, transaction ...*gorm.DB) (*Tas
 				return err
 			}
 		}
+		updates := map[string]any{"applied": true, "updated_at": common.GetTimestamp()}
+		if stored.SubscriptionSettlement != nil && !stored.LogDone {
+			updates["log_payload"] = stored.LogPayload
+		}
 		result := tx.Model(&TaskSettlementJournal{}).
 			Where("id = ? AND applied = ?", stored.Id, false).
-			Updates(map[string]interface{}{
-				"applied":    true,
-				"updated_at": common.GetTimestamp(),
-			})
+			Updates(updates)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -398,6 +402,9 @@ func applyTaskSettlementFundingTx(tx *gorm.DB, journal *TaskSettlementJournal) e
 				return postConsumeUserSubscriptionDeltaTx(tx, journal.SubscriptionId, -int64(remaining))
 			}
 			return nil
+		}
+		if journal.Operation == TaskSettlementOperationSettle || journal.Operation == TaskSettlementOperationRecalculate {
+			return journal.settleSubscription(tx)
 		}
 		return postConsumeUserSubscriptionDeltaTx(tx, journal.SubscriptionId, int64(journal.Delta))
 	}

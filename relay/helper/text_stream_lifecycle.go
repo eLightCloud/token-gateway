@@ -36,6 +36,7 @@ type textStreamScanEnd struct {
 type textStreamLineParser func(string) textStreamScanEvent
 
 type textStreamOptions struct {
+	streamScannerConfig
 	writeEventStreamHeaders bool
 	doneIsTerminalSuccess   bool
 }
@@ -61,7 +62,18 @@ type textStreamSession struct {
 // upstream body alive until a protocol terminal, an upstream error, EOF, or a
 // bounded drain timeout is observed.
 func TextStreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, *StreamResult)) {
+	TextStreamScannerWithOptions(c, resp, info, dataHandler)
+}
+
+func TextStreamScannerWithOptions(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, *StreamResult), opts ...StreamScannerOption) {
+	var cfg streamScannerConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	runTextStreamScanner(c, resp, info, dataHandler, parseTextSSELine, textStreamOptions{
+		streamScannerConfig:     cfg,
 		writeEventStreamHeaders: true,
 		doneIsTerminalSuccess:   true,
 	})
@@ -167,6 +179,8 @@ func (s *textStreamSession) run() {
 	draining := false
 	businessAfterDrain := false
 	clientDone := s.c.Request.Context().Done()
+	receivedBefore := s.info.ReceivedResponseCount
+	var nonEventText strings.Builder
 
 	defer func() {
 		s.stopOnce.Do(func() { close(s.stopChan) })
@@ -178,6 +192,9 @@ func (s *textStreamSession) run() {
 			absoluteTimer.Stop()
 		}
 		s.wg.Wait()
+		if s.info.ReceivedResponseCount == receivedBefore {
+			s.status.MarkNoEvent(strings.ToValidUTF8(nonEventText.String(), ""), s.c.Writer.Size())
+		}
 		s.logResult()
 	}()
 
@@ -227,9 +244,23 @@ func (s *textStreamSession) run() {
 				return
 			}
 			if !event.business {
+				if s.info.ReceivedResponseCount == receivedBefore && nonEventText.Len() < maxNonEventText {
+					line := strings.TrimSpace(event.raw)
+					field, _, _ := strings.Cut(line, ":")
+					switch field {
+					case "", "event", "id", "retry", "data":
+					default:
+						if nonEventText.Len() > 0 {
+							nonEventText.WriteByte('\n')
+						}
+						nonEventText.WriteString(line[:min(len(line), maxNonEventText-nonEventText.Len())])
+					}
+				}
 				continue
 			}
-			s.info.SetFirstResponseTime()
+			if s.info.IsFirstResponsePending() && (s.options.isFirstResponse == nil || s.options.isFirstResponse(event.data)) {
+				s.info.SetFirstResponseTime()
+			}
 			s.info.ReceivedResponseCount++
 			streamResult := newStreamResult(s.status)
 			errorCountBefore := s.status.TotalErrorCount()

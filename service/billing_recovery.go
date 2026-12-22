@@ -38,7 +38,9 @@ func applyTaskSettlementJournal(ctx context.Context, journal *model.TaskSettleme
 		requestBillingRecovery(ctx, journal.RequestId, err)
 		return err
 	}
-	return applyPersistedTaskSettlementJournal(ctx, stored)
+	err = applyPersistedTaskSettlementJournal(ctx, stored)
+	journal.SubscriptionSettlement = stored.SubscriptionSettlement
+	return err
 }
 
 func applyTaskSettlementJournalWithTask(ctx context.Context, journal *model.TaskSettlementJournal, task *model.Task, logParams *model.RecordTaskBillingLogParams) error {
@@ -50,7 +52,9 @@ func applyTaskSettlementJournalWithTask(ctx context.Context, journal *model.Task
 		requestBillingRecovery(ctx, journal.RequestId, err)
 		return err
 	}
-	return applyPersistedTaskSettlementJournal(ctx, stored)
+	err = applyPersistedTaskSettlementJournal(ctx, stored)
+	journal.SubscriptionSettlement = stored.SubscriptionSettlement
+	return err
 }
 
 func applyTaskSettlementJournalWithMidjourney(ctx context.Context, journal *model.TaskSettlementJournal, task *model.Midjourney, logParams *model.RecordTaskBillingLogParams) error {
@@ -96,13 +100,13 @@ func applyPersistedTaskSettlementJournal(ctx context.Context, stored *model.Task
 		requestBillingRecovery(ctx, operationId, err)
 		return err
 	}
-	var err error
 	if !stored.Applied {
-		stored, _, err = model.ApplyTaskSettlementJournal(stored.RequestId)
+		applied, _, err := model.ApplyTaskSettlementJournal(stored.RequestId)
 		if err != nil {
 			requestBillingRecovery(ctx, operationId, err)
 			return err
 		}
+		*stored = *applied
 	}
 	finishRelayLog := RelaySettlementFor(ctx) != nil && stored.Operation == model.TaskSettlementOperationSettle && !stored.LogDone
 	if err := completeTaskSettlementJournalLog(stored, finishRelayLog); err != nil {

@@ -301,6 +301,9 @@ func validateOptionValue(key string, value string) error {
 	if strings.EqualFold(strings.TrimSpace(key), VantageIntegrationOptionKey) {
 		return ErrVantageIntegrationOptionProtected
 	}
+	if err := operation_setting.ValidatePluginRuntimeOption(key, value); err != nil {
+		return err
+	}
 	if err := operation_setting.ValidateQuotaOption(key, value); err != nil {
 		return err
 	}
@@ -879,6 +882,8 @@ func handleConfigUpdate(key, value string) bool {
 	// 特定配置的后处理
 	if configName == "performance_setting" {
 		performance_setting.UpdateAndSync()
+	} else if configName == "plugin_runtime_setting" {
+		operation_setting.PublishPluginRuntimeSetting()
 	} else if configName == "billing_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()

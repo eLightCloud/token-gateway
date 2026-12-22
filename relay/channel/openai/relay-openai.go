@@ -122,7 +122,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 
-	helper.TextStreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	helper.TextStreamScannerWithOptions(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if isRecognizedChatStreamData(data) {
 			sr.Accept()
 		} else {
@@ -150,7 +150,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				sr.Error(err)
 			}
 		}
-	})
+	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
 	if sawUpstreamUsage && info.StreamStatus != nil {
 		info.StreamStatus.MarkUsageComplete()
 	}

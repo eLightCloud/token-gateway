@@ -104,6 +104,15 @@ function rowValue(label: string): string | null {
   return screen.getByText(label).nextElementSibling?.textContent ?? null
 }
 
+test.each([2, 5])(
+  'labels a no-output failure in type %i log details',
+  (type) => {
+    const queryClient = renderDetails({ empty_failure: true }, 0, type)
+    expect(screen.getByText('No-output failure')).toBeVisible()
+    queryClient.clear()
+  }
+)
+
 test('shows the recorded request and response models in log details', () => {
   const queryClient = renderDetails({
     response_model: {

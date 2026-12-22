@@ -23,7 +23,7 @@ func (task *Task) UsesSeedanceDualBilling() bool {
 
 func timedOutTaskPage(ctx context.Context, cutoff int64, limit int, after *TaskTimeoutCursor) ([]*Task, error) {
 	query := DB.WithContext(ctx).
-		Where("status NOT IN ?", []TaskStatus{TaskStatusFailure, TaskStatusSuccess}).
+		Scopes(unfinishedTasks).
 		Where("submit_time < ?", cutoff)
 	if after != nil {
 		query = query.Where("(submit_time > ? OR (submit_time = ? AND id > ?))", after.SubmitTime, after.SubmitTime, after.ID)
