@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -23,29 +24,55 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/samber/hot"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
-const recoveryTTL = 24 * time.Hour
+const (
+	recoveryTTL           = 72 * time.Hour
+	pendingClaudeRecovery = "pending_claude_recovery"
+)
+
+// A slower turn must not overwrite a newer checkpoint or renew another branch.
+const renewClaudeRecovery = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+return 0`
+
+type claudeRecoveryStore struct {
+	*cachex.HybridCache[string]
+	client      *redis.Client
+	memoryWrite sync.Mutex
+}
+
+var claudeRecoveryCache = sync.OnceValue(func() *claudeRecoveryStore {
+	if common.RedisEnabled {
+		return newClaudeRecoveryStore(common.RDB)
+	}
+	return newClaudeRecoveryStore(nil)
+})
 
 // The client remains the source of truth. Never store messages, user IDs or
 // opaque thinking blocks in the recovery cache. A branch must match the old
 // history exactly before we can reuse the same visible conversation.
-var claudeRecoveryCache = sync.OnceValue(func() *cachex.HybridCache[string] {
-	return cachex.NewHybridCache(cachex.HybridCacheConfig[string]{
-		Namespace: "new-api:claude-recovery:v1", Redis: common.RDB,
-		RedisEnabled: func() bool { return common.RedisEnabled && common.RDB != nil },
-		RedisCodec:   cachex.StringCodec{},
+func newClaudeRecoveryStore(client *redis.Client) *claudeRecoveryStore {
+	cache := cachex.NewHybridCache(cachex.HybridCacheConfig[string]{
+		Namespace: "new-api:claude-recovery:v1", Redis: client,
+		RedisCodec: cachex.StringCodec{},
 		Memory: func() *hot.HotCache[string, string] {
 			return hot.NewHotCache[string, string](hot.LRU, 10000).WithTTL(recoveryTTL).WithJanitor().Build()
 		},
 	})
-})
+	return &claudeRecoveryStore{HybridCache: cache, client: client}
+}
 
 type claudeRecovery struct {
+	store      *claudeRecoveryStore
 	key        string
+	matched    string
 	checkpoint string
 }
 
@@ -67,7 +94,7 @@ func claudeRecoveryForHistory(info *relaycommon.RelayInfo, req *dto.ClaudeReques
 	user := gjson.GetBytes(req.Metadata, "user_id").String()
 	scope := fmt.Sprintf("%d/%d/%d/%q/%q/%q/%q/%x", info.UserId, info.TokenId, info.ChannelId,
 		info.UsingGroup, info.OriginModelName, info.UpstreamModelName, user, sha256.Sum256(first))
-	return &claudeRecovery{key: fmt.Sprintf("%x", sha256.Sum256([]byte(scope)))}
+	return &claudeRecovery{store: claudeRecoveryCache(), key: fmt.Sprintf("%x", sha256.Sum256([]byte(scope)))}
 }
 
 // Only the explicit Anthropic validation error qualifies. AWS request
@@ -253,11 +280,12 @@ func (r *claudeRecovery) send(c *gin.Context, info *relaycommon.RelayInfo, adapt
 	var body io.Reader = original
 	var resumed []byte
 	if r != nil {
-		if previous, found, _ := claudeRecoveryCache().Get(r.key); found {
+		if previous, found, _ := r.store.Get(r.key); found {
 			if data, _ := visibleClaudeHistory(original, previous, 0, 0); data != nil {
 				if err := requestplugin.Egress(c, info, data); err != nil {
 					return nil, err
 				}
+				r.matched = previous
 				resumed = data
 				body = bytes.NewReader(data)
 				service.RequestPolicy(c).AddEvent(service.PolicyEvent{ChannelID: info.ChannelId,
@@ -310,14 +338,47 @@ func (r *claudeRecovery) send(c *gin.Context, info *relaycommon.RelayInfo, adapt
 	}
 }
 
-func (r *claudeRecovery) remember(info *relaycommon.RelayInfo) {
-	if r == nil || r.checkpoint == "" {
+func (r *claudeRecovery) stage(c *gin.Context) {
+	if r != nil && (r.checkpoint != "" || r.matched != "") {
+		c.Set(pendingClaudeRecovery, r)
+	}
+}
+
+// CommitClaudeRecovery runs after reply checks and successful settlement.
+func CommitClaudeRecovery(c *gin.Context, info *relaycommon.RelayInfo) {
+	r, ok := common.GetContextKeyType[*claudeRecovery](c, pendingClaudeRecovery)
+	if !ok || c.Request.Context().Err() != nil || c.Writer.Status() < 200 || c.Writer.Status() >= 300 {
+		return
+	}
+	if info.IsStream && info.StreamStatus == nil {
 		return
 	}
 	if stream := info.StreamStatus; stream != nil && (!stream.IsNormalEnd() || stream.HasErrors() || stream.ResponseOutcome() != "completed") {
 		return
 	}
-	if err := claudeRecoveryCache().SetWithTTL(r.key, r.checkpoint, recoveryTTL); err != nil {
+	if err := r.remember(c.Request.Context()); err != nil {
 		common.ReportOperationsFault("claude_recovery_cache_write")
 	}
+}
+
+func (r *claudeRecovery) remember(ctx context.Context) error {
+	store := r.store
+	if store.client == nil {
+		store.memoryWrite.Lock()
+		defer store.memoryWrite.Unlock()
+	}
+	// A new rejection during a resumed turn advances the recovery boundary.
+	if r.checkpoint != "" {
+		return store.SetWithTTL(r.key, r.checkpoint, recoveryTTL)
+	}
+	if store.client != nil {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return store.client.Eval(ctx, renewClaudeRecovery, []string{store.FullKey(r.key)}, r.matched, recoveryTTL.Milliseconds()).Err()
+	}
+	current, found, err := store.Get(r.key)
+	if err != nil || !found || current != r.matched {
+		return err
+	}
+	return store.SetWithTTL(r.key, current, recoveryTTL)
 }

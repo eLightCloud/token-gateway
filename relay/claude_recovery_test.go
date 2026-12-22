@@ -1,12 +1,14 @@
 package relay
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -14,7 +16,9 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -86,7 +90,8 @@ func TestClaudeRecoveryPreservesVisibleHistoryAndResumesOnlyMatchingPrefix(t *te
 	_, err = adapter.DoResponse(f.c, resp, f.info)
 	require.Nil(t, err)
 	assert.True(t, f.c.Writer.Written())
-	rec.remember(f.info)
+	rec.stage(f.c)
+	CommitClaudeRecovery(f.c, f.info)
 	events := service.RequestPolicy(f.c).Events()
 	require.Len(t, events, 3)
 	assert.Equal(t, "failure", events[0].Decision.Action)
@@ -126,6 +131,8 @@ func TestClaudeRecoveryPreservesVisibleHistoryAndResumesOnlyMatchingPrefix(t *te
 			require.Len(t, requests, 1)
 			sent := <-requests
 			if scenario == "same session" {
+				rec.stage(f.c)
+				CommitClaudeRecovery(f.c, f.info)
 				assert.Equal(t, "claude_recovery_resume", service.RequestPolicy(f.c).Events()[0].Decision.Reason)
 				assert.NotContains(t, sent, "old")
 				assert.Equal(t, "new", gjson.Get(sent, "messages.3.content.0.signature").Str)
@@ -133,6 +140,99 @@ func TestClaudeRecoveryPreservesVisibleHistoryAndResumesOnlyMatchingPrefix(t *te
 			} else {
 				assert.Equal(t, payload, sent)
 			}
+		})
+	}
+}
+
+func TestClaudeRecoverySlidingExpiration(t *testing.T) {
+	db := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: db.Addr()})
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	store := newClaudeRecoveryStore(client)
+	var attempts atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, recoveryError)
+			return
+		}
+		_, _ = io.WriteString(w, `{"type":"message","role":"assistant","content":[{"type":"text","text":"123"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`)
+	}))
+	defer upstream.Close()
+	send := func(t *testing.T, payload string) (claudeRecoveryFixture, string) {
+		t.Helper()
+		f := recoveryFixture(t, payload)
+		f.info.ChannelBaseUrl = upstream.URL
+		rec := claudeRecoveryForHistory(f.info, f.request)
+		rec.store = store
+		adapter := GetAdaptor(constant.APITypeAnthropic)
+		resp, err := rec.send(f.c, f.info, adapter, f.body)
+		require.Nil(t, err)
+		_, err = adapter.DoResponse(f.c, resp, f.info)
+		require.Nil(t, err)
+		rec.stage(f.c)
+		return f, store.FullKey(rec.key)
+	}
+
+	initial, key := send(t, recoveryHistory+"]}")
+	require.False(t, db.Exists(key))
+	CommitClaudeRecovery(initial.c, initial.info)
+	require.Equal(t, 72*time.Hour, db.TTL(key))
+	marker, err := db.Get(key)
+	require.NoError(t, err)
+	next := recoveryHistory + `,{"role":"assistant","content":"123"},{"role":"user","content":"again"}]}`
+	db.FastForward(71 * time.Hour)
+	require.Equal(t, time.Hour, db.TTL(key))
+	for _, kind := range []string{"different history", "non-success status", "cancelled", "incomplete stream", "failed stream", "complete stream", "normal success", "replaced", "expired"} {
+		t.Run(kind, func(t *testing.T) {
+			require.NoError(t, db.Set(key, marker))
+			db.SetTTL(key, time.Hour)
+			payload := next
+			if kind == "different history" {
+				payload = strings.Replace(next, "noted", "changed", 1)
+			}
+			f, _ := send(t, payload)
+			require.Equal(t, time.Hour, db.TTL(key), "reading the record must not renew it")
+			wantTTL, wantMarker := time.Hour, marker
+			switch kind {
+			case "non-success status":
+				failed, _ := gin.CreateTestContext(httptest.NewRecorder())
+				failed.Status(http.StatusBadGateway)
+				f.c.Writer = failed.Writer
+			case "cancelled":
+				ctx, cancel := context.WithCancel(f.c.Request.Context())
+				cancel()
+				f.c.Request = f.c.Request.WithContext(ctx)
+			case "incomplete stream", "failed stream", "complete stream":
+				f.info.IsStream = true
+				s := relaycommon.NewStreamStatus()
+				f.info.StreamStatus = s
+				s.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+				if kind == "complete stream" {
+					s.MarkCompleted()
+					wantTTL = 72 * time.Hour
+				} else if kind == "failed stream" {
+					s.MarkFailed("failed", "stream_error", 500)
+				}
+			case "normal success":
+				wantTTL = 72 * time.Hour
+			case "replaced":
+				wantMarker = "4:newer"
+				require.NoError(t, db.Set(key, wantMarker))
+				db.SetTTL(key, time.Hour)
+			case "expired":
+				db.FastForward(time.Hour)
+			}
+			CommitClaudeRecovery(f.c, f.info)
+			if kind == "expired" {
+				assert.False(t, db.Exists(key))
+				return
+			}
+			got, err := db.Get(key)
+			require.NoError(t, err)
+			assert.Equal(t, wantMarker, got)
+			assert.Equal(t, wantTTL, db.TTL(key))
 		})
 	}
 }

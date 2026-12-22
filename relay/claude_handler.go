@@ -159,7 +159,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return streamErr
 	}
 
-	recovery.remember(info)
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	recovery.stage(c)
 	return nil
 }
