@@ -347,21 +347,29 @@ func (r *claudeRecovery) stage(c *gin.Context) {
 // CommitClaudeRecovery runs after reply checks and successful settlement.
 func CommitClaudeRecovery(c *gin.Context, info *relaycommon.RelayInfo) {
 	r, ok := common.GetContextKeyType[*claudeRecovery](c, pendingClaudeRecovery)
-	if !ok || c.Request.Context().Err() != nil || c.Writer.Status() < 200 || c.Writer.Status() >= 300 {
+	if !ok || c.Writer.Status() < 200 || c.Writer.Status() >= 300 {
 		return
 	}
-	if info.IsStream && info.StreamStatus == nil {
+	if stream := info.StreamStatus; stream != nil {
+		if !stream.IsNormalEnd() || stream.HasErrors() || stream.ResponseOutcome() != "completed" {
+			return
+		}
+	} else if info.IsStream {
 		return
+	} else {
+		// The proxy can close its connection as soon as the last JSON byte
+		// is flushed, before settlement finishes. Check the actual write.
+		length, err := strconv.Atoi(c.Writer.Header().Get("Content-Length"))
+		if err != nil || length <= 0 || length != c.Writer.Size() {
+			return
+		}
 	}
-	if stream := info.StreamStatus; stream != nil && (!stream.IsNormalEnd() || stream.HasErrors() || stream.ResponseOutcome() != "completed") {
-		return
-	}
-	if err := r.remember(c.Request.Context()); err != nil {
+	if err := r.remember(); err != nil {
 		common.ReportOperationsFault("claude_recovery_cache_write")
 	}
 }
 
-func (r *claudeRecovery) remember(ctx context.Context) error {
+func (r *claudeRecovery) remember() error {
 	store := r.store
 	if store.client == nil {
 		store.memoryWrite.Lock()
@@ -372,7 +380,7 @@ func (r *claudeRecovery) remember(ctx context.Context) error {
 		return store.SetWithTTL(r.key, r.checkpoint, recoveryTTL)
 	}
 	if store.client != nil {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		return store.client.Eval(ctx, renewClaudeRecovery, []string{store.FullKey(r.key)}, r.matched, recoveryTTL.Milliseconds()).Err()
 	}

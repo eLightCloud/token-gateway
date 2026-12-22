@@ -184,7 +184,7 @@ func TestClaudeRecoverySlidingExpiration(t *testing.T) {
 	next := recoveryHistory + `,{"role":"assistant","content":"123"},{"role":"user","content":"again"}]}`
 	db.FastForward(71 * time.Hour)
 	require.Equal(t, time.Hour, db.TTL(key))
-	for _, kind := range []string{"different history", "non-success status", "cancelled", "incomplete stream", "failed stream", "complete stream", "normal success", "replaced", "expired"} {
+	for _, kind := range []string{"different history", "non-success status", "cancelled mid-write", "closed after flush", "incomplete stream", "failed stream", "complete stream", "normal success", "replaced", "expired"} {
 		t.Run(kind, func(t *testing.T) {
 			require.NoError(t, db.Set(key, marker))
 			db.SetTTL(key, time.Hour)
@@ -200,10 +200,15 @@ func TestClaudeRecoverySlidingExpiration(t *testing.T) {
 				failed, _ := gin.CreateTestContext(httptest.NewRecorder())
 				failed.Status(http.StatusBadGateway)
 				f.c.Writer = failed.Writer
-			case "cancelled":
+			case "cancelled mid-write", "closed after flush":
 				ctx, cancel := context.WithCancel(f.c.Request.Context())
 				cancel()
 				f.c.Request = f.c.Request.WithContext(ctx)
+				if kind == "cancelled mid-write" {
+					f.c.Writer.Header().Set("Content-Length", "8192")
+				} else {
+					wantTTL = 72 * time.Hour
+				}
 			case "incomplete stream", "failed stream", "complete stream":
 				f.info.IsStream = true
 				s := relaycommon.NewStreamStatus()
