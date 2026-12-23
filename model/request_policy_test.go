@@ -54,7 +54,7 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 			common.SetMainDatabaseType(common.DatabaseType(dialect))
 			initCol()
 			t.Cleanup(func() {
-				require.NoError(t, db.Migrator().DropTable(&Option{}))
+				require.NoError(t, db.Migrator().DropTable(&Option{}, &SystemTask{}))
 				for k, v := range previousSnapshot.Options {
 					require.NoError(t, updateOptionMap(k, v))
 				}
@@ -72,7 +72,7 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 				initCol()
 				require.NoError(t, sqlDB.Close())
 			})
-			require.NoError(t, db.AutoMigrate(&Option{}))
+			require.NoError(t, db.AutoMigrate(&Option{}, &SystemTask{}))
 			var version string
 			query := "SELECT version()"
 			if dialect == "sqlite" {
@@ -80,6 +80,24 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 			}
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Logf("database version: %s", version)
+			defaults, err := BuildRequestPolicy(nil)
+			require.NoError(t, err)
+			assert.False(t, defaults.ClaudeRecovery.Allows(175))
+			require.NoError(t, UpdateRequestPolicyOptions(map[string]string{claudeRecoveryEnabled: "true", claudeRecoveryChannels: "175, 180"}))
+			require.NoError(t, LoadOptionsFromDatabase())
+			assert.True(t, CurrentRequestPolicy().ClaudeRecovery.Allows(175))
+			assert.True(t, CurrentRequestPolicy().ClaudeRecovery.Allows(180))
+			assert.False(t, CurrentRequestPolicy().ClaudeRecovery.Allows(17))
+			for _, bad := range []string{"0", "01", "1,", "abc", "-2", "9007199254740992"} {
+				assert.Error(t, UpdateRequestPolicyOptions(map[string]string{claudeRecoveryChannels: bad, claudeRecoveryEnabled: "false"}))
+			}
+			assert.Error(t, UpdateOption(claudeRecoveryEnabled, "1"))
+			require.NoError(t, LoadOptionsFromDatabase())
+			assert.True(t, CurrentRequestPolicy().ClaudeRecovery.Allows(175))
+			require.NoError(t, UpdateOption(claudeRecoveryChannels, ""))
+			assert.True(t, CurrentRequestPolicy().ClaudeRecovery.Allows(17))
+			require.NoError(t, UpdateOption(claudeRecoveryEnabled, "false"))
+			assert.False(t, CurrentRequestPolicy().ClaudeRecovery.Allows(175))
 			rules := `[{"name":"session","model_regex":[".*"],"key_sources":[{"type":"request_header","key":"X-Session"}],"ttl_seconds":0,"skip_retry_on_failure":false,"include_using_group":false,"param_override_template":{"temperature":0},"future_field":{"enabled":false}}]`
 			require.NoError(t, UpdateRequestPolicyOptions(map[string]string{"RetryTimes": "2", "channel_affinity_setting.rules": rules}))
 			assert.Equal(t, 2, CurrentRequestPolicy().RetryTimes)

@@ -273,6 +273,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				return
 			}
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
+			if relayFormat == types.RelayFormatClaude {
+				relay.CommitClaudeRecovery(c, relayInfo)
+			}
 			relayInfo.LastError = nil
 			return
 		}
