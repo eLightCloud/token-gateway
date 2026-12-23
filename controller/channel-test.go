@@ -39,6 +39,9 @@ type testResult struct {
 	context     *gin.Context
 	localErr    error
 	newAPIError *types.NewAPIError
+	info        *relaycommon.RelayInfo
+	usage       *dto.Usage
+	cost        *model.ChannelBillCost
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
@@ -98,7 +101,7 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 	return rootUser.Id, nil
 }
 
-func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
+func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) (outcome testResult) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -476,15 +479,17 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	dispatchedAt := time.Now()
-	var completed bool
-	var actualPrompt, actualCompletion int
 	var providerCost func() *model.ChannelBillCost
 	defer func() {
-		var cost *model.ChannelBillCost
+		outcome.info = info
 		if providerCost != nil {
-			cost = providerCost()
+			outcome.cost = providerCost()
 		}
-		service.FinishChannelBillTest(c, info, testUserID, dispatchedAt, completed, actualPrompt, actualCompletion, cost)
+		var prompt, completion int
+		if outcome.usage != nil {
+			prompt, completion = outcome.usage.PromptTokens, outcome.usage.CompletionTokens
+		}
+		service.FinishChannelBillTest(c, info, testUserID, dispatchedAt, outcome.usage != nil, prompt, completion, outcome.cost)
 	}()
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
@@ -525,7 +530,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			newAPIError: respErr,
 		}
 	}
-	usage, usageErr := coerceTestUsage(usageA, isStream, info.GetEstimatePromptTokens())
+	usage, usageErr := coerceTestUsage(c, usageA, isStream, info.GetEstimatePromptTokens())
 	if usageErr != nil {
 		return testResult{
 			context:     c,
@@ -551,13 +556,10 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
 
-	completed = true
-	actualPrompt, actualCompletion = usage.PromptTokens, usage.CompletionTokens
 	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
 	return testResult{
-		context:     c,
-		localErr:    nil,
-		newAPIError: nil,
+		context: c,
+		usage:   usage,
 	}
 }
 
@@ -574,31 +576,25 @@ func attachTestBillingRequestInput(info *relaycommon.RelayInfo, request dto.Requ
 	return nil
 }
 
-func coerceTestUsage(usageAny any, isStream bool, estimatePromptTokens int) (*dto.Usage, error) {
+func coerceTestUsage(c *gin.Context, usageAny any, isStream bool, estimatePromptTokens int) (*dto.Usage, error) {
 	switch u := usageAny.(type) {
 	case *dto.Usage:
-		return u, nil
+		if u != nil {
+			return u, nil
+		}
 	case dto.Usage:
 		return &u, nil
 	case nil:
-		if !isStream {
-			return nil, errors.New("usage is nil")
-		}
-		usage := &dto.Usage{
-			PromptTokens: estimatePromptTokens,
-		}
-		usage.TotalTokens = usage.PromptTokens
-		return usage, nil
 	default:
 		if !isStream {
 			return nil, fmt.Errorf("invalid usage type: %T", usageAny)
 		}
-		usage := &dto.Usage{
-			PromptTokens: estimatePromptTokens,
-		}
-		usage.TotalTokens = usage.PromptTokens
-		return usage, nil
 	}
+	if !isStream {
+		return nil, errors.New("usage is nil")
+	}
+	common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+	return &dto.Usage{PromptTokens: estimatePromptTokens, TotalTokens: estimatePromptTokens}, nil
 }
 
 func readTestResponseBody(body io.ReadCloser, isStream bool) ([]byte, error) {
@@ -881,11 +877,14 @@ func TestChannel(c *gin.Context) {
 		requestCtx = c.Request.Context()
 	}
 	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
+	elapsed := time.Since(tik)
+	usageLog := result.usageLog(c)
 	if result.localErr != nil {
 		resp := gin.H{
-			"success": false,
-			"message": result.localErr.Error(),
-			"time":    0.0,
+			"success":   false,
+			"message":   result.localErr.Error(),
+			"time":      0.0,
+			"usage_log": usageLog,
 		}
 		if result.newAPIError != nil {
 			resp["error_code"] = result.newAPIError.GetErrorCode()
@@ -893,8 +892,7 @@ func TestChannel(c *gin.Context) {
 		c.JSON(http.StatusOK, resp)
 		return
 	}
-	tok := time.Now()
-	milliseconds := tok.Sub(tik).Milliseconds()
+	milliseconds := elapsed.Milliseconds()
 	go channel.UpdateResponseTime(milliseconds)
 	consumedTime := float64(milliseconds) / 1000.0
 	if result.newAPIError != nil {
@@ -903,13 +901,15 @@ func TestChannel(c *gin.Context) {
 			"message":    result.newAPIError.Error(),
 			"time":       consumedTime,
 			"error_code": result.newAPIError.GetErrorCode(),
+			"usage_log":  usageLog,
 		})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"time":    consumedTime,
+		"success":   true,
+		"message":   "",
+		"time":      consumedTime,
+		"usage_log": usageLog,
 	})
 }
 
