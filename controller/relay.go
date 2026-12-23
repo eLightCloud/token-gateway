@@ -287,6 +287,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if decision.Action != "retry" {
 			break
 		}
+		// A held [DONE] belongs only to the channel that produced it.
+		if writer, ok := common.GetContextKeyType[*chatReceiptWriter](c, chatReceiptWriterKey); ok {
+			writer.terminal = false
+		}
 	}
 
 	useChannel := c.GetStringSlice("use_channel")

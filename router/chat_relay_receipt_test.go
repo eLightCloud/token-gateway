@@ -492,6 +492,11 @@ func TestTextRelayIndependentRequests(t *testing.T) {
 			io.WriteString(w, geminiReply)
 		case r.URL.Path == "/v1/chat/completions" && stream:
 			w.Header().Set("Content-Type", "text/event-stream")
+			if !bytes.Contains(input, []byte("truncated")) {
+				fmt.Fprintln(w, `data: {"id":"chatcmpl_test","choices":[{"index":0,"delta":{"content":"fallback"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}`)
+				io.WriteString(w, "\ndata: [DONE]\n\n")
+				return
+			}
 			fmt.Fprintln(w, `data: {"id":"chatcmpl_test","choices":[{"index":0,"delta":{"content":"partial"}}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}`)
 		case r.URL.Path == "/v1/chat/completions":
 			io.WriteString(w, `{"id":"chatcmpl_test","model":"gpt-4o-receipt","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}`)
@@ -651,6 +656,82 @@ func TestTextRelayIndependentRequests(t *testing.T) {
 			assert.EqualValues(t, 10, quota-balance.Quota)
 		})
 	}
+	t.Run("channel policy for an empty stream", func(t *testing.T) {
+		var emptyCalls atomic.Int32
+		empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			emptyCalls.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "data: [DONE]\n\n")
+		}))
+		defer empty.Close()
+		priority := int64(10)
+		primary := model.Channel{Name: "empty-stream", Key: "emptyfixture", Type: constant.ChannelTypeOpenAI,
+			Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-4o-receipt", BaseURL: &empty.URL, Priority: &priority}
+		require.NoError(t, primary.Insert())
+		const path = "/v1/chat/completions"
+		const body = `{"model":"gpt-4o-receipt","messages":[{"role":"user","content":"hello"}],"stream":true,"stream_options":{"include_usage":false}}`
+		before := calls.Load()
+		charged := call(t.Context(), path, body, "", "")
+		require.Equal(t, http.StatusOK, charged.Code, charged.Body.String())
+		assert.Equal(t, 1, strings.Count(charged.Body.String(), "data: [DONE]"))
+		assert.Equal(t, before, calls.Load())
+		var estimated model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ? AND type = ?", charged.Header().Get(common.RequestIdKey), model.LogTypeConsume).First(&estimated).Error)
+		assert.Positive(t, estimated.Quota)
+
+		require.NoError(t, model.DB.Model(&primary).Update("setting", `{"no_charge_empty_failure":true}`).Error)
+		require.NoError(t, model.DB.First(&balance, user.Id).Error)
+		quota := balance.Quota
+		recovered := call(t.Context(), path, body, "", "")
+		require.Equal(t, http.StatusOK, recovered.Code, recovered.Body.String())
+		assert.Contains(t, recovered.Body.String(), "fallback")
+		assert.Equal(t, 1, strings.Count(recovered.Body.String(), "data: [DONE]"))
+		assert.Equal(t, before+1, calls.Load())
+		require.NoError(t, model.DB.First(&balance, user.Id).Error)
+		assert.EqualValues(t, 10, quota-balance.Quota)
+		var logs []model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ? AND type = ?", recovered.Header().Get(common.RequestIdKey), model.LogTypeConsume).Find(&logs).Error)
+		require.Len(t, logs, 1)
+		assert.NotEqual(t, primary.Id, logs[0].ChannelId)
+
+		// An already delivered usage frame rules out another answer.
+		failed := call(t.Context(), path, strings.Replace(body, "false", "true", 1), "", "")
+		assert.Contains(t, failed.Body.String(), "empty_response")
+		assert.NotContains(t, failed.Body.String(), "data: [DONE]")
+		assert.EqualValues(t, 3, emptyCalls.Load())
+		assert.Equal(t, before+1, calls.Load())
+		require.NoError(t, model.DB.First(&balance, user.Id).Error)
+		assert.EqualValues(t, 10, quota-balance.Quota)
+		var failure model.Log
+		require.NoError(t, model.LOG_DB.Where("request_id = ? AND type = ?", failed.Header().Get(common.RequestIdKey), model.LogTypeError).First(&failure).Error)
+		assert.Contains(t, failure.Other, `"empty_failure":true`)
+
+		// Native Gemini emits no synthetic final frame. The retry budget
+		// determines whether a second channel can answer this request.
+		settings := `{"no_charge_empty_failure":true}`
+		gemini := model.Channel{Name: "empty-gemini", Key: "geminifixture", Type: constant.ChannelTypeGemini,
+			Status: common.ChannelStatusEnabled, Group: "default", Models: "gemini-4-neon", BaseURL: &empty.URL,
+			Priority: &priority, Setting: &settings}
+		require.NoError(t, gemini.Insert())
+		const streamPath = "/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse"
+		quota = balance.Quota
+		previousRetries := common.RetryTimes
+		t.Cleanup(func() { common.RetryTimes = previousRetries })
+		common.RetryTimes = 0
+		unanswered := call(t.Context(), streamPath, geminiRequest, "", "")
+		require.Equal(t, http.StatusBadGateway, unanswered.Code, unanswered.Body.String())
+		assert.Contains(t, unanswered.Body.String(), "empty_response")
+		require.NoError(t, model.DB.First(&balance, user.Id).Error)
+		assert.Equal(t, quota, balance.Quota)
+		common.RetryTimes = 1
+		answered := call(t.Context(), streamPath, geminiRequest, "", "")
+		require.Equal(t, http.StatusOK, answered.Code, answered.Body.String())
+		assert.Contains(t, answered.Body.String(), "finishReason")
+		assert.EqualValues(t, 5, emptyCalls.Load())
+		assert.Equal(t, before+2, calls.Load())
+		require.NoError(t, model.DB.First(&balance, user.Id).Error)
+		assert.EqualValues(t, 10, quota-balance.Quota)
+	})
 	assert.False(t, leakedKey.Load())
 }
 

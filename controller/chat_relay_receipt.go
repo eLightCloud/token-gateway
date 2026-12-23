@@ -32,11 +32,14 @@ func GuardChatRelay(c *gin.Context) {
 	defer func() { c.Writer = writer.ResponseWriter }()
 	c.Next()
 
+	// A chargeable empty stream can have only a held [DONE]. It has no
+	// earlier write to put the response writer into streaming mode.
+	if proof.Durable && writer.terminal && (writer.stream || !writer.Written()) {
+		helper.HoldOpenAIStreamDone(c, nil)
+		helper.Done(c)
+		return
+	}
 	if writer.stream {
-		if proof.Durable && writer.terminal {
-			helper.HoldOpenAIStreamDone(c, nil)
-			helper.Done(c)
-		}
 		return
 	}
 	if !proof.Durable && writer.status >= 200 && writer.status < 300 {
