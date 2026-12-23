@@ -196,6 +196,7 @@ func InitOptionMap() {
 	// 自动添加所有注册的模型配置
 	modelConfigs := config.GlobalConfig.ExportAllConfigs()
 	maps.Copy(common.OptionMap, modelConfigs)
+	maps.Copy(common.OptionMap, operation_setting.RelayTimeoutDefaults())
 
 	common.OptionMapRWMutex.Unlock()
 	if err := LoadOptionsFromDatabase(); err != nil {
@@ -283,6 +284,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if strings.HasPrefix(key, operation_setting.RelayTimeoutPrefix) {
+		return operation_setting.ValidateRelayTimeoutOption(key, value)
+	}
 	if strings.EqualFold(strings.TrimSpace(key), failurereport.OptionKey) {
 		return common.NewMessage("Save failure report settings separately")
 	}
@@ -513,7 +517,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 		}
 	}
 	if policySnapshot != nil {
-		requestPolicySnapshot.Store(policySnapshot)
+		publishRequestPolicySnapshot(policySnapshot)
 	}
 	return nil
 }

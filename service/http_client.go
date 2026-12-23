@@ -23,17 +23,14 @@ import (
 var (
 	httpClient              *http.Client
 	ssrfProtectedHTTPClient *http.Client
-	proxyClients            = proxyHTTPClientCache{
-		clients: make(map[string]*http.Client),
-		aliases: make(map[string]string),
-	}
-	legacyProxyURLWarnings sync.Map
+	legacyProxyURLWarnings  sync.Map
 )
 
 type proxyHTTPClientCache struct {
-	mutex   sync.RWMutex
-	clients map[string]*http.Client
-	aliases map[string]string // rawProxyURL -> canonicalProxyURL
+	timeouts relayHTTPTimeouts
+	mutex    sync.RWMutex
+	clients  map[string]*http.Client
+	aliases  map[string]string // rawProxyURL -> canonicalProxyURL
 }
 
 type proxyURLConfig struct {
@@ -76,7 +73,7 @@ func ValidateSSRFProtectedFetchURL(urlStr string) error {
 // time.Duration without overflowing (~292 years).
 const maxTimeoutSeconds = int(math.MaxInt64 / int64(time.Second))
 
-func newRelayHTTPTransport() *http.Transport {
+func (timeouts relayHTTPTimeouts) newRelayHTTPTransport() *http.Transport {
 	var transport *http.Transport
 	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok && defaultTransport != nil {
 		transport = defaultTransport.Clone()
@@ -111,17 +108,8 @@ func newRelayHTTPTransport() *http.Transport {
 	// reachable for the lifetime of the process.
 	//
 	// This only covers the wait for the headers; streaming after the headers arrive
-	// is not affected. Set RELAY_RESPONSE_HEADER_TIMEOUT=0 to restore the old
-	// unbounded behaviour.
-	if seconds := common.RelayResponseHeaderTimeout; seconds > 0 {
-		// Clamp before converting: seconds beyond maxTimeoutSeconds overflow
-		// time.Duration and can wrap into a tiny positive timeout, which would cut
-		// every relay request instead of only the stuck ones.
-		if seconds > maxTimeoutSeconds {
-			seconds = maxTimeoutSeconds
-		}
-		transport.ResponseHeaderTimeout = time.Duration(seconds) * time.Second
-	}
+	// is not affected. A zero timeout allows an unbounded wait.
+	transport.ResponseHeaderTimeout = timeouts.responseHeader
 	transport.ForceAttemptHTTP2 = true
 	if common.TLSInsecureSkipVerify {
 		transport.TLSClientConfig = common.InsecureTLSConfig.Clone()
@@ -129,15 +117,12 @@ func newRelayHTTPTransport() *http.Transport {
 	return transport
 }
 
-func newRelayHTTPClient(transport http.RoundTripper) *http.Client {
-	client := &http.Client{
+func (timeouts relayHTTPTimeouts) newRelayHTTPClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{
 		Transport:     transport,
 		CheckRedirect: checkRedirect,
+		Timeout:       timeouts.total,
 	}
-	if common.RelayTimeout != 0 {
-		client.Timeout = time.Duration(common.RelayTimeout) * time.Second
-	}
-	return client
 }
 
 func clientCacheKey(proxyCacheKey string, policy HTTPTransportPolicy) string {
@@ -145,10 +130,7 @@ func clientCacheKey(proxyCacheKey string, policy HTTPTransportPolicy) string {
 }
 
 func InitHttpClient() {
-	policy := defaultHTTPTransportPolicy()
-	httpClient = newDirectHTTPClient(policy, nil)
-	proxyClients.store(clientCacheKey("", policy), httpClient)
-	ssrfProtectedHTTPClient = newProtectedFetchHTTPClient()
+	refreshHTTPClients(true)
 }
 
 // GetHttpClient returns the general outbound client used by relay/provider
@@ -159,16 +141,17 @@ func InitHttpClient() {
 // user-controlled URLs must use GetSSRFProtectedHTTPClient or
 // ValidateSSRFProtectedFetchURL instead.
 func GetHttpClient() *http.Client {
-	return httpClient
+	client, _, _ := currentHTTPClients()
+	return client
 }
 
 // GetSSRFProtectedHTTPClient 返回带拨号时 SSRF 校验的客户端。
-// ssrfProtectedHTTPClient 由 InitHttpClient 在启动时初始化，运行期只读。
 func GetSSRFProtectedHTTPClient() *http.Client {
 	if fetchSetting := system_setting.GetFetchSetting(); fetchSetting != nil && !fetchSetting.EnableSSRFProtection {
 		return GetHttpClient()
 	}
-	return ssrfProtectedHTTPClient
+	_, client, _ := currentHTTPClients()
+	return client
 }
 
 func newProxyURLConfig(parsedURL *url.URL) *proxyURLConfig {
@@ -318,16 +301,16 @@ func configureProxyTransport(transport *http.Transport, proxyURL *url.URL) error
 	}
 }
 
-func newTransportFactory(proxyURL *url.URL, tlsConfig *tls.Config) (func() *http.Transport, error) {
+func (timeouts relayHTTPTimeouts) newTransportFactory(proxyURL *url.URL, tlsConfig *tls.Config) (func() *http.Transport, error) {
 	// Validate proxy configuration once before creating shard transports.
 	if proxyURL != nil {
-		probe := newRelayHTTPTransport()
+		probe := timeouts.newRelayHTTPTransport()
 		if err := configureProxyTransport(probe, proxyURL); err != nil {
 			return nil, err
 		}
 	}
 	return func() *http.Transport {
-		transport := newRelayHTTPTransport()
+		transport := timeouts.newRelayHTTPTransport()
 		if proxyURL != nil {
 			_ = configureProxyTransport(transport, proxyURL)
 		} else {
@@ -340,41 +323,41 @@ func newTransportFactory(proxyURL *url.URL, tlsConfig *tls.Config) (func() *http
 	}, nil
 }
 
-func newHTTPClientFromPolicy(policy HTTPTransportPolicy, proxyURL *url.URL, tlsConfig *tls.Config) (*http.Client, error) {
+func (timeouts relayHTTPTimeouts) newHTTPClientFromPolicy(policy HTTPTransportPolicy, proxyURL *url.URL, tlsConfig *tls.Config) (*http.Client, error) {
 	if policy.TLSInsecureSkipVerify {
 		tlsConfig = common.InsecureTLSConfig
 	}
-	factory, err := newTransportFactory(proxyURL, tlsConfig)
+	factory, err := timeouts.newTransportFactory(proxyURL, tlsConfig)
 	if err != nil {
 		return nil, err
 	}
-	return newHTTPClientFromTransportFactory(policy, factory), nil
+	return timeouts.newHTTPClientFromTransportFactory(policy, factory), nil
 }
 
-func newHTTPClientFromTransportFactory(policy HTTPTransportPolicy, factory func() *http.Transport) *http.Client {
+func (timeouts relayHTTPTimeouts) newHTTPClientFromTransportFactory(policy HTTPTransportPolicy, factory func() *http.Transport) *http.Client {
 	if policy.Shards < 1 {
 		policy.Shards = 1
 	}
 	if policy.Protocol == dto.HTTPProtocolHTTP1 || policy.Shards == 1 {
 		transport := factory()
 		applyHTTPTransportPolicy(transport, policy)
-		return newRelayHTTPClient(transport)
+		return timeouts.newRelayHTTPClient(transport)
 	}
 	shardedFactory := func() *http.Transport {
 		transport := factory()
 		applyHTTPTransportPolicy(transport, policy)
 		return transport
 	}
-	return newRelayHTTPClient(newShardedRoundTripper(policy, shardedFactory))
+	return timeouts.newRelayHTTPClient(newShardedRoundTripper(policy, shardedFactory))
 }
 
-func newDirectHTTPClient(policy HTTPTransportPolicy, tlsConfig *tls.Config) *http.Client {
-	client, err := newHTTPClientFromPolicy(policy, nil, tlsConfig)
+func (timeouts relayHTTPTimeouts) newDirectHTTPClient(policy HTTPTransportPolicy, tlsConfig *tls.Config) *http.Client {
+	client, err := timeouts.newHTTPClientFromPolicy(policy, nil, tlsConfig)
 	if err != nil {
 		// Direct clients cannot fail proxy configuration.
-		transport := newRelayHTTPTransport()
+		transport := timeouts.newRelayHTTPTransport()
 		applyHTTPTransportPolicy(transport, policy)
-		return newRelayHTTPClient(transport)
+		return timeouts.newRelayHTTPClient(transport)
 	}
 	return client
 }
@@ -382,11 +365,11 @@ func newDirectHTTPClient(policy HTTPTransportPolicy, tlsConfig *tls.Config) *htt
 // newHTTPClientWithPolicyAndTLS is a test seam that builds a never-used transport
 // stack with the given policy and TLS config (for httptest certificate trust).
 func newHTTPClientWithPolicyAndTLS(policy HTTPTransportPolicy, tlsConfig *tls.Config) *http.Client {
-	return newDirectHTTPClient(policy, tlsConfig)
+	return currentRelayHTTPTimeouts().newDirectHTTPClient(policy, tlsConfig)
 }
 
 func newProxyHTTPClient(proxyURL *url.URL) (*http.Client, error) {
-	return newHTTPClientFromPolicy(defaultHTTPTransportPolicy(), proxyURL, nil)
+	return currentRelayHTTPTimeouts().newHTTPClientFromPolicy(defaultHTTPTransportPolicy(), proxyURL, nil)
 }
 
 // GetHttpClientWithProxy returns the default client or a cached proxy-enabled client.
@@ -400,12 +383,13 @@ func GetHttpClientWithProxy(rawProxyURL string) (*http.Client, error) {
 func GetHttpClientWithProxySettings(rawProxyURL string, settings dto.ChannelSettings) (*http.Client, error) {
 	policy := NormalizeHTTPTransportPolicy(settings)
 	trimmedProxyURL := strings.TrimSpace(rawProxyURL)
+	direct, _, cache := currentHTTPClients()
 
 	if trimmedProxyURL == "" {
-		return getOrCreateDirectClient(policy)
+		return cache.getOrCreateDirectClient(policy, direct)
 	}
 
-	if client, ok := proxyClients.get(trimmedProxyURL, policy); ok {
+	if client, ok := cache.get(trimmedProxyURL, policy); ok {
 		return client, nil
 	}
 
@@ -417,26 +401,26 @@ func GetHttpClientWithProxySettings(rawProxyURL string, settings dto.ChannelSett
 	if legacySuffixStripped {
 		warnLegacyProxyURLOnce(config)
 	}
-	return proxyClients.getOrCreate(trimmedProxyURL, config, policy, func() (*http.Client, error) {
-		return newHTTPClientFromPolicy(policy, config.parsedURL, nil)
+	return cache.getOrCreate(trimmedProxyURL, config, policy, func() (*http.Client, error) {
+		return cache.timeouts.newHTTPClientFromPolicy(policy, config.parsedURL, nil)
 	})
 }
 
-func getOrCreateDirectClient(policy HTTPTransportPolicy) (*http.Client, error) {
+func (cache *proxyHTTPClientCache) getOrCreateDirectClient(policy HTTPTransportPolicy, direct *http.Client) (*http.Client, error) {
 	defaultPolicy := defaultHTTPTransportPolicy()
 	if policy == defaultPolicy {
-		if client := GetHttpClient(); client != nil {
-			return client, nil
+		if direct != nil {
+			return direct, nil
 		}
-		// Compatibility with pre-init callers: never assign httpClient outside InitHttpClient.
+		// Compatibility with pre-init callers.
 		return http.DefaultClient, nil
 	}
 
-	if client, ok := proxyClients.get("", policy); ok {
+	if client, ok := cache.get("", policy); ok {
 		return client, nil
 	}
-	return proxyClients.getOrCreate("", nil, policy, func() (*http.Client, error) {
-		return newDirectHTTPClient(policy, nil), nil
+	return cache.getOrCreate("", nil, policy, func() (*http.Client, error) {
+		return cache.timeouts.newDirectHTTPClient(policy, nil), nil
 	})
 }
 
@@ -451,26 +435,25 @@ func InvalidateProxyClient(rawProxyURL string) {
 	if legacySuffixStripped {
 		warnLegacyProxyURLOnce(config)
 	}
-	for _, client := range proxyClients.removeProxy(config.cacheKey) {
+	_, _, cache := currentHTTPClients()
+	for _, client := range cache.removeProxy(config.cacheKey) {
 		client.CloseIdleConnections()
 	}
 }
 
 // ResetProxyClientCache clears cached proxy and non-default direct policy clients
-// and closes idle connections on every transport/shard. The package-level default
-// httpClient pointer stays stable after InitHttpClient; it is only closed and
-// re-registered in the policy cache so concurrent GetHttpClient readers never race
-// a pointer replacement.
+// and closes idle connections on every transport/shard. The default client
+// remains stable as long as the HTTP timeouts do not change.
 func ResetProxyClientCache() {
-	defaultClient := httpClient
-	for _, client := range proxyClients.reset() {
+	defaultClient, _, cache := currentHTTPClients()
+	for _, client := range cache.reset() {
 		client.CloseIdleConnections()
 	}
 	if defaultClient == nil {
 		return
 	}
 	defaultClient.CloseIdleConnections()
-	proxyClients.store(clientCacheKey("", defaultHTTPTransportPolicy()), defaultClient)
+	cache.store(clientCacheKey("", defaultHTTPTransportPolicy()), defaultClient)
 }
 
 // NewProxyHttpClient is kept for compatibility.

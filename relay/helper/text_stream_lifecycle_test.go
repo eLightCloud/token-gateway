@@ -6,14 +6,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -43,10 +46,85 @@ func newTextStreamTestContext(ctx context.Context) (*gin.Context, *httptest.Resp
 	return c, recorder
 }
 
+func setTestStreamTimeouts(t *testing.T, idleSeconds, drainSeconds int) {
+	t.Helper()
+	operation_setting.PublishRelayTimeoutSettings(map[string]string{
+		"relay_timeout_setting.stream_idle_seconds":      strconv.Itoa(idleSeconds),
+		"relay_timeout_setting.disconnect_drain_seconds": strconv.Itoa(drainSeconds),
+	})
+	t.Cleanup(func() { operation_setting.PublishRelayTimeoutSettings(nil) })
+}
+
+func TestTextStreamScannerTimeoutChangesApplyToNewStreams(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		disconnect bool
+	}{
+		{name: "online"},
+		{name: "client disconnected", disconnect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				setTestStreamTimeouts(t, 1, 5)
+				for _, newStream := range []bool{false, true} {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					c, _ := newTextStreamTestContext(ctx)
+					reader, writer := io.Pipe()
+					info := &relaycommon.RelayInfo{DisablePing: true}
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						TextStreamScannerHandler(c, &http.Response{Body: reader}, info, func(data string, result *StreamResult) {
+							if data == "complete" {
+								result.TerminalSuccess(true)
+							} else {
+								result.Accept()
+							}
+						})
+					}()
+					synctest.Wait()
+					if !newStream {
+						// Change both limits before the existing stream resets its idle
+						// timer or starts draining. It must keep its original limits.
+						setTestStreamTimeouts(t, 5, 1)
+					}
+					require.NoError(t, writePipeString(writer, "data: delta\n"))
+					synctest.Wait()
+					if tc.disconnect {
+						cancel()
+						synctest.Wait()
+					}
+					// Advance the virtual clock past only the shorter limit.
+					<-time.After(2 * time.Second)
+					synctest.Wait()
+					err := writePipeString(writer, "data: complete\n")
+					<-done
+					require.NotNil(t, info.StreamStatus)
+					result, _ := info.StreamStatus.GetUpstreamResult()
+					switch {
+					case tc.disconnect && newStream:
+						assert.ErrorIs(t, err, io.ErrClosedPipe)
+						assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+						assert.Equal(t, relaycommon.StreamUpstreamResultIdleTimeout, result)
+						assert.Error(t, ValidateTextStreamCompletion(info))
+					case !tc.disconnect && !newStream:
+						assert.ErrorIs(t, err, io.ErrClosedPipe)
+						assert.Equal(t, relaycommon.StreamEndReasonTimeout, info.StreamStatus.EndReason)
+					default:
+						require.NoError(t, err)
+						assert.Equal(t, relaycommon.StreamUpstreamResultTerminalSuccess, result)
+						assert.True(t, info.StreamStatus.IsUsageComplete())
+						assert.Nil(t, ValidateTextStreamCompletion(info))
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestTextStreamScannerContinuesToTerminalAfterClientCancellation(t *testing.T) {
-	oldTimeout := constant.StreamingTimeout
-	constant.StreamingTimeout = 5
-	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	setTestStreamTimeouts(t, 10, 5)
 
 	requestContext, cancelRequest := context.WithCancel(context.Background())
 	t.Cleanup(cancelRequest)
@@ -116,9 +194,7 @@ func TestTextStreamScannerContinuesToTerminalAfterClientCancellation(t *testing.
 }
 
 func TestTextStreamScannerAbsoluteDrainTimeoutCannotBeResetByBusinessEvents(t *testing.T) {
-	oldTimeout := constant.StreamingTimeout
-	constant.StreamingTimeout = 1
-	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	setTestStreamTimeouts(t, 10, 1)
 
 	requestContext, cancelRequest := context.WithCancel(context.Background())
 	c, _ := newTextStreamTestContext(requestContext)
@@ -160,9 +236,7 @@ func TestTextStreamScannerAbsoluteDrainTimeoutCannotBeResetByBusinessEvents(t *t
 }
 
 func TestTextStreamScannerUnrecognizedDataCannotResetIdleTimeout(t *testing.T) {
-	oldTimeout := constant.StreamingTimeout
-	constant.StreamingTimeout = 1
-	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	setTestStreamTimeouts(t, 10, 1)
 
 	requestContext, cancelRequest := context.WithCancel(context.Background())
 	c, _ := newTextStreamTestContext(requestContext)
@@ -216,9 +290,7 @@ func TestValidateTextStreamCompletionRejectsMissingUsage(t *testing.T) {
 }
 
 func TestTextStreamScannerRecordsPostDisconnectFailuresImmediately(t *testing.T) {
-	oldTimeout := constant.StreamingTimeout
-	constant.StreamingTimeout = 5
-	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	setTestStreamTimeouts(t, 10, 5)
 
 	tests := []struct {
 		name       string
@@ -295,9 +367,7 @@ func TestTextStreamScannerRecordsPostDisconnectFailuresImmediately(t *testing.T)
 }
 
 func TestTextStreamScannerPreservesOnlineSoftErrorBehavior(t *testing.T) {
-	oldTimeout := constant.StreamingTimeout
-	constant.StreamingTimeout = 5
-	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	setTestStreamTimeouts(t, 10, 5)
 
 	c, _ := newTextStreamTestContext(context.Background())
 	info := &relaycommon.RelayInfo{DisablePing: true}
@@ -323,9 +393,7 @@ func TestTextStreamScannerPreservesOnlineSoftErrorBehavior(t *testing.T) {
 }
 
 func TestTextStreamScannerPreservesOnlineEOFBehavior(t *testing.T) {
-	oldTimeout := constant.StreamingTimeout
-	constant.StreamingTimeout = 5
-	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	setTestStreamTimeouts(t, 10, 5)
 
 	c, _ := newTextStreamTestContext(context.Background())
 	info := &relaycommon.RelayInfo{DisablePing: true}
@@ -410,9 +478,9 @@ func TestTextStreamDrainTimeoutUsesSafeDefault(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 0
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
-	c, _ := newTextStreamTestContext(context.Background())
-
-	assert.Equal(t, defaultTextStreamDrainTimeout, TextStreamDrainTimeout(c))
+	settings := operation_setting.GetRelayTimeoutSetting()
+	assert.Equal(t, 5*time.Minute, settings.StreamIdleTimeout())
+	assert.Equal(t, 5*time.Minute, settings.DisconnectDrainTimeout())
 }
 
 func TestReadTextStreamBodyClosesBodyOnReadError(t *testing.T) {

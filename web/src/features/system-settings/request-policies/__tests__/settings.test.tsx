@@ -52,6 +52,12 @@ type PolicyBeforeLoad = (context: { params: { section: string } }) => void
 
 let queryClient: QueryClient
 let settings: RequestPolicySettings
+const relayTimeoutOptions = {
+  'relay_timeout_setting.total_seconds': '1200',
+  'relay_timeout_setting.response_header_seconds': '1800',
+  'relay_timeout_setting.stream_idle_seconds': '300',
+  'relay_timeout_setting.disconnect_drain_seconds': '90',
+}
 
 function optionsResponse() {
   return {
@@ -156,10 +162,9 @@ beforeEach(() => {
           success: true,
           data: {
             options: Object.fromEntries(
-              Object.entries(settings).map(([key, value]) => [
-                key,
-                String(value),
-              ])
+              Object.entries({ ...settings, ...relayTimeoutOptions }).map(
+                ([key, value]) => [key, String(value)]
+              )
             ),
           },
         },
@@ -188,6 +193,97 @@ afterEach(() => {
 })
 
 describe('request policy settings', () => {
+  it('loads the active relay timeouts and saves only changed limits in one request', async () => {
+    const updates = {
+      'relay_timeout_setting.total_seconds': '0',
+      'relay_timeout_setting.response_header_seconds': '0',
+      'relay_timeout_setting.disconnect_drain_seconds': '86400',
+    }
+    vi.mocked(api.patch).mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { options: { ...relayTimeoutOptions, ...updates } },
+      },
+    })
+    await renderPolicies('/system-settings/request-policies/timeouts')
+    const total = await screen.findByRole('spinbutton', {
+      name: 'Total request timeout (seconds)',
+    })
+    const headers = screen.getByRole('spinbutton', {
+      name: 'Response header timeout (seconds)',
+    })
+    const drain = screen.getByRole('spinbutton', {
+      name: 'Usage wait after disconnect (seconds)',
+    })
+    const save = screen.getByRole('button', { name: 'Save Changes' })
+    expect(save).toBeDisabled()
+    expect(total).toHaveValue(1200)
+    expect(headers).toHaveValue(1800)
+    expect(drain).toHaveValue(90)
+    expect(
+      screen.getByRole('spinbutton', {
+        name: 'Stream idle timeout (seconds)',
+      })
+    ).toHaveValue(300)
+    fireEvent.change(total, { target: { value: '0' } })
+    fireEvent.change(headers, { target: { value: '0' } })
+    fireEvent.change(drain, { target: { value: '86400' } })
+    await userEvent.click(save)
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledExactlyOnceWith(
+        '/api/option/request_policy',
+        { options: updates }
+      )
+    )
+    await waitFor(() => expect(save).toBeDisabled())
+    expect(drain).toHaveValue(86400)
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Total request timeout (seconds)', ''],
+    ['Total request timeout (seconds)', '-1'],
+    ['Response header timeout (seconds)', '86401'],
+    ['Stream idle timeout (seconds)', '0'],
+    ['Stream idle timeout (seconds)', '1.5'],
+    ['Usage wait after disconnect (seconds)', '0'],
+  ])('rejects %s set to "%s" before saving', async (name, value) => {
+    await renderPolicies('/system-settings/request-policies/timeouts')
+    const input = await screen.findByRole('spinbutton', { name })
+    fireEvent.change(input, { target: { value } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(api.patch).not.toHaveBeenCalled()
+  })
+
+  it('keeps an edited stream timeout available for retry after a rejected save', async () => {
+    const updates = { 'relay_timeout_setting.stream_idle_seconds': '1' }
+    vi.mocked(api.patch)
+      .mockResolvedValueOnce({
+        data: { success: false, message: 'Save rejected' },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: { options: { ...relayTimeoutOptions, ...updates } },
+        },
+      })
+    await renderPolicies('/system-settings/request-policies/timeouts')
+    const idle = await screen.findByRole('spinbutton', {
+      name: 'Stream idle timeout (seconds)',
+    })
+    const save = screen.getByRole('button', { name: 'Save Changes' })
+    fireEvent.change(idle, { target: { value: '1' } })
+    await userEvent.click(save)
+    await waitFor(() => expect(save).toBeEnabled())
+    expect(idle).toHaveValue(1)
+    await userEvent.click(save)
+    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2))
+    expect(api.patch).toHaveBeenLastCalledWith('/api/option/request_policy', {
+      options: updates,
+    })
+  })
+
   it.each([
     ['retry', 'Save Changes'],
     ['health', 'Save Changes'],
