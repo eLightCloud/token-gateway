@@ -242,11 +242,25 @@ export interface ChannelOpsResponse {
   }
 }
 
+export interface ChannelTestUsage {
+  at: number
+  request_id: string
+  prompt_tokens?: number
+  completion_tokens?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  tokens_estimated?: boolean
+  estimated_quota?: number
+  charged_quota: number
+  provider_cost_usd?: string
+}
+
 export interface ChannelTestResponse {
   success: boolean
   message?: string
   error_code?: string
   time?: number
+  usage_log?: ChannelTestUsage | null
   data?: {
     response_time?: number
     error?: string

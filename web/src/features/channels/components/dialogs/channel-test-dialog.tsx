@@ -92,10 +92,16 @@ import {
 } from '../../lib'
 import type {
   Channel,
+  ChannelTestUsage,
   GetChannelsResponse,
   SearchChannelsResponse,
 } from '../../types'
 import { useChannels } from '../channels-provider'
+import {
+  ChannelTestLogs,
+  ChannelTestUsageSummary,
+  type ChannelTestRecord,
+} from './channel-test-logs'
 
 type ChannelTestDialogProps = {
   open: boolean
@@ -114,6 +120,7 @@ type TestStatus = 'idle' | 'testing' | 'success' | 'error'
 
 type TestResult = {
   status: TestStatus
+  usage?: ChannelTestUsage
   responseTime?: number
   completedAt?: number
   error?: string
@@ -328,7 +335,8 @@ export function ChannelTestDialog({
 }: ChannelTestDialogProps) {
   const { currentRow } = useChannels()
 
-  if (!currentRow) {
+  // Keep in-flight results scoped to the dialog that started the test.
+  if (!open || !currentRow) {
     return null
   }
 
@@ -358,6 +366,7 @@ function ChannelTestDialogContent({
   const [isStreamTest, setIsStreamTest] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({})
+  const [testLogs, setTestLogs] = useState<ChannelTestRecord[]>([])
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
   const [testingModels, setTestingModels] = useState<Set<string>>(
     () => new Set()
@@ -428,7 +437,13 @@ function ChannelTestDialogContent({
     })
   }, [batchProgress, dismissBatchProgressToast, isBatchStopRequested, t])
 
-  useEffect(() => dismissBatchProgressToast, [dismissBatchProgressToast])
+  useEffect(() => {
+    return () => {
+      // Navigation and a channel change can unmount the dialog without onClose.
+      batchStopRequestedRef.current = true
+      dismissBatchProgressToast()
+    }
+  }, [dismissBatchProgressToast])
 
   const resetState = useCallback(() => {
     batchStopRequestedRef.current = true
@@ -436,6 +451,7 @@ function ChannelTestDialogContent({
     setIsStreamTest(false)
     setSearchTerm('')
     setTestResults({})
+    setTestLogs([])
     setRowSelection({})
     setTestingModels(() => new Set())
     setIsBatchTesting(false)
@@ -597,16 +613,21 @@ function ChannelTestDialogContent({
             stream: effectiveStreamTest || undefined,
             silent,
           },
-          (success, responseTime, error, errorCode) => {
+          (success, responseTime, error, errorCode, usage) => {
             const completedAt = Date.now()
             finalResult = {
               status: success ? 'success' : 'error',
+              usage: usage ?? undefined,
               responseTime,
               completedAt,
               error,
               errorCode,
             }
             updateTestResult(model, finalResult)
+            if (usage) {
+              const entry = { ...usage, model, success, responseTime }
+              setTestLogs((previous) => [entry, ...previous])
+            }
           }
         )
       } catch (error: unknown) {
@@ -1016,9 +1037,12 @@ function ChannelTestDialogContent({
         contentHeight='auto'
         bodyClassName='space-y-4'
         footer={
-          <Button variant='outline' onClick={handleClose}>
-            {t('Close')}
-          </Button>
+          <>
+            <ChannelTestLogs channel={currentRow} entries={testLogs} />
+            <Button variant='outline' onClick={handleClose}>
+              {t('Close')}
+            </Button>
+          </>
         }
       >
         <div className='max-h-[78vh] space-y-4 overflow-y-auto py-4 pr-1'>
@@ -1242,6 +1266,24 @@ function TestResultCell({
       <div className='text-muted-foreground flex min-w-0 items-center gap-2 text-sm'>
         <Loader2 className='size-4 shrink-0 animate-spin' />
         <span className='truncate'>{t('Testing...')}</span>
+      </div>
+    )
+  }
+
+  if (result.usage) {
+    return (
+      <div className='grid gap-1'>
+        {result.status === 'error' && (
+          <FailureResultContent
+            result={result}
+            model={model}
+            onOpenDetails={onOpenDetails}
+          />
+        )}
+        <ChannelTestUsageSummary
+          usage={result.usage}
+          responseTime={result.responseTime}
+        />
       </div>
     )
   }
