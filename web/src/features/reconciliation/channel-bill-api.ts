@@ -28,6 +28,13 @@ export type ChannelBillEntry = ChannelBillGroup & {
   at: number
   request_id: string
   upstream_request_id: string
+  attempt_id?: string
+  outcome?: string
+  cost?: {
+    source: 'reconciled' | 'provider' | 'estimate'
+    original_amount: string
+    currency: string
+  }
 }
 
 export type ChannelBillMonth = {
@@ -55,6 +62,7 @@ export type ChannelBillOption = {
 
 type ReadOptions = {
   view: 'groups' | 'entries'
+  source?: 'tests'
   page: number
   version?: string
   as_of?: number
