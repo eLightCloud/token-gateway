@@ -101,7 +101,7 @@ func (s *streamConverter) respond(c *gin.Context, header http.Header) (*http.Res
 	if generalSettings := operation_setting.GetGeneralSetting(); s.clientStream && generalSettings.PingIntervalEnabled && !s.disablePing {
 		stopPinger = helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
 	}
-	upstreamErr, err := s.prime(time.Duration(constant.StreamingTimeout) * time.Second)
+	upstreamErr, err := s.prime(operation_setting.GetRelayTimeoutSetting().StreamIdleTimeout())
 	stopPinger()
 	if upstreamErr != nil || err != nil {
 		_ = s.Close()

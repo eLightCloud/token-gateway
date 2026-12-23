@@ -59,7 +59,7 @@ func requestPolicyDefaultOptions() map[string]string {
 }
 
 func IsRequestPolicyOption(key string) bool {
-	if strings.HasPrefix(key, "channel_affinity_setting.") {
+	if strings.HasPrefix(key, "channel_affinity_setting.") || strings.HasPrefix(key, operation_setting.RelayTimeoutPrefix) {
 		return true
 	}
 	switch key {
@@ -84,7 +84,7 @@ func CurrentRequestPolicy() *RequestPolicySnapshot {
 func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, error) {
 	defaults := requestPolicyDefaults
 
-	raw := make(map[string]string)
+	raw := operation_setting.RelayTimeoutDefaults()
 	for key, value := range defaults {
 		if IsRequestPolicyOption(key) {
 			raw[key] = value
@@ -94,6 +94,12 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	snapshot := &RequestPolicySnapshot{Options: raw}
 	affinityFields := map[string]string{}
 	for key, value := range raw {
+		if strings.HasPrefix(key, operation_setting.RelayTimeoutPrefix) {
+			if err := operation_setting.ValidateRelayTimeoutOption(key, value); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if field, ok := strings.CutPrefix(key, "channel_affinity_setting."); ok {
 			switch field {
 			case "enabled", "session_mode", "switch_on_success", "keep_on_channel_disabled", "max_entries", "default_ttl_seconds", "rules":
@@ -190,6 +196,11 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	return snapshot, nil
 }
 
+func publishRequestPolicySnapshot(snapshot *RequestPolicySnapshot) {
+	operation_setting.PublishRelayTimeoutSettings(snapshot.Options)
+	requestPolicySnapshot.Store(snapshot)
+}
+
 func refreshRequestPolicySnapshot() error {
 	common.OptionMapRWMutex.RLock()
 	options := make(map[string]string)
@@ -201,7 +212,7 @@ func refreshRequestPolicySnapshot() error {
 	common.OptionMapRWMutex.RUnlock()
 	snapshot, err := BuildRequestPolicy(options)
 	if err == nil {
-		requestPolicySnapshot.Store(snapshot)
+		publishRequestPolicySnapshot(snapshot)
 	}
 	return err
 }
@@ -242,6 +253,6 @@ func UpdateRequestPolicyOptions(values map[string]string) error {
 			return err
 		}
 	}
-	requestPolicySnapshot.Store(snapshot)
+	publishRequestPolicySnapshot(snapshot)
 	return nil
 }

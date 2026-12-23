@@ -100,9 +100,6 @@ func TestStreamScannerHandler_RequestKeepAliveHandoff(t *testing.T) {
 
 func init() {
 	gin.SetMode(gin.TestMode)
-	if constant.StreamingTimeout == 0 {
-		constant.StreamingTimeout = 30
-	}
 }
 
 func setupStreamTest(t *testing.T, body io.Reader) (*gin.Context, *http.Response, *relaycommon.RelayInfo) {
@@ -550,17 +547,10 @@ func TestStreamScannerHandler_StreamStatus_HandlerDone(t *testing.T) {
 }
 
 func TestStreamScannerHandler_StreamStatus_Timeout(t *testing.T) {
-	// Not parallel: modifies global constant.StreamingTimeout
-	oldTimeout := constant.StreamingTimeout
-	constant.StreamingTimeout = 1
-	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	setTestStreamTimeouts(t, 1, 10)
 
 	pr, pw := io.Pipe()
-	go func() {
-		fmt.Fprint(pw, "data: {\"id\":1}\n")
-		time.Sleep(2 * time.Second)
-		pw.Close()
-	}()
+	defer pw.Close()
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -574,6 +564,7 @@ func TestStreamScannerHandler_StreamStatus_Timeout(t *testing.T) {
 		StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {})
 		close(done)
 	}()
+	require.NoError(t, writePipeString(pw, "data: {\"id\":1}\n"))
 
 	select {
 	case <-done:

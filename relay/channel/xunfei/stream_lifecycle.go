@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
@@ -37,7 +38,10 @@ func consumeXunfeiStream(c *gin.Context, info *relaycommon.RelayInfo, stream *xu
 	var idleC <-chan time.Time
 	var absoluteC <-chan time.Time
 	businessAfterDrain := false
-	drainTimeout := time.Duration(0)
+	timeouts := operation_setting.GetRelayTimeoutSetting()
+	drainTimeout := timeouts.DisconnectDrainTimeout()
+	onlineTimer := time.NewTimer(timeouts.StreamIdleTimeout())
+	defer onlineTimer.Stop()
 	defer func() {
 		if idleTimer != nil {
 			idleTimer.Stop()
@@ -52,7 +56,7 @@ func consumeXunfeiStream(c *gin.Context, info *relaycommon.RelayInfo, stream *xu
 		}
 		clientDone = nil
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
-		drainTimeout = helper.TextStreamDrainTimeout(c)
+		onlineTimer.Stop()
 		idleTimer = time.NewTimer(drainTimeout)
 		absoluteTimer = time.NewTimer(drainTimeout)
 		idleC = idleTimer.C
@@ -65,7 +69,14 @@ func consumeXunfeiStream(c *gin.Context, info *relaycommon.RelayInfo, stream *xu
 		select {
 		case <-clientDone:
 			beginDrain()
+		case <-onlineTimer.C:
+			timeoutErr := fmt.Errorf("xunfei stream idle timeout")
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, timeoutErr)
+			return nil, types.NewError(timeoutErr, types.ErrorCodeBadResponse)
 		case xunfeiResponse := <-stream.data:
+			if idleTimer == nil {
+				onlineTimer.Reset(timeouts.StreamIdleTimeout())
+			}
 			if clientDone != nil && c.Request.Context().Err() != nil {
 				beginDrain()
 			}

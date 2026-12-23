@@ -44,6 +44,7 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(1)
+			previousPolicy := requestPolicySnapshot.Load()
 			previousDB, previousType, previousSnapshot := DB, common.MainDatabaseType(), CurrentRequestPolicy()
 			common.OptionMapRWMutex.Lock()
 			previousOptions := maps.Clone(common.OptionMap)
@@ -57,7 +58,12 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 				for k, v := range previousSnapshot.Options {
 					require.NoError(t, updateOptionMap(k, v))
 				}
-				requestPolicySnapshot.Store(previousSnapshot)
+				if previousPolicy == nil {
+					requestPolicySnapshot.Store(nil)
+					operation_setting.PublishRelayTimeoutSettings(nil)
+				} else {
+					publishRequestPolicySnapshot(previousPolicy)
+				}
 				common.OptionMapRWMutex.Lock()
 				common.OptionMap = previousOptions
 				common.OptionMapRWMutex.Unlock()
@@ -92,6 +98,48 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 			LoadOptionsFromDatabase()
 			assert.Equal(t, "strict", CurrentRequestPolicy().Affinity.SessionMode)
 			assert.Equal(t, rules, CurrentRequestPolicy().Options["channel_affinity_setting.rules"], "a global mode never rewrites rule fields")
+
+			const (
+				total  = "relay_timeout_setting.total_seconds"
+				header = "relay_timeout_setting.response_header_seconds"
+				idle   = "relay_timeout_setting.stream_idle_seconds"
+				drain  = "relay_timeout_setting.disconnect_drain_seconds"
+			)
+			timeouts := map[string]string{total: "0", header: "1800", idle: "420", drain: "90"}
+			want := operation_setting.RelayTimeoutSetting{
+				TotalSeconds: 0, ResponseHeaderSeconds: 1800, StreamIdleSeconds: 420, DisconnectDrainSeconds: 90,
+			}
+			require.NoError(t, UpdateOptionsBulk(timeouts))
+			assert.Equal(t, want, operation_setting.GetRelayTimeoutSetting())
+			assert.Subset(t, CurrentRequestPolicy().Options, timeouts)
+			for _, invalid := range []map[string]string{
+				{total: "-1", header: "0"},
+				{total: "600", header: "86401"},
+				{total: "600", idle: "0"},
+				{total: "600", drain: "0"},
+				{total: "600", drain: "1.5"},
+			} {
+				assert.Error(t, UpdateOptionsBulk(invalid))
+				assert.Equal(t, want, operation_setting.GetRelayTimeoutSetting())
+				assert.Subset(t, CurrentRequestPolicy().Options, timeouts)
+			}
+			// Clear local timeout values so a reload must read the committed batch.
+			common.OptionMapRWMutex.Lock()
+			maps.Copy(common.OptionMap, operation_setting.RelayTimeoutDefaults())
+			common.OptionMapRWMutex.Unlock()
+			operation_setting.PublishRelayTimeoutSettings(nil)
+			require.NoError(t, LoadOptionsFromDatabase())
+			assert.Equal(t, want, operation_setting.GetRelayTimeoutSetting())
+			assert.Subset(t, CurrentRequestPolicy().Options, timeouts)
+			require.NoError(t, UpdateOption(header, "0"))
+			want.ResponseHeaderSeconds = 0
+			assert.Equal(t, want, operation_setting.GetRelayTimeoutSetting())
+			require.NoError(t, UpdateRequestPolicyOptions(map[string]string{total: "86400", drain: "1"}))
+			want.TotalSeconds, want.DisconnectDrainSeconds = 86400, 1
+			assert.Equal(t, want, operation_setting.GetRelayTimeoutSetting())
+			require.NoError(t, LoadOptionsFromDatabase())
+			assert.Equal(t, want, operation_setting.GetRelayTimeoutSetting())
+
 			snapshot := CurrentRequestPolicy()
 			assert.Error(t, UpdateRequestPolicyOptions(map[string]string{"channel_affinity_setting.session_mode": "unknown"}))
 			assert.Same(t, snapshot, CurrentRequestPolicy())
@@ -109,14 +157,16 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 					tx.AddError(errors.New("save rejected"))
 				}
 			}))
-			assert.Error(t, UpdateRequestPolicyOptions(map[string]string{"RetryTimes": "8", "channel_affinity_setting.session_mode": "off"}))
+			assert.Error(t, UpdateRequestPolicyOptions(map[string]string{"RetryTimes": "8", "channel_affinity_setting.session_mode": "off", total: "90"}))
 			assert.Same(t, snapshot, CurrentRequestPolicy())
+			assert.Equal(t, want, operation_setting.GetRelayTimeoutSetting())
 			require.NoError(t, db.Callback().Update().Remove("policy_fail"))
 			option = Option{}
 			require.NoError(t, db.Where(map[string]any{"key": "RetryTimes"}).First(&option).Error)
 			assert.Equal(t, "2", option.Value)
-			LoadOptionsFromDatabase()
+			require.NoError(t, LoadOptionsFromDatabase())
 			assert.Equal(t, "strict", CurrentRequestPolicy().Affinity.SessionMode, "a failed save keeps the persisted global mode")
+			assert.Equal(t, want, operation_setting.GetRelayTimeoutSetting())
 		})
 	}
 }
