@@ -59,15 +59,17 @@ export function PricingRulesTable(props: {
   const mobile = useIsMobile()
   const candidates = props.candidates
   const families = props.families
-  const availableModels = useMemo(
-    () =>
-      new Set(
-        candidates
-          .filter((c) => c.status === 1)
-          .flatMap((c) => c.models.split(','))
-      ),
-    [candidates]
-  )
+  const availableModels = useMemo(() => {
+    const channels = new Map<string, number[]>()
+    for (const c of candidates) {
+      if (c.status !== 1) continue
+      for (const model of c.models.split(',')) {
+        if (!channels.has(model)) channels.set(model, [])
+        channels.get(model)?.push(c.id)
+      }
+    }
+    return channels
+  }, [candidates])
   const disabled = props.disabled
   const inlineEdit = props.inlineEdit
   const onEdit = props.onEdit
@@ -94,6 +96,27 @@ export function PricingRulesTable(props: {
         header: t('Applicable channels'),
         cell: ({ row }) => {
           if (row.original.scope) {
+            const excluded = row.original.excluded_channel_ids
+            if (excluded?.length) {
+              return (
+                <div className='flex flex-wrap items-center gap-2'>
+                  <Badge variant='secondary'>{t('All channels except')}</Badge>
+                  <BadgeListCell
+                    expandable
+                    max={2}
+                    expandLabel={t('Excluded channels')}
+                    items={excluded.map((id) => {
+                      const name = candidates.find((c) => c.id === id)?.name
+                      return (
+                        <Badge key={id} variant='outline'>
+                          {`${name || ''} #${id}`.trim()}
+                        </Badge>
+                      )
+                    })}
+                  />
+                </div>
+              )
+            }
             return <Badge variant='secondary'>{t('All channels')}</Badge>
           }
           return inlineEdit?.model === row.original.model ? (
@@ -143,8 +166,11 @@ export function PricingRulesTable(props: {
               ? (families?.find((family) => family.key === row.original.model)
                   ?.models ?? [])
               : [row.original.model]
+          const excluded = new Set(row.original.excluded_channel_ids)
           const available = row.original.scope
-            ? models.filter((model) => availableModels.has(model)).length
+            ? models.filter((model) =>
+                availableModels.get(model)?.some((id) => !excluded.has(id))
+              ).length
             : row.original.channel_ids.filter((id) =>
                 candidates.some(
                   (c) =>
@@ -154,8 +180,11 @@ export function PricingRulesTable(props: {
                 )
               ).length
           let availability = t('Available')
-          if (available === 0) availability = t('No available channels')
-          else if (row.original.scope === 'family') {
+          if (available === 0) {
+            availability = excluded.size
+              ? t('No channels qualify for this discount')
+              : t('No available channels')
+          } else if (row.original.scope === 'family') {
             availability = t('{{available}} of {{total}} models available', {
               available: formatNumber(available, locale),
               total: formatNumber(models.length, locale),

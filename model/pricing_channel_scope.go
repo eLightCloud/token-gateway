@@ -1,9 +1,6 @@
 package model
 
 import (
-	"maps"
-	"slices"
-
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 )
@@ -63,15 +60,14 @@ func effectiveRealtimeModelRule(personal, organization *RealtimePricingConfig, m
 			CustomerRatio: ratio, AgentRatio: ResellerRatioScale, Source: source.name, Revision: source.config.Revision,
 		}, nil
 	}
-	return RealtimePricingItem{}, types.PersonalChannelPrice{
-		CustomerRatio: ResellerRatioScale, AgentRatio: ResellerRatioScale, Source: "system",
-	}, nil
+	return RealtimePricingItem{}, realtimeSystemPrice(), nil
 }
 
 func applyRealtimeModelScope(snapshot *types.PersonalPricingSnapshot, rule RealtimePricingItem, price types.PersonalChannelPrice) {
 	if snapshot.AgentUserID > 0 {
 		if rule.Scope != "" {
-			rule.ChannelIDs = slices.Collect(maps.Keys(snapshot.Channels))
+			applyResellerDiscount(snapshot, rule, price)
+			return
 		}
 		applyResellerRealtimePromotion(snapshot, rule, price)
 		return
@@ -84,6 +80,9 @@ func applyRealtimeModelScope(snapshot *types.PersonalPricingSnapshot, rule Realt
 	snapshot.Channels = make(map[int]types.PersonalChannelPrice, len(rule.ChannelIDs))
 	for _, id := range rule.ChannelIDs {
 		snapshot.Channels[id] = price
+	}
+	for _, id := range rule.ExcludedChannelIDs {
+		snapshot.Channels[id] = realtimeSystemPrice()
 	}
 }
 

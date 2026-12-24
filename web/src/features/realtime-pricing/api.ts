@@ -29,6 +29,7 @@ export type PricingRule = {
   scope?: 'family' | 'model'
   ratio: string
   channel_ids: number[]
+  excluded_channel_ids?: number[]
   disabled?: boolean
 }
 export type PricingConfig = {
@@ -60,6 +61,7 @@ export type PricingPreview = {
     channel_id: number
     ratio: string
     source: string
+    excluded?: boolean
     unavailable?: boolean
   }[]
   unavailable_models?: string[]
@@ -121,6 +123,9 @@ export function pricingRulesKey(rules: PricingRule[]): string {
         ratio: Number(rule.ratio),
         disabled: rule.disabled === true,
         channel_ids: [...rule.channel_ids].sort((a, b) => a - b),
+        excluded_channel_ids: [...(rule.excluded_channel_ids ?? [])].sort(
+          (a, b) => a - b
+        ),
       }))
       .sort((a, b) => a.model.localeCompare(b.model))
   )

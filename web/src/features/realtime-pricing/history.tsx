@@ -37,6 +37,9 @@ export function PricingHistory(props: {
         const switched =
           (entry.mode ?? 'channels') !==
           (entry.previous_mode ?? prior?.mode ?? 'channels')
+        const addedLabel = switched
+          ? t('Applicable channels')
+          : t('Channels added')
         const previous = switched
           ? []
           : (entry.previous_items ?? prior?.items ?? [])
@@ -47,14 +50,11 @@ export function PricingHistory(props: {
           .map((model) => {
             const before = previous.find((r) => r.model === model)
             const after = entry.items.find((r) => r.model === model)
-            const added =
-              after?.channel_ids.filter(
-                (id) => !before?.channel_ids.includes(id)
-              ) ?? []
-            const removed =
-              before?.channel_ids.filter(
-                (id) => !after?.channel_ids.includes(id)
-              ) ?? []
+            const field = discounts ? 'excluded_channel_ids' : 'channel_ids'
+            const priorIDs = before?.[field] ?? []
+            const nextIDs = after?.[field] ?? []
+            const added = nextIDs.filter((id) => !priorIDs.includes(id))
+            const removed = priorIDs.filter((id) => !nextIDs.includes(id))
             return { model, before, after, added, removed }
           })
           .filter(
@@ -120,12 +120,15 @@ export function PricingHistory(props: {
                   )}
                 {[
                   {
-                    label: switched
-                      ? t('Applicable channels')
-                      : t('Channels added'),
+                    label: discounts ? t('Excluded channels') : addedLabel,
                     ids: change.added,
                   },
-                  { label: t('Channels removed'), ids: change.removed },
+                  {
+                    label: discounts
+                      ? t('Channel exclusions removed')
+                      : t('Channels removed'),
+                    ids: change.removed,
+                  },
                 ]
                   .filter((group) => group.ids.length > 0)
                   .map((group) => (

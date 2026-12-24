@@ -2824,15 +2824,17 @@ func personalFundingFixtureWithEstimate(t *testing.T, estimate *model.SeedanceDu
 
 func TestRealtimePricingFunding(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		ratio       int64
-		trusted     bool
-		want        int
-		allChannels bool
+		name          string
+		ratio         int64
+		trusted       bool
+		want          int
+		allChannels   bool
+		startExcluded bool
 	}{
-		{"discount", 800000, false, 80, false}, {"explicit base", 1000000, false, 100, false},
-		{"markup", 5000000, false, 500, false}, {"trusted", 800000, true, 80, false},
-		{"all eligible channels", 720000, false, 72, true},
+		{"discount", 800000, false, 80, false, false}, {"explicit base", 1000000, false, 100, false, false},
+		{"markup", 5000000, false, 500, false, false}, {"trusted", 800000, true, 80, false, false},
+		{"all eligible channels", 720000, false, 72, true, false},
+		{"excluded to discounted retry", 720000, false, 72, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
@@ -2847,6 +2849,13 @@ func TestRealtimePricingFunding(t *testing.T) {
 				info.PersonalPricing.Channels = nil
 				seedChannel(t, 983)
 			}
+			reserved := tc.want
+			if tc.startExcluded {
+				reserved = 100
+				info.PersonalPricing.Channels = map[int]types.PersonalChannelPrice{
+					982: {CustomerRatio: model.ResellerRatioScale, AgentRatio: model.ResellerRatioScale, Source: "system"},
+				}
+			}
 			if !tc.trusted {
 				info.ForcePreConsume = true
 			}
@@ -2854,13 +2863,13 @@ func TestRealtimePricingFunding(t *testing.T) {
 			if tc.trusted {
 				assert.Zero(t, info.FinalPreConsumedQuota)
 			} else {
-				assert.Equal(t, tc.want, info.FinalPreConsumedQuota)
+				assert.Equal(t, reserved, info.FinalPreConsumedQuota)
 			}
 			if tc.allChannels {
 				info.ChannelId = 983
 				info.PriceData.QuotaToPreConsume = 100
 				require.Nil(t, PreparePersonalChannelBilling(ctx, info))
-				assert.Equal(t, tc.want, info.FinalPreConsumedQuota)
+				assert.Equal(t, reserved, info.FinalPreConsumedQuota)
 			}
 			require.NoError(t, SettleBillingAndRecordConsumeLog(ctx, info, 100, model.RecordConsumeLogParams{ChannelId: info.ChannelId, ModelName: info.OriginModelName, Other: model.NewLogOther()}, true))
 			assert.EqualValues(t, 10000000-tc.want, getUserQuota(t, 981))
@@ -2898,11 +2907,17 @@ func TestRealtimePricingZeroRoundedCharge(t *testing.T) {
 
 func TestRealtimePricingRetryReserve(t *testing.T) {
 	for _, tc := range []struct {
-		source  string
-		channel int
-		want    int
-	}{{"organization", 987, 90}, {"system", 988, 100}} {
-		t.Run(tc.source, func(t *testing.T) {
+		name     string
+		source   string
+		channel  int
+		want     int
+		excluded bool
+	}{
+		{"organization", "organization", 987, 90, false},
+		{"system", "system", 988, 100, false},
+		{"retry on excluded channel", "system", 988, 100, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
 			seedUser(t, 985, 85)
 			for _, id := range []int{986, 987, 988} {
@@ -2911,6 +2926,13 @@ func TestRealtimePricingRetryReserve(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 			info := &relaycommon.RelayInfo{RequestId: "realtime-retry-" + tc.source, UserId: 985, IsPlayground: true, ForcePreConsume: true, OriginModelName: "realtime-model", UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, PriceData: types.PriceData{QuotaToPreConsume: 100}, PersonalPricing: &types.PersonalPricingSnapshot{UserID: 985, Model: "realtime-model", Realtime: &types.RealtimePricingContext{Version: model.RealtimePricingVersion}, Channels: map[int]types.PersonalChannelPrice{986: {CustomerRatio: 800000, AgentRatio: model.ResellerRatioScale, Source: "user"}, 987: {CustomerRatio: 900000, AgentRatio: model.ResellerRatioScale, Source: "organization"}}}, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 986}}
+			if tc.excluded {
+				defaultPrice := info.PersonalPricing.Channels[986]
+				info.PersonalPricing.AllChannels = &defaultPrice
+				info.PersonalPricing.Channels = map[int]types.PersonalChannelPrice{
+					tc.channel: {CustomerRatio: model.ResellerRatioScale, AgentRatio: model.ResellerRatioScale, Source: "system"},
+				}
+			}
 			ctx.Set(common.RequestIdKey, info.RequestId)
 			require.Nil(t, PreparePersonalChannelBilling(ctx, info))
 			assert.Equal(t, 80, info.FinalPreConsumedQuota)

@@ -20,12 +20,17 @@ import type { TFunction } from 'i18next'
 import { z } from 'zod'
 
 import type { PricingFamily, PricingPreview, PricingRule } from '../api'
+import {
+  discountChannelSelection,
+  type DiscountChannelIndex,
+} from './discount-channels'
 import { ruleSchema } from './rule-schema'
 
 export const discountsSchema = z
   .object({
     families: z.array(z.string().min(1)),
     models: z.array(z.string().min(1)),
+    exclusions: z.array(z.number().int().positive()).max(10000),
     ratio: ruleSchema.shape.ratio,
   })
   .refine((values) => values.families.length + values.models.length > 0)
@@ -46,6 +51,7 @@ export function discountSelection(
   selection: Discounts,
   families: PricingFamily[],
   rules: PricingRule[],
+  channels: DiscountChannelIndex,
   editing?: PricingRule
 ) {
   const selected = new Set([...selection.families, ...selection.models])
@@ -81,13 +87,21 @@ export function discountSelection(
     channel_ids: [],
     ...(editing?.disabled && { disabled: true }),
   }))
+  const channelSelection = discountChannelSelection(
+    channels,
+    additions,
+    replacing,
+    selection.exclusions,
+    editing
+  )
   return {
+    ...channelSelection,
     matches: [...matches].sort(),
     replacing,
     overlap: selection.models.some(
       (model) => covered.has(model) || selection.families.includes(model)
     ),
-    items: [...additions, ...keep],
+    items: [...channelSelection.items, ...keep],
   }
 }
 

@@ -64,6 +64,7 @@ import { DiscountDialog } from './discount-dialog'
 import { GroupPricingPreview } from './group-pricing-preview'
 import { unavailablePricingScopes } from './group-pricing-status'
 import { PricingHistory } from './history'
+import { discountDraft } from './lib/discount-channels'
 import { conflictingModels, discountPreview } from './lib/discounts'
 import { PersonalPricingModelPicker } from './personal-rule-editor'
 import { PricingModeSelector } from './pricing-mode'
@@ -308,6 +309,8 @@ function PricingDraft(props: {
   )
   const busy = blocked || save.isPending || savePreview.isPending
   const unavailable = unavailablePricingScopes(savePreview.data?.preview)
+  const showPreviewChannels =
+    !discounts || preview.data?.rows.some((row) => row.excluded)
   const closeEditor = () => {
     setEditing(null)
     setModalDirty(false)
@@ -550,10 +553,15 @@ function PricingDraft(props: {
             )}
             {unavailable.length > 0 && (
               <p className='max-h-40 overflow-auto break-all'>
-                {t(
-                  'No eligible channels for {{models}}. You can still save these rules.',
-                  { models: unavailable.join(', ') }
-                )}
+                {discounts
+                  ? t(
+                      'No channels currently qualify for the discount on {{models}}. You can still save these rules.',
+                      { models: unavailable.join(', ') }
+                    )
+                  : t(
+                      'No eligible channels for {{models}}. You can still save these rules.',
+                      { models: unavailable.join(', ') }
+                    )}
               </p>
             )}
           </div>
@@ -592,10 +600,11 @@ function PricingDraft(props: {
           rules={items}
           families={props.data.families ?? []}
           models={models}
+          candidates={props.data.candidates}
           onDirtyChange={setModalDirty}
           onClose={closeEditor}
           onApply={(rules) => {
-            setItems(rules)
+            setItems(discountDraft(rules, savedItems))
             setFilter('')
             closeEditor()
           }}
@@ -656,23 +665,26 @@ function PricingDraft(props: {
               </div>
               <StaticDataTable
                 data={
-                  discounts
-                    ? discountPreview(preview.data.rows)
-                    : preview.data.rows
+                  showPreviewChannels
+                    ? preview.data.rows
+                    : discountPreview(preview.data.rows)
                 }
                 getRowKey={(r) => `${r.model}:${r.channel_id}`}
                 emptyContent={t('No results')}
                 columns={[
                   { id: 'model', header: t('Model'), cell: (r) => r.model },
-                  ...(!discounts
+                  ...(showPreviewChannels
                     ? [
                         {
                           id: 'channel',
                           header: t('Channel'),
-                          cell: (r: { channel_id: number }) =>
-                            props.data.candidates.find(
+                          cell: (r: { channel_id: number }) => {
+                            const name = props.data.candidates.find(
                               (c) => c.id === r.channel_id
-                            )?.name || `#${r.channel_id}`,
+                            )?.name
+                            if (!name) return `#${r.channel_id}`
+                            return discounts ? `${name} #${r.channel_id}` : name
+                          },
                         },
                       ]
                     : []),
@@ -684,8 +696,10 @@ function PricingDraft(props: {
                   {
                     id: 'availability',
                     header: t('Effective status'),
-                    cell: (r) =>
-                      r.unavailable ? t('Unavailable') : t('Effective'),
+                    cell: (r) => {
+                      if (r.excluded) return t('Excluded from discount')
+                      return r.unavailable ? t('Unavailable') : t('Effective')
+                    },
                   },
                   {
                     id: 'source',

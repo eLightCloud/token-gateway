@@ -72,6 +72,7 @@ type RealtimePricingPreviewRow struct {
 	Ratio       string `json:"ratio"`
 	Source      string `json:"source"`
 	Unavailable bool   `json:"unavailable,omitempty"`
+	Excluded    bool   `json:"excluded,omitempty"`
 }
 type RealtimePricingPreview struct {
 	GroupStatus          []RealtimePricingGroupStatus `json:"group_status,omitempty"`
@@ -150,11 +151,14 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 		if err := input.validateMode(tx, subject, id, target.Mode); err != nil {
 			return err
 		}
-		target.Mode, target.Items = input.Mode, input.Items
 		candidates, err := RealtimePricingCandidates(tx, operator)
 		if err != nil {
 			return err
 		}
+		if err := input.prepareDiscountExclusions(target, candidates); err != nil {
+			return err
+		}
+		target.Mode, target.Items = input.Mode, input.Items
 		var customer User
 		if userID > 0 {
 			if err := tx.First(&customer, userID).Error; err != nil {
@@ -183,6 +187,7 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 			}
 		}
 		var customerPrices map[string]*types.PersonalPricingSnapshot
+		customerExclusions := make(map[string][]int)
 		if customer.ResellerKind == "agent_customer" {
 			identity, err := GetResellerIdentity(tx, userID)
 			if err != nil {
@@ -201,6 +206,7 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 					return err
 				}
 				applyRealtimeModelScope(snapshot, rule, price)
+				customerExclusions[name] = rule.ExcludedChannelIDs
 			}
 		}
 		for _, ch := range candidates {
@@ -209,6 +215,7 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 					continue
 				}
 				var price types.PersonalChannelPrice
+				var excluded bool
 				if customer.ResellerKind == "agent_customer" {
 					snapshot := customerPrices[name]
 					if snapshot == nil {
@@ -218,6 +225,7 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 					if price, ok = snapshot.Channels[ch.ID]; !ok {
 						continue
 					}
+					_, excluded = slices.BinarySearch(customerExclusions[name], ch.ID)
 				} else {
 					var rule RealtimePricingItem
 					rule, price, err = effectiveRealtimeModelRule(personal, organization, name)
@@ -227,15 +235,19 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 					if rule.Model != "" && rule.Scope == "" && !slices.Contains(rule.ChannelIDs, ch.ID) {
 						continue
 					}
+					_, excluded = slices.BinarySearch(rule.ExcludedChannelIDs, ch.ID)
+					if excluded {
+						price = realtimeSystemPrice()
+					}
 				}
-				if subject == "organization" && price.Source != "organization" {
+				if subject == "organization" && price.Source != "organization" && !excluded {
 					continue
 				}
 				unavailable := !availability.includes(name, ch.ID)
-				if !unavailable {
+				if !unavailable && !excluded {
 					delete(blocked, name)
 				}
-				result.Rows = append(result.Rows, RealtimePricingPreviewRow{Model: name, ChannelID: ch.ID, Ratio: formatPersonalRatio(price.CustomerRatio), Source: price.Source, Unavailable: unavailable})
+				result.Rows = append(result.Rows, RealtimePricingPreviewRow{Model: name, ChannelID: ch.ID, Ratio: formatPersonalRatio(price.CustomerRatio), Source: price.Source, Unavailable: unavailable, Excluded: excluded})
 			}
 		}
 		for name := range blocked {

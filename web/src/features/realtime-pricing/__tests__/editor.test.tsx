@@ -401,6 +401,10 @@ it('previews matched models and saves a personal family and an exact model witho
   expect(dialog.getByText(/openai\/gpt-5-mini/)).toBeVisible()
   expect(dialog.getByText(/chatgpt-\*/)).toBeVisible()
   expect(dialog.queryByText(/proxy-gpt/)).not.toBeInTheDocument()
+  expect(dialog.queryByRole('combobox', { name: 'Select models' })).toBeNull()
+  await userEvent.click(
+    dialog.getByRole('button', { name: 'Individual models' })
+  )
   await userEvent.click(dialog.getByRole('combobox', { name: 'Select models' }))
   await userEvent.click(await screen.findByRole('option', { name: 'other' }))
   await userEvent.tab()
@@ -430,6 +434,342 @@ it('previews matched models and saves a personal family and an exact model witho
       items,
     })
   )
+})
+
+it('inverts both selectors independently and only excludes applicable channels in a personal batch', async () => {
+  const { post } = mountWorkspace('user', {
+    config: { mode: 'discounts', revision: 7, items: [] },
+    families: [
+      { key: 'gpt', models: ['gpt-5'] },
+      { key: 'kimi', models: ['kimi-k3'] },
+    ],
+    candidates: [
+      { id: 1, name: 'Shared', status: 1, models: 'gpt-5,kimi-k3' },
+      { id: 2, name: 'Premium', status: 1, models: 'kimi-k3' },
+      { id: 3, name: 'Extras', status: 1, models: 'other,extra' },
+    ],
+  })
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Batch discounts' })
+  )
+  const modal = within(screen.getByRole('dialog'))
+  const families = within(modal.getByRole('group', { name: 'Model families' }))
+  const select = families.getByRole('button', { name: 'Select all' })
+  const invert = families.getByRole('button', { name: 'Invert selection' })
+  await userEvent.click(select)
+  expect(select).toBeDisabled()
+  expect(modal.getByText('gpt-5, kimi-k3')).toBeVisible()
+  await userEvent.click(invert)
+  expect(select).toBeEnabled()
+  expect(modal.queryByText('gpt-5, kimi-k3')).toBeNull()
+  await userEvent.click(families.getByRole('combobox'))
+  await userEvent.click(await screen.findByRole('option', { name: 'GPT' }))
+  await userEvent.tab()
+  await userEvent.click(invert)
+  expect(modal.getByText('kimi-k3')).toBeVisible()
+  const advanced = modal.getByRole('button', { name: 'Individual models' })
+  expect(advanced).toHaveAttribute('aria-expanded', 'false')
+  advanced.focus()
+  await userEvent.keyboard('{Enter}')
+  expect(advanced).toHaveAttribute('aria-expanded', 'true')
+  const individual = within(
+    modal.getByRole('group', { name: 'Individual models' })
+  )
+  const allModels = individual.getByRole('button', { name: 'Select all' })
+  await userEvent.click(allModels)
+  expect(individual.getByText('gpt-5')).toBeVisible()
+  expect(individual.queryByText('kimi-k3')).toBeNull()
+  await userEvent.click(
+    individual.getByRole('button', { name: 'Invert selection' })
+  )
+  expect(individual.queryByText('gpt-5')).toBeNull()
+  await userEvent.click(individual.getByRole('combobox'))
+  await userEvent.click(await screen.findByRole('option', { name: 'other' }))
+  await userEvent.tab()
+  await userEvent.click(
+    modal.getByRole('combobox', { name: 'Select channels to exclude' })
+  )
+  await userEvent.click(
+    await screen.findByRole('option', { name: 'Premium #2' })
+  )
+  await userEvent.tab()
+  await userEvent.type(modal.getByRole('textbox', { name: 'Ratio' }), '0.8')
+  await userEvent.click(modal.getByRole('button', { name: 'Apply to draft' }))
+  expect(await screen.findByText('Premium #2')).toBeVisible()
+  const items = [
+    {
+      scope: 'family',
+      model: 'kimi',
+      ratio: '0.8',
+      channel_ids: [],
+      excluded_channel_ids: [2],
+    },
+    { scope: 'model', model: 'other', ratio: '0.8', channel_ids: [] },
+  ]
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: { revision: 8, mode: 'discounts', items } },
+  })
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/realtime-pricing/user/2', {
+      mode: 'discounts',
+      expected_revision: 7,
+      items,
+    })
+  )
+  expect(post).toHaveBeenCalledWith('/api/realtime-pricing/user/2/preview', {
+    mode: 'discounts',
+    items,
+  })
+})
+
+it('previews an exclusion-only organization edit with regular pricing on the excluded channel', async () => {
+  const family = {
+    scope: 'family' as const,
+    model: 'gpt',
+    ratio: '0.8',
+    channel_ids: [],
+  }
+  const { post } = mountWorkspace('organization', {
+    config: { mode: 'discounts', revision: 7, items: [family] },
+    candidates: [
+      { id: 1, name: 'Main', status: 1, models: 'gpt-5' },
+      { id: 2, name: 'Premium', status: 1, models: 'gpt-5,gpt-6' },
+      { id: 3, name: 'Other', status: 1, models: 'kimi-k3' },
+    ],
+    families: [{ key: 'gpt', models: ['gpt-5', 'gpt-6'] }],
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  const modal = within(screen.getByRole('dialog'))
+  const channels = modal.getByRole('combobox', {
+    name: 'Select channels to exclude',
+  })
+  await userEvent.click(channels)
+  expect(await screen.findByRole('option', { name: 'Main #1' })).toBeVisible()
+  expect(screen.queryByRole('option', { name: 'Other #3' })).toBeNull()
+  await userEvent.type(channels, '#2')
+  await userEvent.click(
+    await screen.findByRole('option', { name: 'Premium #2' })
+  )
+  await userEvent.tab()
+  post.mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        organization_revision: 7,
+        generated_at: 5,
+        rows: [
+          {
+            model: 'gpt-5',
+            channel_id: 1,
+            source: 'organization',
+            ratio: '0.8',
+          },
+          {
+            model: 'gpt-5',
+            channel_id: 2,
+            source: 'system',
+            ratio: '1',
+            excluded: true,
+          },
+          {
+            model: 'gpt-6',
+            channel_id: 2,
+            source: 'system',
+            ratio: '1',
+            excluded: true,
+          },
+        ],
+      },
+    },
+  })
+  await userEvent.click(modal.getByRole('button', { name: 'Apply to draft' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/realtime-pricing/organization/2/preview',
+      { mode: 'discounts', items: [{ ...family, excluded_channel_ids: [2] }] }
+    )
+  )
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+  expect(await screen.findByText('1 of 2 models available')).toBeVisible()
+  expect(await screen.findByText('0.8×')).toBeVisible()
+  expect(screen.getAllByText('System default')).toHaveLength(2)
+  expect(screen.getAllByText('Premium #2')).toHaveLength(3)
+})
+
+it('keeps a retired exclusion through a batch update and sends an explicit empty list when editing it out', async () => {
+  const original = {
+    scope: 'family' as const,
+    model: 'gpt',
+    channel_ids: [],
+    ratio: '0.7',
+    excluded_channel_ids: [42],
+  }
+  const { post } = mountWorkspace('user', {
+    config: { mode: 'discounts', revision: 7, items: [original] },
+    families: [{ key: 'gpt', models: [] }],
+    candidates: [],
+  })
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Batch discounts' })
+  )
+  const modal = within(screen.getByRole('dialog'))
+  await userEvent.click(modal.getByRole('button', { name: 'Select all' }))
+  expect(
+    modal.getByRole('combobox', { name: 'Select channels to exclude' })
+  ).toBeDisabled()
+  await userEvent.type(modal.getByRole('textbox', { name: 'Ratio' }), '0.8')
+  await userEvent.click(modal.getByRole('button', { name: 'Apply to draft' }))
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Replace matching rules?',
+  })
+  expect(confirm).toHaveTextContent(/Existing exclusions/)
+  await userEvent.click(
+    within(confirm).getByRole('button', { name: 'Continue' })
+  )
+  expect(await screen.findByText('#42')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
+  const edit = within(screen.getByRole('dialog'))
+  await userEvent.click(
+    edit.getByRole('combobox', { name: 'Select channels to exclude' })
+  )
+  const stale = await screen.findByRole('option', { name: '#42' })
+  expect(stale).toHaveAttribute('aria-selected', 'true')
+  expect(stale).toHaveAccessibleDescription('Unavailable')
+  await userEvent.click(stale)
+  await userEvent.tab()
+  await userEvent.click(edit.getByRole('button', { name: 'Apply to draft' }))
+  expect(screen.queryByText('#42')).toBeNull()
+  const items = [{ ...original, ratio: '0.8', excluded_channel_ids: [] }]
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: { revision: 8, mode: 'discounts', items } },
+  })
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/realtime-pricing/user/2', {
+      expected_revision: 7,
+      mode: 'discounts',
+      items,
+    })
+  )
+  expect(post).toHaveBeenCalledWith('/api/realtime-pricing/user/2/preview', {
+    mode: 'discounts',
+    items,
+  })
+})
+
+it('restores all channels when the same individual rule is deleted and recreated within a draft', async () => {
+  const initial = {
+    scope: 'model' as const,
+    model: 'A',
+    channel_ids: [],
+    ratio: '0.7',
+    excluded_channel_ids: [1],
+  }
+  const { post } = mountWorkspace('user', {
+    config: { mode: 'discounts', revision: 7, items: [initial] },
+    families: [],
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await userEvent.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Continue',
+    })
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Batch discounts' }))
+  const dialog = within(screen.getByRole('dialog'))
+  expect(dialog.getByRole('button', { name: 'Select all' })).toBeDisabled()
+  await userEvent.click(
+    dialog.getByRole('button', { name: 'Individual models' })
+  )
+  await userEvent.click(dialog.getByRole('combobox', { name: 'Select models' }))
+  await userEvent.click(await screen.findByRole('option', { name: 'A' }))
+  await userEvent.tab()
+  await userEvent.type(dialog.getByRole('textbox', { name: 'Ratio' }), '0.7')
+  await userEvent.click(dialog.getByRole('button', { name: 'Apply to draft' }))
+  const items = [{ ...initial, excluded_channel_ids: [] }]
+  vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: { revision: 8, mode: 'discounts', items } },
+  })
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith('/api/realtime-pricing/user/2/preview', {
+      mode: 'discounts',
+      items,
+    })
+  )
+  expect(await screen.findByText('Saved successfully')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+})
+
+it('shows the expanded and retired channel exclusions before replacing a single model with its family', async () => {
+  mountWorkspace('user', {
+    config: {
+      mode: 'discounts',
+      revision: 7,
+      items: [
+        {
+          scope: 'model',
+          model: 'gpt-5',
+          channel_ids: [],
+          ratio: '0.8',
+          excluded_channel_ids: [1, 99],
+        },
+      ],
+    },
+    families: [{ key: 'gpt', models: ['gpt-5', 'gpt-6'] }],
+    candidates: [{ id: 1, name: 'Main', status: 1, models: 'gpt-5,gpt-6' }],
+  })
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Batch discounts' })
+  )
+  const modal = within(screen.getByRole('dialog'))
+  await userEvent.click(modal.getByRole('button', { name: 'Select all' }))
+  await userEvent.type(modal.getByRole('textbox', { name: 'Ratio' }), '0.7')
+  await userEvent.click(modal.getByRole('button', { name: 'Apply to draft' }))
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Replace matching rules?',
+  })
+  expect(confirm).toHaveTextContent(/whole family: #1/)
+  expect(confirm).toHaveTextContent(/will be removed: #99/)
+  await userEvent.click(
+    within(confirm).getByRole('button', { name: 'Continue' })
+  )
+  expect(await screen.findByText('Main #1')).toBeVisible()
+  expect(screen.queryByText('#99')).toBeNull()
+  expect(
+    screen.getByText('No channels qualify for this discount')
+  ).toBeVisible()
+})
+
+it('reports changes to exclusions alone in the history of an all-channel rule', async () => {
+  const item = {
+    scope: 'family' as const,
+    model: 'gpt',
+    channel_ids: [],
+    ratio: '0.8',
+  }
+  mountWorkspace('organization', {
+    history: [
+      {
+        id: 1,
+        revision: 2,
+        operator_id: 1,
+        created_at: 1,
+        mode: 'discounts',
+        previous_mode: 'discounts',
+        items: [{ ...item, excluded_channel_ids: [1] }],
+        previous_items: [{ ...item, excluded_channel_ids: [2] }],
+      },
+    ],
+  })
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Configuration history' })
+  )
+  const entry = await screen.findByRole('article')
+  expect(entry).toHaveTextContent(/Excluded channels: B #1/)
+  expect(entry).toHaveTextContent(/Channel exclusions removed: C #2/)
+  expect(entry).not.toHaveTextContent('No pricing changes')
 })
 
 it('restores the saved organization channel rules only after confirming the switch back', async () => {

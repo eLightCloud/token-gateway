@@ -73,10 +73,7 @@ func resellerRealtimeMinimum(snapshot *types.PersonalPricingSnapshot, channels [
 func applyResellerRealtimePromotion(snapshot *types.PersonalPricingSnapshot, rule RealtimePricingItem, price types.PersonalChannelPrice) {
 	if rule.Model == "" {
 		for id, old := range snapshot.Channels {
-			snapshot.Channels[id] = types.PersonalChannelPrice{
-				CustomerRatio: old.AgentRatio, AgentRatio: old.AgentRatio,
-				Source: "agent", PricingVersion: resellerDerivedPricingVersion,
-			}
+			snapshot.Channels[id] = resellerBasePrice(old.AgentRatio)
 		}
 		return
 	}

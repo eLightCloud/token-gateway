@@ -57,11 +57,12 @@ type RealtimePricingState struct {
 }
 
 type RealtimePricingItem struct {
-	Scope      string `json:"scope,omitempty"`
-	Model      string `json:"model"`
-	Ratio      string `json:"ratio"`
-	ChannelIDs []int  `json:"channel_ids"`
-	Disabled   bool   `json:"disabled,omitempty"`
+	Scope              string `json:"scope,omitempty"`
+	Model              string `json:"model"`
+	Ratio              string `json:"ratio"`
+	ChannelIDs         []int  `json:"channel_ids"`
+	ExcludedChannelIDs []int  `json:"excluded_channel_ids,omitempty"`
+	Disabled           bool   `json:"disabled,omitempty"`
 }
 type RealtimePricingConfig struct {
 	Mode          string                `json:"mode"`
@@ -160,6 +161,14 @@ func ReadRealtimePricing(tx *gorm.DB, subject string, id int, modelNames ...stri
 			seen[channelID] = true
 		}
 		item := RealtimePricingItem{Scope: row.Scope, Model: row.Model, Ratio: formatPersonalRatio(row.Ratio), ChannelIDs: ids, Disabled: row.Disabled}
+		// The stored list is an allowlist for legacy rules and an exception
+		// list for discounts. Keep these separate on the wire.
+		if row.Scope != "" && len(ids) > 0 {
+			if len(ids) > 10000 || !slices.IsSorted(ids) {
+				return nil, ErrResellerDataCorrupt
+			}
+			item.ChannelIDs, item.ExcludedChannelIDs = []int{}, ids
+		}
 		mode := item.pricingMode()
 		if mode == "" {
 			return nil, ErrResellerDataCorrupt
@@ -253,6 +262,9 @@ func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, in
 		if err != nil {
 			return nil, err
 		}
+		if err := input.prepareDiscountExclusions(previous, candidates); err != nil {
+			return nil, err
+		}
 		allowed = make(map[string]map[int]bool)
 		for _, ch := range candidates {
 			for name := range strings.SplitSeq(ch.Models, ",") {
@@ -285,11 +297,16 @@ func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, in
 				return nil, ErrResellerForbidden
 			}
 		}
+		item.Ratio = formatPersonalRatio(ratio)
+		item.ChannelIDs = ids
+		if len(item.ExcludedChannelIDs) > 0 {
+			ids = item.ExcludedChannelIDs
+		}
 		encoded, err := common.Marshal(ids)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, RealtimePricingItem{Scope: item.Scope, Model: item.Model, Ratio: formatPersonalRatio(ratio), ChannelIDs: ids, Disabled: item.Disabled})
+		items = append(items, item)
 		rows = append(rows, RealtimePricingRule{Subject: subject, SubjectID: id, Scope: item.Scope, ModelKey: realtimeRuleKey(item.Scope, item.Model), Model: item.Model, Ratio: ratio, Channels: string(encoded), Disabled: item.Disabled})
 	}
 	if subject == "user" {

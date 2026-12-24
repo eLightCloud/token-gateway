@@ -65,7 +65,7 @@ export function PricingModeSelector(props: {
       <p className='text-muted-foreground text-sm'>
         {props.mode === 'discounts'
           ? t(
-              'Discounts apply across all eligible channels. Personal rules take priority over organization rules. Discounts never stack.'
+              'Discounts apply to all channels by default. Excluded channels use regular pricing. Personal rules take priority over organization rules. Discounts never stack.'
             )
           : t(
               'Each model can only use the channels selected in its rule.'

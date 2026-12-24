@@ -38,8 +38,18 @@ func DiscountedCatalogModels(snapshots map[string]*types.PersonalPricingSnapshot
 		if snapshot == nil {
 			continue
 		}
-		if allChannelModels[name] != nil && (len(available[name]) > 0 || len(available[ratio_setting.RoutingMatchModelName(name)]) > 0) {
-			discounted[name] = true
+		if allChannelModels[name] != nil {
+			for _, route := range []string{name, ratio_setting.RoutingMatchModelName(name)} {
+				for id := range available[route] {
+					if price, ok := snapshot.PriceForChannel(id); ok && price.CustomerRatio > 0 && price.CustomerRatio < ResellerRatioScale {
+						discounted[name] = true
+						break
+					}
+				}
+				if discounted[name] {
+					break
+				}
+			}
 			continue
 		}
 		for id, price := range snapshot.Channels {

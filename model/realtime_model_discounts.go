@@ -28,11 +28,11 @@ type RealtimePricingFamily struct {
 func (item RealtimePricingItem) pricingMode() string {
 	switch item.Scope {
 	case "":
-		if len(item.ChannelIDs) > 0 {
+		if len(item.ChannelIDs) > 0 && len(item.ExcludedChannelIDs) == 0 {
 			return PricingModeChannels
 		}
 	case pricingScopeModel, pricingScopeFamily:
-		if len(item.ChannelIDs) == 0 {
+		if len(item.ChannelIDs) == 0 && len(item.ExcludedChannelIDs) <= 10000 {
 			return PricingModeDiscounts
 		}
 	}
@@ -57,8 +57,8 @@ func pricingFamily(name string) string {
 	return category.key
 }
 
-// RealtimePricingFamilies is a preview only. Neither the model list nor the
-// candidate channel IDs are persisted with a family rule.
+// RealtimePricingFamilies is a preview only. A family rule stores explicit
+// exceptions, never a snapshot of the models or eligible channels.
 func RealtimePricingFamilies(candidates []RealtimePricingCandidate, config *RealtimePricingConfig) []RealtimePricingFamily {
 	families := make([]RealtimePricingFamily, len(organizationInvoiceStandardCategories))
 	byKey := make(map[string]*RealtimePricingFamily, len(families))

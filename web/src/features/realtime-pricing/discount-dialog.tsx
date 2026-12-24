@@ -17,13 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useId, useState } from 'react'
-import { Controller, useForm } from 'react-hook-form'
+import { useEffect, useId, useMemo, useState } from 'react'
+import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
-import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import {
   Field,
@@ -36,7 +35,10 @@ import { Input } from '@/components/ui/input'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
-import type { PricingFamily, PricingRule } from './api'
+import type { PricingFamily, PricingRule, PricingWorkspace } from './api'
+import { DiscountExclusions } from './discount-exclusions'
+import { DiscountTargets } from './discount-targets'
+import { discountChannelIndex } from './lib/discount-channels'
 import {
   conflictingModels,
   discountSelection,
@@ -52,6 +54,7 @@ export function DiscountDialog(props: {
   rules: PricingRule[]
   families: PricingFamily[]
   models: string[]
+  candidates: PricingWorkspace['candidates']
   onClose: () => void
   onApply: (rules: PricingRule[]) => void
   onDirtyChange: (dirty: boolean) => void
@@ -63,6 +66,7 @@ export function DiscountDialog(props: {
     defaultValues: {
       families: props.rule?.scope === 'family' ? [props.rule.model] : [],
       models: props.rule?.scope === 'model' ? [props.rule.model] : [],
+      exclusions: props.rule?.excluded_channel_ids ?? [],
       ratio: props.rule?.ratio ?? '',
     },
     resolver: zodResolver(discountsSchema),
@@ -77,10 +81,15 @@ export function DiscountDialog(props: {
   const [discard, setDiscard] = useState(false)
   const [replace, setReplace] = useState(false)
   const values = form.watch()
+  const channels = useMemo(
+    () => discountChannelIndex(props.families, props.candidates),
+    [props.families, props.candidates]
+  )
   const selection = discountSelection(
     values,
     props.families,
     props.rules,
+    channels,
     props.rule
   )
   const conflict =
@@ -106,7 +115,7 @@ export function DiscountDialog(props: {
         }}
         title={props.rule ? t('Edit discount') : t('Batch discounts')}
         description={t(
-          'New models in selected families automatically receive this rate on all eligible channels.'
+          'New models in selected families automatically receive this rate, except on excluded channels.'
         )}
         footer={
           <>
@@ -135,64 +144,22 @@ export function DiscountDialog(props: {
               </p>
             ) : (
               <>
-                <Field>
-                  <FieldLabel htmlFor={`${id}-families`}>
-                    {t('Model families')}
-                  </FieldLabel>
-                  <Controller
-                    control={form.control}
-                    name='families'
-                    render={({ field }) => (
-                      <MultiSelect
-                        id={`${id}-families`}
-                        placeholder={t('Select model families')}
-                        options={props.families.map((family) => ({
-                          value: family.key,
-                          label: familyLabel(family.key, t),
-                          hint: t('Current models: {{count}}', {
-                            replace: {
-                              count: formatNumber(family.models.length, locale),
-                            },
-                          }),
-                        }))}
-                        selected={field.value}
-                        onChange={field.onChange}
-                        showTrigger
-                        maxVisibleChips={3}
-                      />
+                <DiscountTargets
+                  id={id}
+                  form={form}
+                  values={values}
+                  channels={channels}
+                  families={props.families}
+                  models={props.models}
+                  rules={props.rules}
+                />
+                {conflict && (
+                  <FieldError>
+                    {t(
+                      'A model cannot have both a family discount and an individual discount. Remove one of the selections or rules first.'
                     )}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor={`${id}-models`}>
-                    {t('Individual models')}
-                  </FieldLabel>
-                  <Controller
-                    control={form.control}
-                    name='models'
-                    render={({ field }) => (
-                      <MultiSelect
-                        id={`${id}-models`}
-                        placeholder={t('Select models')}
-                        options={props.models.map((model) => ({
-                          value: model,
-                          label: model,
-                        }))}
-                        selected={field.value}
-                        onChange={field.onChange}
-                        showTrigger
-                        maxVisibleChips={3}
-                      />
-                    )}
-                  />
-                  {conflict && (
-                    <FieldError>
-                      {t(
-                        'A model cannot have both a family discount and an individual discount. Remove one of the selections or rules first.'
-                      )}
-                    </FieldError>
-                  )}
-                </Field>
+                  </FieldError>
+                )}
               </>
             )}
             {values.families.length > 0 && (
@@ -216,6 +183,13 @@ export function DiscountDialog(props: {
                 </p>
               </div>
             )}
+            <DiscountExclusions
+              id={`${id}-excluded`}
+              candidates={props.candidates}
+              applicable={selection.candidates}
+              previous={props.rule?.excluded_channel_ids}
+              control={form.control}
+            />
             <Field data-invalid={invalidRatio}>
               <FieldLabel htmlFor={`${id}-ratio`}>{t('Ratio')}</FieldLabel>
               <Input
@@ -263,6 +237,37 @@ export function DiscountDialog(props: {
             <p className='max-h-36 overflow-auto break-all'>
               {selection.replacing.map((rule) => rule.model).join(', ')}
             </p>
+            {selection.retained && (
+              <p>
+                {t(
+                  'Existing exclusions for matching rules are kept. Edit a rule to remove exclusions.'
+                )}
+              </p>
+            )}
+            {selection.expanded.length > 0 && (
+              <p>
+                {t(
+                  'These model exclusions will apply to the whole family: {{channels}}',
+                  {
+                    channels: selection.expanded
+                      .map((id) => `#${id}`)
+                      .join(', '),
+                  }
+                )}
+              </p>
+            )}
+            {selection.dropped.length > 0 && (
+              <p className='text-destructive'>
+                {t(
+                  'These channels no longer serve the family and their exclusions will be removed: {{channels}}',
+                  {
+                    channels: selection.dropped
+                      .map((id) => `#${id}`)
+                      .join(', '),
+                  }
+                )}
+              </p>
+            )}
           </div>
         }
         handleConfirm={() => props.onApply(selection.items)}
