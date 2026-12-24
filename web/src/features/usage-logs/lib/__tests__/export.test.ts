@@ -74,6 +74,39 @@ async function chineseTranslator() {
 }
 
 describe('usage log CSV export', () => {
+  test.each([
+    ['USD', 1e10, '0.0000000001', 'USD'],
+    ['CNY', 1e14, '1', 'Billing quota'],
+    ['TOKENS', 500000, '1', 'Billing quota'],
+  ] as const)(
+    'marks a channel test and retains its exported charge in %s mode',
+    (unit, quotaPerUnit, amount, amountUnit) => {
+      const config = useSystemConfigStore.getState().config
+      useSystemConfigStore.getState().setConfig({
+        currency: { ...config.currency, quotaDisplayType: unit, quotaPerUnit },
+      })
+      try {
+        const t = (key: string) => key
+        const header = getLogCsvHeader(true, t)
+        const row = getLogCsvRow(
+          {
+            ...consumeLog,
+            quota: 1,
+            other: JSON.stringify({ channel_test: true }),
+          },
+          true,
+          t
+        )
+        expect(row[header.indexOf('Type')]).toBe('Consume')
+        expect(row[header.indexOf('Recorded consumption amount')]).toBe(amount)
+        expect(row[header.indexOf('Amount unit')]).toBe(amountUnit)
+        expect(row[header.indexOf('Details')]).toBe('Channel test')
+      } finally {
+        useSystemConfigStore.getState().setConfig(config)
+      }
+    }
+  )
+
   test.each(['USD', 'CNY', 'CUSTOM', 'TOKENS'] as const)(
     'stage rows sum to the visible net charge in %s and assign tokens to generation only',
     (unit) => {

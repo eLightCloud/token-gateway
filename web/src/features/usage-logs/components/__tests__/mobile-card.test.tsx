@@ -387,3 +387,56 @@ it('labels a no-output upstream failure apart from other errors', () => {
   expect(screen.getAllByText('Error')).toHaveLength(1)
   expect(screen.getAllByText('No-output failure')).toHaveLength(1)
 })
+
+it('keeps the channel test marker and both request IDs when opening a charge on mobile', async () => {
+  const user = userEvent.setup()
+  renderLogs({
+    admin: false,
+    logs: [
+      {
+        ...log,
+        request_id: 'gateway-test-1',
+        upstream_request_id: 'provider-test-1',
+        quota: 1,
+        other: JSON.stringify({
+          channel_test: true,
+          billing_source: 'wallet',
+          model_ratio: 1,
+        }),
+      },
+    ],
+  })
+  expect(screen.getByText('Channel test')).toBeVisible()
+  expect(screen.getByText('Consume')).toBeVisible()
+  expect(screen.getByText('$0.000002')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: /Standard/ }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('Channel test')).toBeVisible()
+  expect(dialog.getByText('gateway-test-1')).toBeVisible()
+  expect(dialog.getByText('provider-test-1')).toBeVisible()
+  expect(dialog.getByText('$0.000002')).toBeVisible()
+})
+
+it('marks only explicit channel tests and keeps their no-output failure status on mobile', () => {
+  const error = { ...log, type: 5, quota: 0 }
+  renderLogs({
+    logs: [
+      {
+        ...error,
+        id: 11,
+        other: JSON.stringify({ channel_test: true, empty_failure: true }),
+      },
+      {
+        ...error,
+        id: 12,
+        token_name: 'Model test',
+        other: JSON.stringify({ channel_test: false }),
+      },
+      { ...error, id: 13, other: JSON.stringify({ channel_test: 'true' }) },
+    ],
+  })
+  expect(screen.getAllByText('Channel test')).toHaveLength(1)
+  expect(screen.getByText('No-output failure')).toBeVisible()
+  expect(screen.getAllByText('Error')).toHaveLength(2)
+  expect(screen.getAllByText('$0')).toHaveLength(3)
+})

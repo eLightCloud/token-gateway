@@ -51,6 +51,7 @@ func GetRealtimePricing(c *gin.Context) {
 			model.RealtimePricingHistory
 			Items         []model.RealtimePricingItem `json:"items"`
 			PreviousItems []model.RealtimePricingItem `json:"previous_items"`
+			PreviousMode  string                      `json:"previous_mode,omitempty"`
 			OperatorName  string                      `json:"operator_name"`
 		}
 		entries := make([]historyEntry, 0, len(history))
@@ -63,12 +64,17 @@ func GetRealtimePricing(c *gin.Context) {
 				return err
 			}
 			var previous []model.RealtimePricingItem
+			var previousMode string
 			if i+1 < len(history) {
+				previousMode = history[i+1].Mode
+				if previousMode == "" {
+					previousMode = model.PricingModeChannels
+				}
 				if err := common.UnmarshalJsonStr(history[i+1].Snapshot, &previous); err != nil {
 					return err
 				}
 			}
-			entries = append(entries, historyEntry{RealtimePricingHistory: h, Items: items, PreviousItems: previous})
+			entries = append(entries, historyEntry{RealtimePricingHistory: h, Items: items, PreviousItems: previous, PreviousMode: previousMode})
 		}
 		operatorIDs := make([]int, 0, len(entries))
 		for _, entry := range entries {
@@ -89,6 +95,13 @@ func GetRealtimePricing(c *gin.Context) {
 			}
 		}
 		result = gin.H{"config": config, "phase": phase, "candidates": candidates, "history": entries}
+		if subject == "user" {
+			kind, err := model.ResellerUserKind(tx, id)
+			if err != nil || kind != "" {
+				return err
+			}
+		}
+		result["families"] = model.RealtimePricingFamilies(candidates, config)
 		return nil
 	}, pricingWorkspaceReadOptions())
 	resellerResponse(c, result, err)
@@ -130,14 +143,12 @@ func ChangeRealtimePricingMigration(c *gin.Context) {
 // Draft previews share the production resolver without persisting any draft.
 func PreviewRealtimePricing(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
-	var input struct {
-		Items []model.RealtimePricingItem `json:"items"`
-	}
+	var input model.RealtimePricingInput
 	if err != nil || id <= 0 || common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20), &input) != nil {
 		resellerResponse(c, nil, model.ErrResellerInvalid)
 		return
 	}
-	result, err := model.PreviewRealtimePricing(c.GetInt("id"), c.Param("subject"), id, input.Items, realtimePricingGroups)
+	result, err := model.PreviewRealtimePricingDraft(c.GetInt("id"), c.Param("subject"), id, input, realtimePricingGroups)
 	resellerResponse(c, result, err)
 }
 

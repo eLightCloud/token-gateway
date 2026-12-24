@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { ResellerTimestamp } from '@/features/reseller/shared'
 
 import type { PricingWorkspace } from './api'
+import { familyLabel } from './lib/discounts'
 import { PricingRatioLabel } from './ratio-label'
 
 export function PricingHistory(props: {
@@ -31,8 +32,14 @@ export function PricingHistory(props: {
   return (
     <div className='space-y-3'>
       {props.entries.map((entry, index) => {
-        const previous =
-          entry.previous_items ?? props.entries[index + 1]?.items ?? []
+        const prior = props.entries[index + 1]
+        const discounts = entry.mode === 'discounts'
+        const switched =
+          (entry.mode ?? 'channels') !==
+          (entry.previous_mode ?? prior?.mode ?? 'channels')
+        const previous = switched
+          ? []
+          : (entry.previous_items ?? prior?.items ?? [])
         const names = [
           ...new Set([...entry.items, ...previous].map((r) => r.model)),
         ].sort()
@@ -52,6 +59,7 @@ export function PricingHistory(props: {
           })
           .filter(
             (c) =>
+              c.before?.scope !== c.after?.scope ||
               c.before?.ratio !== c.after?.ratio ||
               Boolean(c.before?.disabled) !== Boolean(c.after?.disabled) ||
               c.added.length ||
@@ -64,27 +72,46 @@ export function PricingHistory(props: {
               {entry.operator_name || `#${entry.operator_id}`} ·{' '}
               <ResellerTimestamp value={entry.created_at} />
             </p>
-            {changes.length === 0 && <p>{t('No pricing changes')}</p>}
+            {switched && (
+              <p>
+                {t('Pricing mode')} ·{' '}
+                {discounts ? t('Selected channels') : t('All channels')} →{' '}
+                {discounts ? t('All channels') : t('Selected channels')}
+              </p>
+            )}
+            {!switched && changes.length === 0 && (
+              <p>{t('No pricing changes')}</p>
+            )}
             {changes.map((change) => (
               <div key={change.model} className='space-y-1 border-t pt-2'>
-                <p className='font-medium break-all'>{change.model}</p>
+                <p className='font-medium break-all'>
+                  {(change.after ?? change.before)?.scope === 'family'
+                    ? t('{{name}} family', {
+                        name: familyLabel(change.model, t),
+                      })
+                    : change.model}
+                  {discounts && ` · ${t('All channels')}`}
+                </p>
                 <p>
                   {t('Ratio')}:{' '}
-                  {change.before ? (
-                    <PricingRatioLabel ratio={change.before.ratio} />
-                  ) : (
-                    t('Inherited')
-                  )}{' '}
-                  →{' '}
+                  {!switched && (
+                    <>
+                      {change.before ? (
+                        <PricingRatioLabel ratio={change.before.ratio} />
+                      ) : (
+                        t('Inherited')
+                      )}{' '}
+                      →{' '}
+                    </>
+                  )}
                   {change.after ? (
                     <PricingRatioLabel ratio={change.after.ratio} />
                   ) : (
                     t('Inherited')
                   )}
                 </p>
-                {change.before &&
-                  change.after &&
-                  Boolean(change.before.disabled) !==
+                {change.after &&
+                  Boolean(change.before?.disabled) !==
                     Boolean(change.after.disabled) && (
                     <p>
                       {t('Status')}:{' '}
@@ -92,7 +119,12 @@ export function PricingHistory(props: {
                     </p>
                   )}
                 {[
-                  { label: t('Channels added'), ids: change.added },
+                  {
+                    label: switched
+                      ? t('Applicable channels')
+                      : t('Channels added'),
+                    ids: change.added,
+                  },
                   { label: t('Channels removed'), ids: change.removed },
                 ]
                   .filter((group) => group.ids.length > 0)

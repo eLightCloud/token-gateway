@@ -29,8 +29,11 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import type { PricingRule, PricingWorkspace } from './api'
+import { familyLabel } from './lib/discounts'
 import {
   PersonalPricingChannels,
   PersonalPricingRatio,
@@ -42,6 +45,7 @@ import type { PersonalRuleEdit } from './use-personal-rule-editor'
 export function PricingRulesTable(props: {
   rules: PricingRule[]
   candidates: PricingWorkspace['candidates']
+  families?: PricingWorkspace['families']
   disabled: boolean
   emptyDescription?: string
   compactEmpty?: boolean
@@ -50,9 +54,20 @@ export function PricingRulesTable(props: {
   onDelete: (model: string) => void
   onToggle?: (model: string, enabled: boolean) => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const mobile = useIsMobile()
   const candidates = props.candidates
+  const families = props.families
+  const availableModels = useMemo(
+    () =>
+      new Set(
+        candidates
+          .filter((c) => c.status === 1)
+          .flatMap((c) => c.models.split(','))
+      ),
+    [candidates]
+  )
   const disabled = props.disabled
   const inlineEdit = props.inlineEdit
   const onEdit = props.onEdit
@@ -66,15 +81,22 @@ export function PricingRulesTable(props: {
         meta: { mobileTitle: true },
         cell: ({ row }) => (
           <span className='break-all whitespace-normal'>
-            {row.original.model}
+            {row.original.scope === 'family'
+              ? t('{{name}} family', {
+                  name: familyLabel(row.original.model, t),
+                })
+              : row.original.model}
           </span>
         ),
       },
       {
         id: 'channels',
         header: t('Applicable channels'),
-        cell: ({ row }) =>
-          inlineEdit?.model === row.original.model ? (
+        cell: ({ row }) => {
+          if (row.original.scope) {
+            return <Badge variant='secondary'>{t('All channels')}</Badge>
+          }
+          return inlineEdit?.model === row.original.model ? (
             <PersonalPricingChannels
               edit={inlineEdit}
               candidates={candidates}
@@ -98,7 +120,8 @@ export function PricingRulesTable(props: {
                 )
               })}
             />
-          ),
+          )
+        },
       },
       {
         id: 'ratio',
@@ -115,17 +138,29 @@ export function PricingRulesTable(props: {
         id: 'availability',
         header: t('Status'),
         cell: ({ row }) => {
-          const available = row.original.channel_ids.filter((id) =>
-            candidates.some(
-              (c) =>
-                c.id === id &&
-                c.status === 1 &&
-                c.models.split(',').includes(row.original.model)
-            )
-          ).length
+          const models =
+            row.original.scope === 'family'
+              ? (families?.find((family) => family.key === row.original.model)
+                  ?.models ?? [])
+              : [row.original.model]
+          const available = row.original.scope
+            ? models.filter((model) => availableModels.has(model)).length
+            : row.original.channel_ids.filter((id) =>
+                candidates.some(
+                  (c) =>
+                    c.id === id &&
+                    c.status === 1 &&
+                    c.models.split(',').includes(row.original.model)
+                )
+              ).length
           let availability = t('Available')
           if (available === 0) availability = t('No available channels')
-          else if (available < row.original.channel_ids.length) {
+          else if (row.original.scope === 'family') {
+            availability = t('{{available}} of {{total}} models available', {
+              available: formatNumber(available, locale),
+              total: formatNumber(models.length, locale),
+            })
+          } else if (available < row.original.channel_ids.length) {
             availability = t('Some channels unavailable')
           }
           return (
@@ -175,7 +210,18 @@ export function PricingRulesTable(props: {
           ),
       },
     ],
-    [candidates, disabled, inlineEdit, onEdit, onDelete, onToggle, t]
+    [
+      candidates,
+      disabled,
+      inlineEdit,
+      onEdit,
+      onDelete,
+      onToggle,
+      t,
+      locale,
+      families,
+      availableModels,
+    ]
   )
   const { table } = useDataTable({
     data: props.rules,

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import { useEffect, useState } from 'react'
@@ -26,8 +26,7 @@ const usage = {
   prompt_tokens: 1234,
   completion_tokens: 8,
   cache_read_tokens: 12,
-  estimated_quota: 1,
-  charged_quota: 0,
+  charged_quota: 1,
 }
 
 afterEach(async () => {
@@ -83,8 +82,70 @@ function renderTestDialog(models: string, role: number) {
   return user
 }
 
-test('retesting replaces the inline amount but keeps both requests for the operator', async () => {
-  vi.spyOn(api, 'get')
+test('a manual test posts the selected endpoint and shows only the confirmed charge and token usage', async () => {
+  useSystemConfigStore
+    .getState()
+    .setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      time: 0.14,
+      usage_log: {
+        ...usage,
+        estimated_quota: 999,
+        charged_quota: 160,
+        provider_cost_usd: '0.123456789',
+      },
+    },
+  })
+  const user = renderTestDialog('model-a', ROLE.SUPER_ADMIN)
+  expect(
+    await screen.findByText(
+      /Manual tests are charged .*Common Logs for details\./
+    )
+  ).toBeVisible()
+  await user.click(screen.getByRole('combobox', { name: 'Endpoint Type' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'OpenAI (/v1/chat/completions)' })
+  )
+  await user.click(screen.getByRole('switch', { name: 'Stream Mode' }))
+  await user.click(screen.getByRole('button', { name: 'Test Connection' }))
+  expect(await screen.findByText('Input 1,234 · Output 8 Tokens')).toBeVisible()
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    '/api/channel/test/9',
+    null,
+    expect.objectContaining({
+      params: { model: 'model-a', endpoint_type: 'openai', stream: true },
+    })
+  )
+  const row = screen.getByRole('row', { name: /model-a/ })
+  expect(row).toHaveTextContent('140ms')
+  expect(row).toHaveTextContent('Account charge $0.00032 (160 quota)')
+  expect(row).not.toHaveTextContent(
+    /Gateway estimate|Upstream cost|0\.123456789/
+  )
+  expect(screen.queryByRole('button', { name: /Usage logs/ })).toBeNull()
+  expect(screen.queryByText(/do not debit your account/)).toBeNull()
+})
+
+test('a nonzero charge below eight decimal places stays visible in the model result', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaPerUnit: 1_000_000_000 },
+  })
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, usage_log: usage },
+  })
+  const user = renderTestDialog('model-a', ROLE.SUPER_ADMIN)
+  await user.click(
+    await screen.findByRole('button', { name: 'Test Connection' })
+  )
+  expect(
+    await screen.findByText('Account charge $0.000000001 (1 quota)')
+  ).toBeVisible()
+})
+
+test('a failed retest with an unconfirmed charge removes the previous usage without claiming a zero debit', async () => {
+  vi.spyOn(api, 'post')
     .mockResolvedValueOnce({
       data: { success: true, time: 0.14, usage_log: usage },
     })
@@ -92,106 +153,82 @@ test('retesting replaces the inline amount but keeps both requests for the opera
       data: {
         success: false,
         message: 'Upstream error',
-        usage_log: { at: usage.at + 5, request_id: 'retry', charged_quota: 0 },
+        usage_log: {
+          at: usage.at + 5,
+          request_id: 'retry',
+          charged_quota: null,
+        },
       },
     })
   const user = renderTestDialog('deepseek-flash', ROLE.ADMIN)
-  const testButton = await screen.findByRole('button', {
-    name: 'Test Connection',
-  })
-  await user.click(testButton)
-  expect(await screen.findByText('Gateway estimate $0.000002')).toBeVisible()
-  expect(screen.getByText('Account charge $0')).toBeVisible()
-  expect(screen.getByText('140ms')).toBeVisible()
-  expect(screen.getByText('Input 1,234 · Output 8 Tokens')).toBeVisible()
+  await user.click(
+    await screen.findByRole('button', { name: 'Test Connection' })
+  )
+  expect(
+    await screen.findByText('Account charge $0.000002 (1 quota)')
+  ).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Test Connection' }))
   expect(await screen.findByText('Upstream error')).toBeVisible()
-  expect(screen.getByText('Gateway estimate —')).toBeVisible()
-  expect(screen.queryByText(/0\.000002/)).toBeNull()
-  await user.click(screen.getByRole('button', { name: 'Usage logs (2)' }))
-  const logs = within(await screen.findByRole('dialog', { name: 'Usage logs' }))
-  expect(logs.queryByRole('tab', { name: 'Test history' })).toBeNull()
-  expect(logs.queryByText('Upstream cost')).toBeNull()
-  expect(logs.getByText('Estimated subtotal (1/2 tests)')).toHaveTextContent(
-    '$0.000002'
-  )
-  const first = logs.getByRole('row', { name: /Success/ })
-  expect(first).toHaveTextContent('first-test')
-  expect(first).toHaveTextContent('Cache Read 12')
-  expect(first).toHaveTextContent('$0.000002')
-  const failed = logs.getByRole('row', { name: /Failed/ })
-  expect(failed).toHaveTextContent('retry')
-  expect(failed).not.toHaveTextContent('1,234')
-  await user.keyboard('{Escape}')
-  expect(
-    await screen.findByRole('button', { name: 'Test Connection' })
-  ).toBeEnabled()
+  expect(screen.getByText('Account charge —')).toBeVisible()
+  expect(screen.queryByText(/0\.000002|1,234/)).toBeNull()
 })
 
-test('batch tests keep estimated tokens and precise provider costs with the right model', async () => {
-  const get = vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
-    if (url === '/api/reconciliation/transactions/channel-bill') {
-      return { data: { success: true, data: { entries: [] } } }
-    }
-    const params = options?.params as { model: string }
-    const record =
-      params.model === 'model-a'
-        ? { ...usage, provider_cost_usd: '0.000000013' }
-        : {
-            ...usage,
-            request_id: 'second-test',
-            tokens_estimated: true,
-            estimated_quota: 0,
-          }
-    return { data: { success: true, time: 1.2, usage_log: record } }
-  })
+test('batch tests keep confirmed charges and estimated token counts with the right model when the language changes', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (_url, _body, options) => {
+      const params = options?.params as { model: string }
+      const record =
+        params.model === 'model-a'
+          ? usage
+          : {
+              ...usage,
+              request_id: 'second-test',
+              tokens_estimated: true,
+              charged_quota: 0,
+            }
+      return { data: { success: true, time: 1.2, usage_log: record } }
+    })
   const user = renderTestDialog('model-a,model-b', ROLE.SUPER_ADMIN)
   await user.click(
     await screen.findByRole('button', { name: 'Test all 2 models' })
   )
-  expect(await screen.findByText('Upstream cost $0.000000013')).toBeVisible()
-  expect(screen.getByText('Gateway estimate $0')).toBeVisible()
-  await user.click(
-    await screen.findByRole('button', { name: 'Usage logs (2)' })
+  expect(
+    await screen.findByText('Account charge $0.000002 (1 quota)')
+  ).toBeVisible()
+  expect(screen.getByRole('row', { name: /model-a/ })).toHaveTextContent(
+    'Account charge $0.000002 (1 quota)'
   )
-  const logs = within(await screen.findByRole('dialog', { name: 'Usage logs' }))
-  expect(logs.getByRole('row', { name: /model-a/ })).toHaveTextContent(
-    '$0.000000013'
-  )
-  const estimated = logs.getByRole('row', { name: /model-b/ })
-  expect(logs.getByText('Estimated subtotal (2/2 tests)')).toHaveTextContent(
-    '$0.000002'
-  )
-  expect(logs.getByText('Total account charge')).toHaveTextContent('$0')
+  const estimated = screen.getByRole('row', { name: /model-b/ })
   expect(estimated).toHaveTextContent('Local estimate')
-  expect(estimated).toHaveTextContent('Not reported')
-  expect(get).toHaveBeenCalledTimes(2)
-  await user.click(logs.getByRole('tab', { name: 'Test history' }))
-  expect(await logs.findByText('No channel tests in this period')).toBeVisible()
-  await user.click(logs.getByRole('tab', { name: 'Current tests' }))
+  expect(estimated).toHaveTextContent('Account charge $0')
+  expect(post).toHaveBeenCalledTimes(2)
   i18next.addResourceBundle('zhCN', 'translation', zh.translation)
   await act(() => i18next.changeLanguage('zhCN'))
-  expect(logs.getByText('账户实扣')).toBeVisible()
-  expect(logs.getByText('网关估算')).toBeVisible()
-  expect(logs.getByText('未提供')).toBeVisible()
+  expect(screen.getByRole('row', { name: /model-b/ })).toHaveTextContent(
+    '账户实扣'
+  )
+  expect(
+    screen.getByText(
+      '手动测试按平台定价扣除发起人的账户余额，详情请查看通用日志。'
+    )
+  ).toBeVisible()
 })
 
-test('a response without a usage log keeps latency and does not invent a zero charge', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, time: 0.3 } })
+test('a response without a usage log keeps latency and marks its charge unknown', async () => {
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, time: 0.3 },
+  })
   const user = renderTestDialog('model-a', ROLE.ADMIN)
   await user.click(
     await screen.findByRole('button', { name: 'Test Connection' })
   )
   expect(await screen.findByText('300ms')).toBeVisible()
-  expect(screen.queryByText(/Account charge/)).toBeNull()
-  await user.click(screen.getByRole('button', { name: 'Usage logs' }))
-  expect(
-    await screen.findByText('Run a model test to see its usage here.')
-  ).toBeVisible()
+  expect(screen.getByText('Account charge —')).toBeVisible()
 })
 
-test('partial usage shows the known output without assuming free input', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue({
+test('partial usage shows the known output without substituting an estimate for the missing debit', async () => {
+  vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
       usage_log: {
@@ -199,7 +236,7 @@ test('partial usage shows the known output without assuming free input', async (
         request_id: 'partial',
         completion_tokens: 4,
         tokens_estimated: true,
-        charged_quota: 0,
+        estimated_quota: 300,
       },
     },
   })
@@ -210,13 +247,7 @@ test('partial usage shows the known output without assuming free input', async (
   expect(
     await screen.findByText('Input - · Output 4 Tokens (Local estimate)')
   ).toBeVisible()
-  expect(screen.getByText('Gateway estimate —')).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Usage logs (1)' }))
-  const logs = within(await screen.findByRole('dialog', { name: 'Usage logs' }))
-  expect(logs.getByText('- / 4')).toBeVisible()
-  expect(logs.getByText('Estimated subtotal (0/1 tests)')).toHaveTextContent(
-    '—'
-  )
+  expect(screen.getByText('Account charge —')).toBeVisible()
 })
 
 test('a late response cannot appear in a newly opened test session', async () => {
@@ -224,7 +255,7 @@ test('a late response cannot appear in a newly opened test session', async () =>
   const pending = new Promise<void>((resolve) => {
     finish = resolve
   })
-  vi.spyOn(api, 'get').mockImplementationOnce(async () => {
+  vi.spyOn(api, 'post').mockImplementationOnce(async () => {
     await pending
     return { data: { success: true, usage_log: usage } }
   })
@@ -238,8 +269,8 @@ test('a late response cannot appear in a newly opened test session', async () =>
     finish()
     await pending
   })
-  expect(screen.getByRole('button', { name: 'Usage logs' })).toBeVisible()
-  expect(screen.queryByText(/Gateway estimate/)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Test Connection' })).toBeEnabled()
+  expect(screen.queryByText(/Account charge/)).toBeNull()
 })
 
 test('leaving the channel page stops queued tests when the active requests finish', async () => {
@@ -247,7 +278,7 @@ test('leaving the channel page stops queued tests when the active requests finis
   const pending = new Promise<void>((resolve) => {
     finish = resolve
   })
-  const get = vi.spyOn(api, 'get').mockImplementation(async () => {
+  const post = vi.spyOn(api, 'post').mockImplementation(async () => {
     await pending
     return { data: { success: true } }
   })
@@ -255,7 +286,7 @@ test('leaving the channel page stops queued tests when the active requests finis
   await user.click(
     await screen.findByRole('button', { name: 'Test all 6 models' })
   )
-  expect(get).toHaveBeenCalledTimes(5)
+  expect(post).toHaveBeenCalledTimes(5)
   cleanup()
   vi.useFakeTimers()
   await act(async () => {
@@ -263,21 +294,23 @@ test('leaving the channel page stops queued tests when the active requests finis
     await pending
   })
   await vi.runOnlyPendingTimersAsync()
-  expect(get).toHaveBeenCalledTimes(5)
+  expect(post).toHaveBeenCalledTimes(5)
 })
 
-test('changing display units keeps the provider receipt in exact USD and labels raw quota', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue({
+test('changing display units converts the confirmed charge and labels raw quota', async () => {
+  vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
-      usage_log: { ...usage, provider_cost_usd: '0.000000000000000001' },
+      usage_log: usage,
     },
   })
   const user = renderTestDialog('model-a', ROLE.SUPER_ADMIN)
   await user.click(
     await screen.findByRole('button', { name: 'Test Connection' })
   )
-  expect(await screen.findByText('Gateway estimate $0.000002')).toBeVisible()
+  expect(
+    await screen.findByText('Account charge $0.000002 (1 quota)')
+  ).toBeVisible()
   act(() =>
     useSystemConfigStore.getState().setConfig({
       currency: {
@@ -287,14 +320,11 @@ test('changing display units keeps the provider receipt in exact USD and labels 
       },
     })
   )
-  expect(screen.getByText('Gateway estimate ¥0.000014')).toBeVisible()
-  expect(screen.getByText('Upstream cost $0.000000000000000001')).toBeVisible()
+  expect(screen.getByText('Account charge ¥0.000014 (1 quota)')).toBeVisible()
   act(() =>
     useSystemConfigStore.getState().setConfig({
       currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
     })
   )
-  expect(screen.getByText('Gateway estimate 1 quota')).toBeVisible()
-  expect(screen.getByText('Account charge 0 quota')).toBeVisible()
-  expect(screen.getByText('Upstream cost $0.000000000000000001')).toBeVisible()
+  expect(screen.getByText('Account charge 1 quota')).toBeVisible()
 })

@@ -18,22 +18,37 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { resellerRequest } from '@/features/reseller/api'
 
+export type PricingMode = 'channels' | 'discounts'
+export type PricingFamily = {
+  key: string
+  models: string[]
+  retired_models?: string[]
+}
 export type PricingRule = {
   model: string
+  scope?: 'family' | 'model'
   ratio: string
   channel_ids: number[]
   disabled?: boolean
 }
-export type PricingConfig = { revision: number; items: PricingRule[] }
+export type PricingConfig = {
+  revision: number
+  mode?: PricingMode
+  items: PricingRule[]
+  inactive_items?: PricingRule[]
+}
 export type PricingWorkspace = {
   phase: 'legacy' | 'frozen' | 'active'
   config: PricingConfig
+  families?: PricingFamily[]
   candidates: { id: number; name: string; status: number; models: string }[]
   history: {
     id: number
     revision: number
     operator_id: number
     operator_name?: string
+    mode?: PricingMode
+    previous_mode?: PricingMode
     previous_items?: PricingRule[] | null
     created_at: number
     items: PricingRule[]
@@ -73,21 +88,24 @@ export const savePricing = (
   subject: string,
   id: number,
   expected_revision: number,
-  items: PricingRule[]
+  items: PricingRule[],
+  mode?: PricingMode
 ) =>
   resellerRequest<PricingConfig>(pricingPath(subject, id), 'put', {
     expected_revision,
+    mode,
     items,
   })
 export const previewPricing = (
   subject: string,
   id: number,
-  items: PricingRule[]
+  items: PricingRule[],
+  mode?: PricingMode
 ) =>
   resellerRequest<PricingPreview>(
     `${pricingPath(subject, id)}/preview`,
     'post',
-    { items }
+    { mode, items }
   )
 export const migratePricing = (action: string) =>
   resellerRequest<PricingMigration>('/api/realtime-pricing-migration', 'post', {
@@ -99,6 +117,7 @@ export function pricingRulesKey(rules: PricingRule[]): string {
     rules
       .map((rule) => ({
         model: rule.model,
+        scope: rule.scope,
         ratio: Number(rule.ratio),
         disabled: rule.disabled === true,
         channel_ids: [...rule.channel_ids].sort((a, b) => a - b),

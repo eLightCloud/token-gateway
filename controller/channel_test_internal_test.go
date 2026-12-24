@@ -19,10 +19,11 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/types"
+
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {
@@ -303,11 +304,25 @@ func TestChannelTestEstimate(t *testing.T) {
 	}
 }
 
-func TestChannelTestDiagnosticsDoNotChargeAccount(t *testing.T) {
+func migrateChannelTestBilling(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, db.AutoMigrate(&model.ChannelBillAttempt{}, &model.ChannelBillDay{}, &model.Log{},
+		&model.SeedanceUsageRevision{}, &model.SeedanceUsageOperation{},
+		&model.WalletMovement{}, &model.WalletReminder{}, &model.TaskSettlementJournal{},
+		&model.OrganizationInvoiceLogRetention{}, &model.OrganizationInvoiceSourceCursor{},
+		&model.OrganizationInvoiceTaskChange{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+}
+
+func TestChannelTestBilling(t *testing.T) {
 	previousQuota := common.QuotaPerUnit
+	previousLogging := common.LogConsumeEnabled
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() { common.LogConsumeEnabled = previousLogging })
 	common.QuotaPerUnit = 500_000
 	t.Cleanup(func() { common.QuotaPerUnit = previousQuota })
-	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+	for _, dialect := range []struct{ kind, env string }{
+		{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}, {"clickhouse", "AUDIT_CLICKHOUSE_DSN"},
+	} {
 		t.Run(dialect.kind, func(t *testing.T) {
 			if dialect.env != "" && os.Getenv(dialect.env) == "" {
 				t.Skip("set " + dialect.env + " to run this database")
@@ -319,21 +334,42 @@ func TestChannelTestDiagnosticsDoNotChargeAccount(t *testing.T) {
 
 func checkChannelTestDiagnostics(t *testing.T, kind, dsn string) {
 	t.Helper()
-	db := modelManagementDB(t, kind, dsn)
-	require.NoError(t, db.AutoMigrate(&model.ChannelBillAttempt{}, &model.ChannelBillDay{}, &model.Log{}))
-	user := &model.User{Username: "test-operator", Status: common.UserStatusEnabled, Group: "default", Quota: 12345}
+	var db *gorm.DB
+	if kind == "clickhouse" {
+		db = modelManagementDB(t, "sqlite", "")
+		_, isolated := newAuditTestDatabase(t, kind, dsn)
+		t.Setenv("LOG_SQL_DSN", isolated)
+		common.IsMasterNode = true
+		require.NoError(t, model.InitLogDB())
+		conn, err := model.LOG_DB.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		var version string
+		require.NoError(t, model.LOG_DB.Raw("SELECT version()").Scan(&version).Error)
+		t.Logf("log database version: %s", version)
+	} else {
+		db = modelManagementDB(t, kind, dsn)
+	}
+	migrateChannelTestBilling(t, db)
+	user := &model.User{Username: "test-operator", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, Group: "default", Quota: 12345,
+		Setting: `{"billing_preference":"subscription_only"}`}
 	require.NoError(t, db.Create(user).Error)
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
-		"billing_setting.billing_mode": `{"test-chat":"tiered_expr"}`,
-		"billing_setting.billing_expr": `{"test-chat":"tier(\"base\", p * 2 + c * 4)"}`,
+		"billing_setting.billing_mode": `{"test-chat":"tiered_expr","fixed-chat":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"test-chat":"tier(\"base\", p * 2 + c * 4)","fixed-chat":"tier(\"request\", fixed(0.01))"}`,
 	}))
 	service.InitHttpClient()
+	var dispatches atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dispatches.Add(1)
+		w.Header().Set("X-Request-ID", "provider-123")
 		var body struct {
 			Stream bool `json:"stream"`
 		}
 		assert.NoError(t, common.DecodeJson(r.Body, &body))
 		if body.Stream {
+			w.Header().Del("X-Request-ID")
+			w.Header().Set("Request-Id", "provider-123")
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprintln(w, `data: {"id":"test","model":"test-chat","choices":[{"delta":{"content":"hi"}}]}`)
 			_, _ = fmt.Fprintln(w, `data: {"id":"test","model":"test-chat","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":1,"total_tokens":8}}`)
@@ -356,32 +392,31 @@ func checkChannelTestDiagnostics(t *testing.T, kind, dsn string) {
 	channel := &model.Channel{Id: 17, Type: constant.ChannelTypeOpenAI, Models: "test-chat", Key: "test-key", BaseURL: &server.URL}
 	result := testChannel(t.Context(), channel, user.Id, "test-chat", "", false)
 	require.NoError(t, result.localErr)
-	viewer, _ := gin.CreateTestContext(httptest.NewRecorder())
-	log := result.usageLog(viewer)
-	require.NotNil(t, log)
-	require.NotEmpty(t, log.RequestID)
+	assert.Nil(t, result.receipt)
+	log := service.EstimateChannelTestUsage(result.context, result.info, result.usage)
+
+	require.NotEmpty(t, result.info.RequestId)
 	assert.Equal(t, common.GetPointer(18), log.EstimatedQuota)
-	assert.Zero(t, log.ChargedQuota)
-	assert.Empty(t, log.ProviderCostUSD)
+
 	var attempt model.ChannelBillAttempt
-	require.NoError(t, db.Where("request = ?", log.RequestID).First(&attempt).Error)
+	require.NoError(t, db.Where("request = ?", result.info.RequestId).First(&attempt).Error)
 	assert.Equal(t, "test_completed", attempt.Outcome)
 	assert.EqualValues(t, 12, attempt.Prompt)
 	assert.EqualValues(t, 3, attempt.Completion)
 
 	stream := testChannel(t.Context(), channel, user.Id, "test-chat", "", true)
 	require.NoError(t, stream.localErr)
-	streamLog := stream.usageLog(viewer)
-	require.NotNil(t, streamLog)
-	assert.NotEqual(t, log.RequestID, streamLog.RequestID)
+	streamLog := service.EstimateChannelTestUsage(stream.context, stream.info, stream.usage)
+
+	assert.NotEqual(t, result.info.RequestId, stream.info.RequestId)
 	assert.Equal(t, common.GetPointer(9), streamLog.EstimatedQuota)
 	assert.False(t, streamLog.TokensEstimated)
 
 	channel.BaseURL = common.GetPointer(server.URL + "/fallback")
 	fallback := testChannel(t.Context(), channel, user.Id, "test-chat", "", false)
 	require.NoError(t, fallback.localErr)
-	fallbackLog := fallback.usageLog(viewer)
-	require.NotNil(t, fallbackLog)
+	fallbackLog := service.EstimateChannelTestUsage(fallback.context, fallback.info, fallback.usage)
+
 	assert.True(t, fallbackLog.TokensEstimated)
 	assert.Nil(t, fallbackLog.PromptTokens)
 	assert.Equal(t, common.GetPointer(4), fallbackLog.CompletionTokens)
@@ -390,13 +425,12 @@ func checkChannelTestDiagnostics(t *testing.T, kind, dsn string) {
 	channel.BaseURL = common.GetPointer(server.URL + "/failed")
 	failed := testChannel(t.Context(), channel, user.Id, "test-chat", "", false)
 	require.Error(t, failed.localErr)
-	failedLog := failed.usageLog(viewer)
-	require.NotNil(t, failedLog)
-	assert.Zero(t, failedLog.ChargedQuota)
+	failedLog := service.EstimateChannelTestUsage(failed.context, failed.info, failed.usage)
+
 	assert.Nil(t, failedLog.EstimatedQuota)
 	assert.Nil(t, failedLog.PromptTokens)
 	var failedAttempt model.ChannelBillAttempt
-	require.NoError(t, db.Where("request = ?", failedLog.RequestID).First(&failedAttempt).Error)
+	require.NoError(t, db.Where("request = ?", failed.info.RequestId).First(&failedAttempt).Error)
 	assert.Equal(t, "upstream_error", failedAttempt.Outcome)
 
 	var after model.User
@@ -404,60 +438,88 @@ func checkChannelTestDiagnostics(t *testing.T, kind, dsn string) {
 	assert.Equal(t, user.Quota, after.Quota)
 	assert.Zero(t, after.UsedQuota)
 	var customerLogs int64
-	require.NoError(t, db.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&customerLogs).Error)
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Count(&customerLogs).Error)
 	assert.Zero(t, customerLogs)
-}
 
-func TestChannelTestUsageLogProviderCostVisibility(t *testing.T) {
-	info := &relaycommon.RelayInfo{
-		IsChannelTest: true, RequestId: "test-request", OriginModelName: "test-model",
-		PriceData: types.PriceData{ModelRatio: 1, CompletionRatio: 2, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
-	}
-	usage := &dto.Usage{PromptTokens: 10, CompletionTokens: 2, TotalTokens: 12}
-	cost := &model.ChannelBillCost{Source: "provider", Original: "0.00000123456789", Currency: "USD", Reference: "private-receipt"}
+	// A manually selected model uses the actor's wallet, never a token,
+	// subscription or an implicit root account. The same diagnostic run by
+	// the scheduler above neither debits the wallet nor writes a usage log.
+	channel.BaseURL = &server.URL
+	require.NoError(t, db.Create(channel).Error)
+	ctx := withManualChannelTest(t.Context(), user.Id)
 	for _, tc := range []struct {
-		name    string
-		role    int
-		session bool
-		cost    *model.ChannelBillCost
-		visible bool
-	}{
-		{"root session", common.RoleRootUser, true, cost, true},
-		{"root without session", common.RoleRootUser, false, cost, false},
-		{"admin session", common.RoleAdminUser, true, cost, false},
-		{"non-USD receipt", common.RoleRootUser, true, &model.ChannelBillCost{Source: "provider", Original: cost.Original, Currency: "CNY"}, false},
-		{"estimated cost", common.RoleRootUser, true, &model.ChannelBillCost{Source: "estimate", Original: cost.Original, Currency: "USD"}, false},
-		{"no provider receipt", common.RoleRootUser, true, nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Set("id", 7)
-			c.Set("role", tc.role)
-			if tc.session {
-				c.Set("session_id", "test-session")
-				c.Set("session_version", int64(1))
-				c.Set("auth_version", int64(1))
-			} else {
-				c.Set("access_token_identity", service.AuthIdentity{UserID: 7, SessionID: "pat", SessionVersion: 1, UserAuthVersion: 1})
-			}
-			result := testResult{context: c, info: info, usage: usage, cost: tc.cost}
-			data, err := common.Marshal(result.usageLog(c))
-			require.NoError(t, err)
-			var log map[string]any
-			require.NoError(t, common.Unmarshal(data, &log))
-			assert.Subset(t, log, map[string]any{
-				"request_id": "test-request", "prompt_tokens": float64(10), "completion_tokens": float64(2),
-				"estimated_quota": float64(14), "charged_quota": float64(0),
-			})
-			assert.NotContains(t, string(data), cost.Reference)
-			if tc.visible {
-				assert.Equal(t, cost.Original, log["provider_cost_usd"])
-			} else {
-				assert.NotContains(t, log, "provider_cost_usd")
-				assert.NotContains(t, string(data), cost.Original)
-			}
-		})
+		stream               bool
+		quota, input, output int
+	}{{false, 18, 12, 3}, {true, 9, 7, 1}} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Params = gin.Params{{Key: "id", Value: "17"}}
+		c.Set("id", user.Id)
+		c.Set("role", user.Role)
+		c.Request = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/channel/test/17?model=test-chat&actor_id=999&stream=%t", tc.stream), nil)
+		TestChannel(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp struct {
+			Success bool            `json:"success"`
+			Message string          `json:"message"`
+			Receipt *channelTestLog `json:"usage_log"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+		require.True(t, resp.Success, resp.Message)
+		assert.NotContains(t, rec.Body.String(), "provider_cost_usd")
+		assert.NotContains(t, rec.Body.String(), "estimated_quota")
+		receipt := resp.Receipt
+		require.NotNil(t, receipt)
+		assert.Equal(t, common.GetPointer(tc.quota), receipt.ChargedQuota)
+		assert.Equal(t, common.GetPointer(tc.input), receipt.PromptTokens)
+		assert.Equal(t, common.GetPointer(tc.output), receipt.CompletionTokens)
+		assert.NotEmpty(t, receipt.RequestID)
+		filter := model.LogFilter{Channel: channel.Id, RequestId: receipt.RequestID}
+		logs, total, err := model.ListSeedanceUsageLogs(t.Context(), model.SeedanceUsageQuery{Filter: filter, ViewerID: user.Id, Role: user.Role}, 0, 10)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, total)
+		require.Len(t, logs, 1)
+		entry := logs[0]
+		assert.Equal(t, model.LogTypeConsume, entry.Type)
+		assert.Equal(t, user.Id, entry.UserId)
+		assert.Equal(t, tc.quota, entry.Quota)
+		assert.Equal(t, tc.input, entry.PromptTokens)
+		assert.Equal(t, tc.output, entry.CompletionTokens)
+		assert.Equal(t, tc.stream, entry.IsStream)
+		assert.Equal(t, "provider-123", entry.UpstreamRequestId)
+		assert.Contains(t, entry.Other, `"channel_test":true`)
+		assert.NotContains(t, entry.Other, "12.34")
+		assert.Equal(t, "wallet", entry.BillingSource)
+		var duplicate int64
+		require.NoError(t, db.Model(&model.ChannelBillAttempt{}).Where("request = ?", receipt.RequestID).Count(&duplicate).Error)
+		assert.Zero(t, duplicate, "a paid test must not also produce a diagnostic cost record")
 	}
+	channel.BaseURL = common.GetPointer(server.URL + "/failed")
+	failure := testChannel(ctx, channel, user.Id, "fixed-chat", "", false)
+	require.Error(t, failure.localErr)
+	assert.Equal(t, 5000, failure.info.FinalPreConsumedQuota)
+	var entry model.Log
+	require.NoError(t, model.LOG_DB.Where("request_id = ?", failure.info.RequestId).Take(&entry).Error)
+	assert.Equal(t, model.LogTypeError, entry.Type)
+	assert.Contains(t, entry.Other, `"channel_test":true`)
+	assert.Contains(t, entry.Other, "Channel test failed")
+	assert.Zero(t, entry.Quota)
+	require.NoError(t, db.First(&after, user.Id).Error)
+	assert.Equal(t, user.Quota-27, after.Quota)
+	assert.EqualValues(t, 27, after.UsedQuota)
+	assert.Equal(t, 2, after.RequestCount)
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&customerLogs).Error)
+	assert.EqualValues(t, 2, customerLogs)
+	before := dispatches.Load()
+	require.NoError(t, db.Model(user).Update("quota", 0).Error)
+	denied := testChannel(ctx, channel, user.Id, "test-chat", "", false)
+	require.Error(t, denied.localErr)
+	assert.True(t, denied.billingFailed)
+	assert.Equal(t, before, dispatches.Load())
+	mismatch := testChannel(withManualChannelTest(t.Context(), user.Id+1), channel, user.Id, "test-chat", "", false)
+	require.Error(t, mismatch.localErr)
+	assert.True(t, mismatch.billingFailed)
+	assert.Equal(t, before, dispatches.Load())
 }
 
 func TestSelectChannelsForAutomaticTestPassiveRecoveryOnlyUsesAutoDisabled(t *testing.T) {
@@ -620,6 +682,7 @@ func TestTestAllChannelsRejectsExistingActiveTask(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/test", nil)
+	ctx.Set("id", 123)
 
 	TestAllChannels(ctx)
 

@@ -10,7 +10,7 @@ func appendRealtimeRequestPricingLog(other *model.LogOther, info *relaycommon.Re
 	if info.PersonalPricing == nil {
 		return
 	}
-	price, ok := info.PersonalPricing.Channels[info.ChannelId]
+	price, ok := info.PersonalPricing.PriceForChannel(info.ChannelId)
 	if !ok {
 		price.CustomerRatio = model.ResellerRatioScale
 	}

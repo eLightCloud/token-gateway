@@ -73,13 +73,13 @@ func (channelTestHandler) NewPayload() any { return nil }
 
 // channelTestTaskPayload controls one channel_test run. A nil/empty payload is a
 // scheduled run, which uses the configured monitor ChannelTestMode and does not
-// notify. A manual "test all channels" trigger sets Mode=scheduled_all and
-// Notify=true to reproduce the legacy manual behavior (test every channel and
-// notify root on completion).
+// notify. BillActor distinguishes a paid POST from a pending pre-upgrade
+// manual test, which did not authorize a wallet charge.
 type channelTestTaskPayload struct {
-	ActorID int    `json:"actor_id,omitempty"`
-	Mode    string `json:"mode,omitempty"`
-	Notify  bool   `json:"notify,omitempty"`
+	ActorID   int    `json:"actor_id,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Notify    bool   `json:"notify,omitempty"`
+	BillActor bool   `json:"bill_actor,omitempty"`
 }
 
 func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
@@ -89,7 +89,13 @@ func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runne
 		return
 	}
 	trigger := "scheduled"
-	if payload.Notify {
+	if payload.Notify || payload.BillActor || payload.ActorID != 0 {
+		var err error
+		ctx, err = payload.bindManualChannelTestActor(ctx)
+		if err != nil {
+			finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
+			return
+		}
 		trigger = "manual_bulk"
 	} else if payload.Mode == operation_setting.ChannelTestModePassiveRecovery ||
 		(payload.Mode == "" && operation_setting.GetMonitorSetting().ChannelTestMode == operation_setting.ChannelTestModePassiveRecovery) {

@@ -57,7 +57,7 @@ func organizationPricingGroupStatus(tx *gorm.DB, items []RealtimePricingItem, ca
 		for _, name := range []string{item.Model, ratio_setting.RoutingMatchModelName(item.Model)} {
 			for _, ability := range byModel[name] {
 				available[ability.Group] = available[ability.Group] ||
-					(ability.Enabled && scoped[ability.ChannelId] && channelStatus[ability.ChannelId] == common.ChannelStatusEnabled)
+					(ability.Enabled && (item.Scope != "" || scoped[ability.ChannelId]) && channelStatus[ability.ChannelId] == common.ChannelStatusEnabled)
 			}
 		}
 		for group, enabled := range available {

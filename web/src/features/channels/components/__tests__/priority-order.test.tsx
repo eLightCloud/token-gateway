@@ -736,6 +736,52 @@ test('the compact more-actions button opens by keyboard and restores focus on Es
   expect(more).toHaveAttribute('aria-expanded', 'false')
 })
 
+test('testing all channels requires confirming the charge before the task is posted', async () => {
+  await mount('card', false)
+  const user = userEvent.setup()
+  await user.click(
+    within(screen.getByRole('banner')).getByRole('button', {
+      name: 'More actions',
+    })
+  )
+  await user.click(
+    await screen.findByRole('menuitem', { name: 'Test All Channels' })
+  )
+  const dialog = await screen.findByRole('alertdialog', {
+    name: 'Test All Channels',
+  })
+  expect(dialog).toHaveTextContent('Manual tests are charged')
+  expect(api.post).not.toHaveBeenCalled()
+  await user.click(within(dialog).getByRole('button', { name: 'Continue' }))
+  expect(api.post).toHaveBeenCalledExactlyOnceWith(
+    '/api/channel/test',
+    null,
+    expect.anything()
+  )
+})
+
+test('canceling the charge prompt skips a direct channel test and confirming sends just one POST', async () => {
+  await mount('card', false)
+  const user = userEvent.setup()
+  const [direct] = await screen.findAllByRole('button', {
+    name: 'Test Connection',
+  })
+  await user.click(direct)
+  const dialog = await screen.findByRole('alertdialog', {
+    name: /Test Connection/,
+  })
+  expect(dialog).toHaveTextContent('Manual tests are charged')
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  expect(api.post).not.toHaveBeenCalled()
+  await user.click(direct)
+  await user.click(await screen.findByRole('button', { name: 'Continue' }))
+  expect(api.post).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^\/api\/channel\/test\/\d+$/),
+    null,
+    expect.anything()
+  )
+})
+
 test('sorting a table column updates the header selection and remains active in card view', async () => {
   await mount('table', false)
   const user = userEvent.setup()

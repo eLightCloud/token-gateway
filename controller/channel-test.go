@@ -36,12 +36,13 @@ import (
 )
 
 type testResult struct {
-	context     *gin.Context
-	localErr    error
-	newAPIError *types.NewAPIError
-	info        *relaycommon.RelayInfo
-	usage       *dto.Usage
-	cost        *model.ChannelBillCost
+	context       *gin.Context
+	localErr      error
+	newAPIError   *types.NewAPIError
+	info          *relaycommon.RelayInfo
+	usage         *dto.Usage
+	receipt       *channelTestLog
+	billingFailed bool
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
@@ -195,21 +196,25 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestPath, nil)
 
+	actor := manualChannelTestActor(ctx)
 	cache, err := model.GetUserCache(testUserID)
 	if err != nil {
-		return testResult{
-			localErr:    err,
-			newAPIError: nil,
-		}
+		return testResult{localErr: err, billingFailed: actor != 0}
 	}
 	cache.WriteContext(c)
 	c.Set("id", testUserID)
+	if actor != 0 && (actor != testUserID || cache.Id != actor || cache.Status != common.UserStatusEnabled || cache.Role < common.RoleAdminUser) {
+		return testResult{localErr: errors.New("invalid manual channel test operator"), billingFailed: true}
+	}
 
 	//c.Request.Header.Set("Authorization", "Bearer "+channel.Key)
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("channel", channel.Type)
 	c.Set("base_url", channel.GetBaseURL())
-	group, _ := model.GetUserGroup(testUserID, false)
+	group, groupErr := model.GetUserGroup(testUserID, false)
+	if actor != 0 && groupErr != nil {
+		return testResult{localErr: groupErr, billingFailed: true}
+	}
 	c.Set("group", group)
 
 	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, testModel)
@@ -285,6 +290,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	info.IsChannelTest = true
 	info.InitChannelMeta(c)
+	if actor != 0 {
+		c.Set(common.RequestIdKey, info.RequestId)
+		// httptest supplies a fictitious address for the synthetic request.
+		c.Request.RemoteAddr = ""
+		defer finishManualChannelTest(c, info, &outcome)
+	}
 
 	err = attachTestBillingRequestInput(info, request)
 	if err != nil {
@@ -339,12 +350,20 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	//logInfo.ApiKey = ""
 	common.SysLog(common.LogText("testing channel %d with model %s , info %+v ", channel.Id, testModel, info.ToString()))
 
-	_, err = helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
+	if actor != 0 {
+		tokens, countErr := service.EstimateRequestToken(c, request.GetTokenCountMeta(), info)
+		if countErr != nil {
+			return testResult{context: c, localErr: countErr, billingFailed: true}
+		}
+		info.SetEstimatePromptTokens(tokens)
+	}
+	_, err = helper.ModelPriceHelper(c, info, info.GetEstimatePromptTokens(), request.GetTokenCountMeta())
 	if err != nil {
 		return testResult{
-			context:     c,
-			localErr:    err,
-			newAPIError: types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest)),
+			billingFailed: actor != 0,
+			context:       c,
+			localErr:      err,
+			newAPIError:   types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest)),
 		}
 	}
 
@@ -478,18 +497,27 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
+	if actor != 0 {
+		if apiErr := reserveManualChannelTest(c, info, adaptor, jsonData); apiErr != nil {
+			return testResult{context: c, localErr: apiErr, newAPIError: apiErr, billingFailed: true}
+		}
+	}
 	dispatchedAt := time.Now()
 	var providerCost func() *model.ChannelBillCost
 	defer func() {
+		if actor != 0 {
+			return
+		}
 		outcome.info = info
+		var cost *model.ChannelBillCost
 		if providerCost != nil {
-			outcome.cost = providerCost()
+			cost = providerCost()
 		}
 		var prompt, completion int
 		if outcome.usage != nil {
 			prompt, completion = outcome.usage.PromptTokens, outcome.usage.CompletionTokens
 		}
-		service.FinishChannelBillTest(c, info, testUserID, dispatchedAt, outcome.usage != nil, prompt, completion, outcome.cost)
+		service.FinishChannelBillTest(c, info, testUserID, dispatchedAt, outcome.usage != nil, prompt, completion, cost)
 	}()
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
@@ -521,7 +549,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			}
 		}
 	}
-	providerCost = service.ObserveChannelTestProviderCost(info, httpResp)
+	if actor == 0 {
+		providerCost = service.ObserveChannelTestProviderCost(info, httpResp)
+	}
 	usageA, respErr := adaptor.DoResponse(c, httpResp, info)
 	if respErr != nil {
 		return testResult{
@@ -547,6 +577,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			newAPIError: types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
 		}
 	}
+	if actor != 0 && len(bytes.TrimSpace(respBody)) == 0 {
+		return testResult{context: c, localErr: errors.New("upstream returned an empty test response")}
+	}
 	if bodyErr := validateTestResponseBody(respBody, isStream); bodyErr != nil {
 		return testResult{
 			context:     c,
@@ -554,9 +587,13 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			newAPIError: types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
 		}
 	}
+	if actor != 0 && !service.ValidChannelTestUsage(usage) {
+		return testResult{context: c, localErr: common.NewMessage("Invalid channel test usage")}
+	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
-
-	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
+	if actor == 0 {
+		common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
+	}
 	return testResult{
 		context: c,
 		usage:   usage,
@@ -866,9 +903,9 @@ func TestChannel(c *gin.Context) {
 	testModel := c.Query("model")
 	endpointType := c.Query("endpoint_type")
 	isStream, _ := strconv.ParseBool(c.Query("stream"))
-	testUserID, err := resolveChannelTestUserID(c)
-	if err != nil {
-		common.ApiError(c, err)
+	testUserID := c.GetInt("id")
+	if testUserID <= 0 {
+		common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Unauthorized, invalid user info"))
 		return
 	}
 	tik := time.Now()
@@ -876,9 +913,9 @@ func TestChannel(c *gin.Context) {
 	if c.Request != nil {
 		requestCtx = c.Request.Context()
 	}
-	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
+	result := testChannel(withManualChannelTest(requestCtx, testUserID), channel, testUserID, testModel, endpointType, isStream)
 	elapsed := time.Since(tik)
-	usageLog := result.usageLog(c)
+	usageLog := result.receipt
 	if result.localErr != nil {
 		resp := gin.H{
 			"success":   false,
@@ -933,6 +970,12 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 	if ctx.Err() != nil {
 		return summary
 	}
+	if result.billingFailed {
+		// A wallet failure says nothing about channel health. Keep the
+		// operator's balance and payment details out of watcher notifications.
+		summary.recordResult(channel, nil, errors.New("channel test billing failed"))
+		return summary
+	}
 
 	shouldBanChannel := false
 	newAPIError := result.newAPIError
@@ -956,6 +999,11 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 	summary.recordResult(channel, newAPIError, result.localErr)
 
 	if allowDisable && isChannelEnabled && shouldBanChannel && channel.GetAutoBan() {
+		if result.receipt != nil && newAPIError != nil {
+			// The manual test already wrote its own outcome. The channel
+			// health action must not create another log for this request.
+			types.ErrOptionWithNoRecordErrorLog()(newAPIError)
+		}
 		processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(result.context, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, nil)
 		summary.Disabled++
 	}
@@ -1097,9 +1145,18 @@ func performChannelTests(ctx context.Context, channels []*model.Channel, testUse
 // completion. Cross-instance execution is guarded by the system task per-type
 // lock, so no process-local guard is needed.
 func runChannelTestTask(ctx context.Context, mode string, notify bool, report func(processed, total int)) (channelTestSummary, error) {
-	testUserID, err := resolveChannelTestUserID(nil)
-	if err != nil {
-		return channelTestSummary{}, err
+	var testUserID int
+	if notify {
+		testUserID = manualChannelTestActor(ctx)
+		if testUserID <= 0 {
+			return channelTestSummary{}, errors.New("missing manual channel test operator")
+		}
+	} else {
+		var err error
+		testUserID, err = resolveChannelTestUserID(nil)
+		if err != nil {
+			return channelTestSummary{}, err
+		}
 	}
 	channels, err := model.GetAllChannels(0, 0, true, false)
 	if err != nil {
@@ -1139,10 +1196,16 @@ func selectChannelsForAutomaticTest(channels []*model.Channel, mode string) []*m
 // test loop inline. If any channel_test task is already active, the manual run is
 // rejected so the caller does not mistake a scheduled run for this manual one.
 func TestAllChannels(c *gin.Context) {
+	actorID := c.GetInt("id")
+	if actorID <= 0 {
+		common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Unauthorized, invalid user info"))
+		return
+	}
 	task, created, err := service.EnqueueSystemTask(model.SystemTaskTypeChannelTest, channelTestTaskPayload{
-		Mode:    operation_setting.ChannelTestModeScheduledAll,
-		ActorID: c.GetInt("id"),
-		Notify:  true,
+		Mode:      operation_setting.ChannelTestModeScheduledAll,
+		ActorID:   actorID,
+		Notify:    true,
+		BillActor: true,
 	})
 	if err != nil {
 		common.ApiError(c, err)

@@ -1,6 +1,9 @@
 package model
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 )
@@ -35,6 +38,12 @@ func effectiveRealtimeModelRule(personal, organization *RealtimePricingConfig, m
 			if item.Disabled {
 				continue
 			}
+			if item.Scope == pricingScopeFamily {
+				if selected.Model == "" && item.Model == pricingFamily(routingName) {
+					selected = item
+				}
+				continue
+			}
 			if item.Model == model {
 				selected = item
 				break
@@ -61,10 +70,17 @@ func effectiveRealtimeModelRule(personal, organization *RealtimePricingConfig, m
 
 func applyRealtimeModelScope(snapshot *types.PersonalPricingSnapshot, rule RealtimePricingItem, price types.PersonalChannelPrice) {
 	if snapshot.AgentUserID > 0 {
+		if rule.Scope != "" {
+			rule.ChannelIDs = slices.Collect(maps.Keys(snapshot.Channels))
+		}
 		applyResellerRealtimePromotion(snapshot, rule, price)
 		return
 	}
-	snapshot.ChannelRestricted = rule.Model != ""
+	snapshot.ChannelRestricted = rule.Model != "" && rule.Scope == ""
+	snapshot.AllChannels = nil
+	if rule.Scope != "" {
+		snapshot.AllChannels = &price
+	}
 	snapshot.Channels = make(map[int]types.PersonalChannelPrice, len(rule.ChannelIDs))
 	for _, id := range rule.ChannelIDs {
 		snapshot.Channels[id] = price

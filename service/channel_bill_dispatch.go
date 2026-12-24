@@ -51,6 +51,15 @@ func CaptureChannelBillHTTPDispatch(c *gin.Context, info *relaycommon.RelayInfo,
 	attempt := model.ChannelBillAttempt{ID: common.GetUUID(), OccurredAt: at.Unix(), ChannelID: info.ChannelId, Model: info.GetUpstreamModelName(),
 		Request: info.RequestId, Upstream: channelBillUpstreamRequestID(response), ActorID: info.UserId, Test: info.IsChannelTest, Outcome: outcome}
 	if info.IsChannelTest {
+		if info.IsPlayground {
+			// Manual tests are wallet-backed calls. The settlement journal
+			// delivers their log, so do not also count a diagnostic attempt.
+			if attempt.Upstream == "" && response != nil {
+				attempt.Upstream = common.BoundedUpstreamRequestID(response.Header.Get("Request-Id"))
+			}
+			c.Set(common.UpstreamRequestIdKey, attempt.Upstream)
+			return
+		}
 		raw, _ := c.Get(channelBillTestDispatch)
 		attempts, _ := raw.([]model.ChannelBillAttempt)
 		c.Set(channelBillTestDispatch, append(attempts, attempt))

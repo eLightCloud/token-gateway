@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { familyLabel } from '@/features/realtime-pricing/lib/discounts'
 import { toIntlLocale } from '@/i18n/languages'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -66,7 +67,10 @@ export function PersonalPricingHistory() {
           cursor?: string
           revision: number
           created_at: number
-          models: RatioRange[]
+          models: (RatioRange & {
+            scope?: 'family' | 'model'
+            disabled?: boolean
+          })[]
         }[]
       >(
         `/api/reseller/personal/history${pageParam ? `?cursor=${encodeURIComponent(pageParam)}` : ''}`
@@ -94,8 +98,15 @@ export function PersonalPricingHistory() {
             <ResellerTimestamp value={entry.created_at} />
             {entry.models.map((model) => (
               <p key={model.model}>
-                {model.model}:{' '}
-                <PersonalRatioLabel min={model.min} max={model.max} />
+                {model.scope === 'family'
+                  ? t('{{name}} family', { name: familyLabel(model.model, t) })
+                  : model.model}{' '}
+                ·{' '}
+                {model.disabled ? (
+                  t('Disabled')
+                ) : (
+                  <PersonalRatioLabel min={model.min} max={model.max} />
+                )}
               </p>
             ))}
           </div>

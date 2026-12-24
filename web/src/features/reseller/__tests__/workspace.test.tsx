@@ -2382,6 +2382,33 @@ it('uses the server cursor to page quota adjustments even when a page is short',
   )
 })
 
+it('labels disabled model families in personal history without showing an active discount', async () => {
+  useAuthStore.getState().auth.setUser({ id: 3, username: 'member', role: 1 })
+  vi.spyOn(api, 'get').mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: [
+        {
+          pricing_version: 2,
+          revision: 2,
+          created_at: 2000,
+          models: [
+            {
+              scope: 'family',
+              model: 'gpt',
+              min: '0.8',
+              max: '0.8',
+              disabled: true,
+            },
+          ],
+        },
+      ],
+    },
+  })
+  render(<PersonalPricingHistory />, { wrapper: provider() })
+  expect(await screen.findByText(/GPT family · Disabled/)).toBeVisible()
+})
+
 it('loads the next personal history page with the cross-version cursor', async () => {
   useAuthStore.getState().auth.setUser({
     id: 3,

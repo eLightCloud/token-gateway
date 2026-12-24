@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import type React from 'react'
+import { I18nextProvider } from 'react-i18next'
 import {
   afterEach,
   beforeAll,
@@ -29,6 +30,7 @@ import {
   test,
 } from 'vitest'
 
+import { formatNumber } from '@/lib/format'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { LogCostDisplay } from '../log-cost-display'
@@ -92,6 +94,38 @@ describe('log cost display', () => {
     expect(screen.getByRole('img', { name: 'Wallet' })).toBeVisible()
     expect(screen.queryByText('Wallet')).not.toBeInTheDocument()
     expect(screen.queryByText('Subscription')).not.toBeInTheDocument()
+  })
+
+  test('keeps exact channel test quota readable when switching interface languages', async () => {
+    const i18n = i18next.createInstance()
+    const expected = {
+      en: '5,000',
+      zhCN: '5,000',
+      zhTW: '5,000',
+      fr: '5 000',
+      ru: '5 000',
+      ja: '5,000',
+      vi: '5.000',
+      invalid_locale: formatNumber(5000).replaceAll(/\s/g, ' '),
+    }
+    await i18n.init({
+      lng: 'en',
+      resources: Object.fromEntries(
+        Object.keys(expected).map((language) => [
+          language,
+          { translation: { '{{amount}} quota': '{{amount}} quota' } },
+        ])
+      ),
+    })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <LogCostDisplay quota={5000} other={{ channel_test: true }} />
+      </I18nextProvider>
+    )
+    for (const [language, amount] of Object.entries(expected)) {
+      await act(() => i18n.changeLanguage(language))
+      expect(screen.getByText(`${amount} quota`)).toBeVisible()
+    }
   })
 
   test('shows the allocated generation amount for a subscription order', () => {

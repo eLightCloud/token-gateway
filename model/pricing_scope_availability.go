@@ -11,14 +11,19 @@ type pricingChannelAvailability map[string]map[int]bool
 
 // A nil group slice evaluates channel availability across all groups.
 // An empty, non-nil slice represents a request with no eligible groups.
-func loadPricingChannelAvailability(tx *gorm.DB, channelIDs []int, groups []string) (pricingChannelAvailability, error) {
+func loadPricingChannelAvailability(tx *gorm.DB, channelIDs []int, groups []string, allChannelModels ...string) (pricingChannelAvailability, error) {
 	result := make(pricingChannelAvailability)
-	if len(channelIDs) == 0 || (groups != nil && len(groups) == 0) {
+	if (len(channelIDs) == 0 && len(allChannelModels) == 0) || (groups != nil && len(groups) == 0) {
 		return result, nil
 	}
 	query := tx.Model(&Ability{}).Select("abilities.model", "abilities.channel_id").
 		Joins("JOIN channels ON channels.id = abilities.channel_id").
-		Where("abilities.channel_id IN ? AND abilities.enabled = ? AND channels.status = ?", channelIDs, true, common.ChannelStatusEnabled)
+		Where("abilities.enabled = ? AND channels.status = ?", true, common.ChannelStatusEnabled)
+	if len(allChannelModels) > 0 {
+		query = query.Where("(abilities.channel_id IN ? OR abilities.model IN ?)", channelIDs, allChannelModels)
+	} else {
+		query = query.Where("abilities.channel_id IN ?", channelIDs)
+	}
 	if groups != nil {
 		values := make([]any, 0, len(groups))
 		for _, group := range groups {

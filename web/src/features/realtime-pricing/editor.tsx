@@ -56,13 +56,17 @@ import {
   migratePricing,
   previewPricing,
   savePricing,
+  type PricingMode,
   type PricingRule,
   type PricingWorkspace,
 } from './api'
+import { DiscountDialog } from './discount-dialog'
 import { GroupPricingPreview } from './group-pricing-preview'
 import { unavailablePricingScopes } from './group-pricing-status'
 import { PricingHistory } from './history'
+import { conflictingModels, discountPreview } from './lib/discounts'
 import { PersonalPricingModelPicker } from './personal-rule-editor'
+import { PricingModeSelector } from './pricing-mode'
 import { PricingRuleDialog } from './rule-dialog'
 import { PricingRulesTable } from './rules-table'
 import { pricingSourceLabel, pricingMigrationReason } from './source'
@@ -131,6 +135,11 @@ function PricingDraft(props: {
   const client = useQueryClient()
   const [baseline, setBaseline] = useState(props.data.config)
   const [items, setItems] = useState(props.data.config.items)
+  const [mode, setMode] = useState<PricingMode>(baseline.mode ?? 'channels')
+  const discounts = mode === 'discounts'
+  const switching = mode !== (baseline.mode ?? 'channels')
+  const requestMode =
+    props.data.families || baseline.mode || switching ? mode : undefined
   const personal = props.subject === 'user'
   const personalRule = usePersonalRuleEditor(items)
   const draft = personal ? personalRule.items : items
@@ -141,15 +150,29 @@ function PricingDraft(props: {
   const [history, setHistory] = useState(false)
   const [migrationConfirm, setMigrationConfirm] = useState<string | null>(null)
   const draftKey = pricingRulesKey(draft)
-  const dirty = draftKey !== pricingRulesKey(baseline.items)
+  const savedItems = switching
+    ? (baseline.inactive_items ?? [])
+    : baseline.items
+  const rulesChanged = draftKey !== pricingRulesKey(savedItems)
+  const dirty = switching || rulesChanged
+  const conflicts = discounts
+    ? conflictingModels(draft, props.data.families ?? [])
+    : []
   const [modalDirty, setModalDirty] = useState(false)
   const blocked = props.data.phase !== 'active'
   const save = useMutation({
     mutationFn: (rules: PricingRule[]) =>
-      savePricing(props.subject, props.subjectID, baseline.revision, rules),
+      savePricing(
+        props.subject,
+        props.subjectID,
+        baseline.revision,
+        rules,
+        requestMode
+      ),
     meta: { errorToast: false },
     onSuccess: (config) => {
       setBaseline(config)
+      setMode(config.mode ?? 'channels')
       setItems(config.items)
       if (personal) {
         personalRule.cancel()
@@ -171,11 +194,16 @@ function PricingDraft(props: {
   const savePreview = useMutation({
     mutationFn: async (rules: PricingRule[]) => ({
       rules,
-      preview: await previewPricing(props.subject, props.subjectID, rules),
+      preview: await previewPricing(
+        props.subject,
+        props.subjectID,
+        rules,
+        requestMode
+      ),
     }),
     meta: { errorToast: false },
     onSuccess: ({ rules, preview }) => {
-      if (unavailablePricingScopes(preview).length) {
+      if (switching || unavailablePricingScopes(preview).length) {
         setPendingRules(rules)
       } else {
         save.mutate(rules)
@@ -203,9 +231,11 @@ function PricingDraft(props: {
       props.subject,
       props.subjectID,
       props.data.config.revision,
+      requestMode,
       personal ? null : draftKey,
     ],
-    queryFn: () => previewPricing(props.subject, props.subjectID, items),
+    queryFn: () =>
+      previewPricing(props.subject, props.subjectID, items, requestMode),
     enabled: !blocked && !personal,
     staleTime: 0,
     refetchOnWindowFocus: true,
@@ -227,6 +257,7 @@ function PricingDraft(props: {
   const reload = async () => {
     const data = await props.reload()
     setBaseline(data.config)
+    setMode(data.config.mode ?? 'channels')
     setItems(data.config.items)
     personalRule.cancel()
     setEditing(null)
@@ -246,8 +277,18 @@ function PricingDraft(props: {
     )
   }, [])
   const filteredRules = useMemo(
-    () => items.filter((r) => r.model.includes(filter)),
-    [items, filter]
+    () =>
+      items.filter(
+        (r) =>
+          r.model.toLowerCase().includes(filter.toLowerCase()) ||
+          (r.scope === 'family' &&
+            props.data.families
+              ?.find((f) => f.key === r.model)
+              ?.models.some((m) =>
+                m.toLowerCase().includes(filter.toLowerCase())
+              ))
+      ),
+    [items, filter, props.data.families]
   )
   const onDirtyChange = props.onDirtyChange
   useEffect(() => {
@@ -259,12 +300,18 @@ function PricingDraft(props: {
         ...new Set(
           [
             ...props.data.candidates.flatMap((c) => c.models.split(',')),
-            ...items.map((r) => r.model),
+            ...items.filter((r) => r.scope !== 'family').map((r) => r.model),
           ].filter(Boolean)
         ),
       ].sort(),
     [props.data.candidates, items]
   )
+  const busy = blocked || save.isPending || savePreview.isPending
+  const unavailable = unavailablePricingScopes(savePreview.data?.preview)
+  const closeEditor = () => {
+    setEditing(null)
+    setModalDirty(false)
+  }
   return (
     <div className='space-y-2'>
       <FormNavigationGuard when={dirty || modalDirty} />
@@ -290,19 +337,21 @@ function PricingDraft(props: {
           </CollapsibleTrigger>
         </div>
         <CollapsibleContent className='space-y-1 pt-1'>
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'A model with an enabled pricing rule can only use the channels selected in that rule.'
-            )}
-            {props.subject === 'user' && (
-              <>
-                {' '}
-                {t(
-                  'An enabled personal rule sets the channel scope and price for the whole model. Disabling it restores inherited pricing and routing.'
-                )}
-              </>
-            )}
-          </p>
+          {!discounts && (
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'A model with an enabled pricing rule can only use the channels selected in that rule.'
+              )}
+              {props.subject === 'user' && (
+                <>
+                  {' '}
+                  {t(
+                    'An enabled personal rule sets the channel scope and price for the whole model. Disabling it restores inherited pricing and routing.'
+                  )}
+                </>
+              )}
+            </p>
+          )}
           <p className='text-muted-foreground text-xs'>
             {t(
               'Ratios must be greater than 0 and at most 5, with up to two decimal places. Trusted requests retain existing pre-consumption bypass.'
@@ -387,11 +436,30 @@ function PricingDraft(props: {
         error={save.error ?? revisionError}
         onReload={reload}
       />
-      {personal ? (
+      {props.data.families && !blocked && (
+        <PricingModeSelector
+          mode={mode}
+          disabled={busy}
+          dirty={rulesChanged}
+          onChange={(next) => {
+            setMode(next)
+            setItems(
+              next === (baseline.mode ?? 'channels')
+                ? baseline.items
+                : (baseline.inactive_items ?? [])
+            )
+            setFilter('')
+            personalRule.cancel()
+            savePreview.reset()
+            save.reset()
+          }}
+        />
+      )}
+      {personal && !discounts ? (
         <PersonalPricingModelPicker
           models={models}
           rules={items}
-          disabled={blocked || save.isPending || !!personalRule.edit}
+          disabled={busy || !!personalRule.edit}
           onSelect={personalRule.begin}
         />
       ) : (
@@ -404,29 +472,38 @@ function PricingDraft(props: {
             className='max-w-sm'
           />
           <Button
-            disabled={blocked || save.isPending}
+            disabled={busy}
             onClick={() => {
               setCreating(true)
               setEditing({ model: '', ratio: '1', channel_ids: [] })
             }}
           >
-            {t('Add model')}
+            {discounts ? t('Batch discounts') : t('Add model')}
           </Button>
         </div>
       )}
       <PricingRulesTable
-        rules={personal ? draft : filteredRules}
+        rules={personal && !discounts ? draft : filteredRules}
         candidates={props.data.candidates}
-        disabled={blocked || save.isPending}
+        families={props.data.families}
+        disabled={busy}
         emptyDescription={
-          personal ? t('Type a model name to add it') : undefined
+          personal && !discounts ? t('Type a model name to add it') : undefined
         }
-        compactEmpty={!personal}
+        compactEmpty={!personal || discounts}
         inlineEdit={personal ? personalRule.edit : undefined}
-        onEdit={personal ? personalRule.begin : editRule}
+        onEdit={personal && !discounts ? personalRule.begin : editRule}
         onDelete={setDeleting}
         onToggle={props.subject === 'user' ? toggleRule : undefined}
       />
+      {conflicts.length > 0 && (
+        <p role='alert' className='text-destructive text-sm break-all'>
+          {t(
+            'Disable either the family discount or the individual discount for {{models}}.',
+            { models: conflicts.join(', ') }
+          )}
+        </p>
+      )}
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(open) => {
@@ -452,15 +529,35 @@ function PricingDraft(props: {
         onOpenChange={(open) => {
           if (!open) setPendingRules(null)
         }}
-        title={t('Confirm changes')}
-        desc={t(
-          'No eligible channels for {{models}}. You can still save these rules.',
-          {
-            models: unavailablePricingScopes(savePreview.data?.preview).join(
-              ', '
-            ),
-          }
-        )}
+        title={switching ? t('Switch pricing mode?') : t('Confirm changes')}
+        desc={
+          <div className='flex flex-col gap-2'>
+            {switching && (
+              <p>
+                {discounts
+                  ? t(
+                      'Saving pauses all selected-channel rules and their routing restrictions. Only all-channel discounts will apply. You can switch back to restore the saved rules.'
+                    )
+                  : t(
+                      'Saving pauses discounts across all channels and restores the selected-channel rules and their routing restrictions.'
+                    )}
+              </p>
+            )}
+            {switching && pendingRules?.length === 0 && (
+              <p>
+                {t('This mode has no rules. All models will inherit pricing.')}
+              </p>
+            )}
+            {unavailable.length > 0 && (
+              <p className='max-h-40 overflow-auto break-all'>
+                {t(
+                  'No eligible channels for {{models}}. You can still save these rules.',
+                  { models: unavailable.join(', ') }
+                )}
+              </p>
+            )}
+          </div>
+        }
         handleConfirm={() => {
           if (pendingRules) save.mutate(pendingRules)
           setPendingRules(null)
@@ -475,10 +572,9 @@ function PricingDraft(props: {
       )}
       <Button
         disabled={
-          blocked ||
+          busy ||
           !dirty ||
-          save.isPending ||
-          savePreview.isPending ||
+          conflicts.length > 0 ||
           editing !== null ||
           (personal && !personalRule.isValid)
         }
@@ -490,7 +586,22 @@ function PricingDraft(props: {
       {personal && !dirty && save.isSuccess && (
         <p role='status'>{t('Saved successfully')}</p>
       )}
-      {editing && (
+      {editing && discounts && (
+        <DiscountDialog
+          rule={creating ? undefined : editing}
+          rules={items}
+          families={props.data.families ?? []}
+          models={models}
+          onDirtyChange={setModalDirty}
+          onClose={closeEditor}
+          onApply={(rules) => {
+            setItems(rules)
+            setFilter('')
+            closeEditor()
+          }}
+        />
+      )}
+      {editing && !discounts && (
         <PricingRuleDialog
           key={`${creating}:${editing.model}`}
           rule={editing}
@@ -500,18 +611,14 @@ function PricingDraft(props: {
           models={models}
           candidates={props.data.candidates}
           onDirtyChange={setModalDirty}
-          onClose={() => {
-            setEditing(null)
-            setModalDirty(false)
-          }}
+          onClose={closeEditor}
           onApply={(rule) => {
             setItems((old) =>
               old.some((r) => r.model === rule.model)
                 ? old.map((r) => (r.model === rule.model ? rule : r))
                 : [...old, rule]
             )
-            setEditing(null)
-            setModalDirty(false)
+            closeEditor()
           }}
         />
       )}
@@ -548,18 +655,27 @@ function PricingDraft(props: {
                 )}
               </div>
               <StaticDataTable
-                data={preview.data.rows}
+                data={
+                  discounts
+                    ? discountPreview(preview.data.rows)
+                    : preview.data.rows
+                }
                 getRowKey={(r) => `${r.model}:${r.channel_id}`}
                 emptyContent={t('No results')}
                 columns={[
                   { id: 'model', header: t('Model'), cell: (r) => r.model },
-                  {
-                    id: 'channel',
-                    header: t('Channel'),
-                    cell: (r) =>
-                      props.data.candidates.find((c) => c.id === r.channel_id)
-                        ?.name || `#${r.channel_id}`,
-                  },
+                  ...(!discounts
+                    ? [
+                        {
+                          id: 'channel',
+                          header: t('Channel'),
+                          cell: (r: { channel_id: number }) =>
+                            props.data.candidates.find(
+                              (c) => c.id === r.channel_id
+                            )?.name || `#${r.channel_id}`,
+                        },
+                      ]
+                    : []),
                   {
                     id: 'ratio',
                     header: t('Ratio'),

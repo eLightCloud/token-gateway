@@ -3123,10 +3123,10 @@
       }
     },
     "/api/channel/test": {
-      "get": {
+      "post": {
         "summary": "测试所有渠道",
         "deprecated": false,
-        "description": "👨‍💼 需要管理员权限（Admin）",
+        "description": "👨‍💼 需要管理员权限和渠道操作权限。手动发起的各渠道测试按平台定价从发起管理员余额扣费。",
         "tags": [
           "渠道管理"
         ],
@@ -3148,10 +3148,10 @@
       }
     },
     "/api/channel/test/{id}": {
-      "get": {
+      "post": {
         "summary": "测试指定渠道",
         "deprecated": false,
-        "description": "👨‍💼 需要管理员权限（Admin）",
+        "description": "👨‍💼 需要管理员权限和渠道操作权限。手动测试按平台定价从发起管理员余额扣费。",
         "tags": [
           "渠道管理"
         ],

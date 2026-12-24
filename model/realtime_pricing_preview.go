@@ -24,9 +24,15 @@ func RealtimePricingCandidates(tx *gorm.DB, operator int) ([]RealtimePricingCand
 		return nil, err
 	}
 	if actor.ResellerKind != "agent" {
-		var channels []RealtimePricingCandidate
-		err := tx.Model(&Channel{}).Select("id", "name", "status", "models").Order("id").Find(&channels).Error
-		return channels, err
+		var channels []Channel
+		if err := channelRoutingModelQuery(tx).Order("id").Find(&channels).Error; err != nil {
+			return nil, err
+		}
+		result := make([]RealtimePricingCandidate, 0, len(channels))
+		for _, ch := range channels {
+			result = append(result, RealtimePricingCandidate{ID: ch.Id, Name: ch.Name, Status: ch.Status, Models: strings.Join(ch.GetRoutingModels(), ",")})
+		}
+		return result, nil
 	}
 	var grants []ResellerModelConfig
 	if err := tx.Where("user_id = ? AND authorized = ?", operator, true).Find(&grants).Error; err != nil {
@@ -79,12 +85,17 @@ type RealtimePricingPreview struct {
 }
 
 func PreviewRealtimePricing(operator int, subject string, id int, items []RealtimePricingItem, userGroups func(string) []string) (*RealtimePricingPreview, error) {
+	return PreviewRealtimePricingDraft(operator, subject, id, RealtimePricingInput{Items: items}, userGroups)
+}
+
+func PreviewRealtimePricingDraft(operator int, subject string, id int, input RealtimePricingInput, userGroups func(string) []string) (*RealtimePricingPreview, error) {
+	items := input.Items
 	if len(items) > 10000 {
 		return nil, ErrResellerInvalid
 	}
 	seen := map[string]bool{}
 	for _, item := range items {
-		if _, err := ParseRealtimePricingRatio(item.Ratio); err != nil || item.Model == "" || seen[item.Model] || len(item.ChannelIDs) == 0 || (subject != "user" && item.Disabled) {
+		if _, err := ParseRealtimePricingRatio(item.Ratio); err != nil || item.Model == "" || len(item.Model) > 512 || seen[item.Model] || len(item.ChannelIDs) > 10000 || (subject != "user" && item.Disabled) {
 			return nil, ErrResellerInvalid
 		}
 		seen[item.Model] = true
@@ -132,11 +143,14 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 		}
 		result.UserRevision = personal.Revision
 		result.OrganizationRevision = organization.Revision
+		target := organization
 		if subject == "user" {
-			personal.Items = items
-		} else {
-			organization.Items = items
+			target = personal
 		}
+		if err := input.validateMode(tx, subject, id, target.Mode); err != nil {
+			return err
+		}
+		target.Mode, target.Items = input.Mode, input.Items
 		candidates, err := RealtimePricingCandidates(tx, operator)
 		if err != nil {
 			return err
@@ -160,8 +174,9 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 			return err
 		}
 		blocked := make(map[string]bool)
-		for _, config := range []*RealtimePricingConfig{personal, organization} {
-			for _, item := range config.Items {
+		organizationModels := organization.previewModels(candidates)
+		for _, rules := range [][]RealtimePricingItem{personal.previewModels(candidates), organizationModels} {
+			for _, item := range rules {
 				if !item.Disabled {
 					blocked[item.Model] = true
 				}
@@ -189,7 +204,7 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 			}
 		}
 		for _, ch := range candidates {
-			for _, name := range strings.Split(ch.Models, ",") {
+			for name := range strings.SplitSeq(ch.Models, ",") {
 				if name == "" {
 					continue
 				}
@@ -209,7 +224,7 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 					if err != nil {
 						return err
 					}
-					if rule.Model != "" && !slices.Contains(rule.ChannelIDs, ch.ID) {
+					if rule.Model != "" && rule.Scope == "" && !slices.Contains(rule.ChannelIDs, ch.ID) {
 						continue
 					}
 				}
@@ -228,7 +243,7 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 		}
 		slices.Sort(result.UnavailableModels)
 		if subject == "organization" {
-			result.GroupStatus, err = organizationPricingGroupStatus(tx, items, candidates)
+			result.GroupStatus, err = organizationPricingGroupStatus(tx, organizationModels, candidates)
 		}
 		return err
 	}, options)

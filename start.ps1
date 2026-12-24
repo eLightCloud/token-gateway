@@ -41,6 +41,7 @@ if ($Help) {
 $ErrorActionPreference = 'Stop'
 $backend = $null
 $frontend = $null
+$wslSession = $null
 
 # Windows PowerShell jobs own their native process trees, including the
 # server spawned by go run and the dev server spawned by bun.
@@ -135,7 +136,9 @@ try {
         PORT = "$BackendPort"
     }
     if ($Wsl) {
-        $backendEnv += & (Join-Path $PSScriptRoot 'scripts\local-wsl-postgres.ps1') -Distribution $WslDistribution
+        $wslProfile = Join-Path $PSScriptRoot 'scripts\local-wsl-postgres.ps1'
+        $backendEnv += & $wslProfile -Distribution $WslDistribution
+        $wslSession = Start-Job -FilePath (Join-Path $PSScriptRoot 'scripts\local-wsl-session.ps1') -ArgumentList $WslDistribution, $wslProfile
         $backendEnv += @{
             LOG_SQL_DSN = ''
             REDIS_CONN_STRING = ''
@@ -191,11 +194,15 @@ try {
     Write-Host "[start] Frontend http://localhost:$FrontendPort | Backend http://localhost:$BackendPort | Ctrl+C to stop"
     do {
         Receive-Job $backend, $frontend
+        if ($null -ne $wslSession) {
+            Receive-Job $wslSession
+            if ($wslSession.State -ne 'Running') { throw 'Local WSL database session exited.' }
+        }
         Start-Sleep -Milliseconds 500
     } while ($backend.State -eq 'Running' -and $frontend.State -eq 'Running')
     Receive-Job $backend, $frontend
 } finally {
-    foreach ($job in @($frontend, $backend)) {
+    foreach ($job in @($frontend, $backend, $wslSession)) {
         if ($null -ne $job) { Remove-Job $job -Force }
     }
     Pop-Location

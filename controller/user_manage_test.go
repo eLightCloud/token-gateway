@@ -1399,7 +1399,7 @@ func TestRealtimePricingManagementAPI(t *testing.T) {
 	require.NoError(t, db.Create(&admin).Error)
 	org := model.Organization{Name: "rt-api-org", Status: model.OrganizationStatusEnabled}
 	require.NoError(t, db.Create(&org).Error)
-	channel := model.Channel{Name: "rt-api-channel", Models: "A", Group: "default", Status: common.ChannelStatusEnabled, Key: "synthetic-private-channel-key"}
+	channel := model.Channel{Name: "rt-api-channel", Models: "A,gpt-5,openai/GPT-6,proxy-gpt", Group: "default", Status: common.ChannelStatusEnabled, Key: "synthetic-private-channel-key"}
 	require.NoError(t, db.Create(&channel).Error)
 	require.NoError(t, channel.AddAbilities(db))
 	require.NoError(t, db.Create(&model.RealtimePricingState{ID: 1, Phase: "active"}).Error)
@@ -1439,7 +1439,11 @@ func TestRealtimePricingManagementAPI(t *testing.T) {
 	fetched = request("GET", "")
 	var response struct {
 		Data struct {
-			History []struct {
+			Families []model.RealtimePricingFamily `json:"families"`
+			Config   model.RealtimePricingConfig   `json:"config"`
+			History  []struct {
+				Mode          string                      `json:"mode"`
+				PreviousMode  string                      `json:"previous_mode"`
 				Items         []model.RealtimePricingItem `json:"items"`
 				PreviousItems []model.RealtimePricingItem `json:"previous_items"`
 				OperatorName  string                      `json:"operator_name"`
@@ -1454,11 +1458,26 @@ func TestRealtimePricingManagementAPI(t *testing.T) {
 	assert.Equal(t, "1.5", latest.Items[0].Ratio)
 	assert.Equal(t, "0.8", latest.PreviousItems[0].Ratio)
 	assert.Equal(t, root.Username, latest.OperatorName)
+	assert.Contains(t, response.Data.Families, model.RealtimePricingFamily{Key: "gpt", Models: []string{"gpt-5", "openai/GPT-6"}})
+	const familyDraft = `{"expected_revision":2,"mode":"discounts","items":[{"scope":"family","model":"gpt","ratio":"0.72"}]}`
+	saved = request("PUT", familyDraft)
+	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+	fetched = request("GET", "")
+	response.Data.History = nil
+	response.Data.Config = model.RealtimePricingConfig{}
+	require.NoError(t, common.Unmarshal(fetched.Body.Bytes(), &response))
+	assert.Equal(t, "discounts", response.Data.Config.Mode)
+	assert.Equal(t, latest.Items, response.Data.Config.InactiveItems)
+	require.Len(t, response.Data.Config.Items, 1)
+	assert.Equal(t, []int{}, response.Data.Config.Items[0].ChannelIDs)
+	require.Len(t, response.Data.History, 3)
+	assert.Equal(t, "discounts", response.Data.History[0].Mode)
+	assert.Equal(t, "channels", response.Data.History[0].PreviousMode)
 	path += "/preview"
 	operator = admin.Id
 	assert.Equal(t, http.StatusForbidden, request("POST", `{"items":[]}`).Code)
 	operator = root.Id
-	preview := request("POST", fmt.Sprintf(`{"items":[{"model":"A","ratio":"0.7","channel_ids":[%d]}]}`, channel.Id))
+	preview := request("POST", fmt.Sprintf(`{"mode":"channels","items":[{"model":"A","ratio":"0.7","channel_ids":[%d]}]}`, channel.Id))
 	require.Equal(t, http.StatusOK, preview.Code, preview.Body.String())
 	assert.Contains(t, preview.Body.String(), `"source":"organization"`)
 	assert.Contains(t, preview.Body.String(), `"ratio":"0.7"`)

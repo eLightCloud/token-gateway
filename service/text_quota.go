@@ -533,6 +533,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	}
 
+	if relayInfo.IsChannelTest {
+		other.SetPublic("channel_test", true)
+	}
 	attachQuotaSaturation(ctx, relayInfo, other)
 
 	if err := SettleBillingAndRecordConsumeLog(ctx, relayInfo, summary.Quota, model.RecordConsumeLogParams{

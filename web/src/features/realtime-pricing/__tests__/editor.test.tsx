@@ -326,6 +326,259 @@ it('opens pricing from the Users list, matches model prefixes and keeps saved ru
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
 })
 
+it('keeps the saved personal mode when a switch is dismissed without any edits', async () => {
+  mountWorkspace('user', { families: [] })
+  const put = vi.spyOn(api, 'put')
+  const selected = await screen.findByRole('radio', {
+    name: 'Selected channels',
+  })
+  const all = screen.getByRole('radio', { name: 'All channels' })
+  await userEvent.click(selected)
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  await userEvent.click(all)
+  const dialog = await screen.findByRole('alertdialog', {
+    name: 'Switch to all channels?',
+  })
+  expect(dialog).toHaveTextContent(/Only one pricing mode/)
+  expect(dialog).not.toHaveTextContent(/discards unsaved changes/)
+  expect(selected).toBeChecked()
+  expect(all).not.toBeChecked()
+  await userEvent.keyboard('{Escape}')
+  expect(selected).toBeChecked()
+  expect(screen.getByText('B #1')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  expect(put).not.toHaveBeenCalled()
+})
+
+it('previews matched models and saves a personal family and an exact model without channel bindings', async () => {
+  const { post, workspace } = mountWorkspace('user', {
+    candidates: [
+      ...candidates,
+      { id: 4, name: 'Main', status: 1, models: 'gpt-5,proxy-gpt' },
+      { id: 5, name: 'Backup', status: 1, models: 'gpt-5,openai/gpt-5-mini' },
+    ],
+    families: [{ key: 'gpt', models: ['gpt-5', 'openai/gpt-5-mini'] }],
+  })
+  const items = [
+    { scope: 'family', model: 'gpt', ratio: '0.8', channel_ids: [] },
+    { scope: 'model', model: 'other', ratio: '0.8', channel_ids: [] },
+  ]
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        revision: 8,
+        mode: 'discounts',
+        items,
+        inactive_items: workspace.config.items,
+      },
+    },
+  })
+  await userEvent.click(
+    await screen.findByRole('radio', { name: 'All channels' })
+  )
+  const switchMode = await screen.findByRole('alertdialog', {
+    name: 'Switch to all channels?',
+  })
+  await userEvent.click(
+    within(switchMode).getByRole('button', { name: 'Confirm switch' })
+  )
+  expect(screen.getByRole('radio', { name: 'All channels' })).toBeChecked()
+  expect(put).not.toHaveBeenCalled()
+  expect(screen.queryByText('B #1')).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Batch discounts' }))
+  const dialog = within(screen.getByRole('dialog'))
+  const apply = dialog.getByRole('button', { name: 'Apply to draft' })
+  expect(apply).toBeDisabled()
+  expect(
+    dialog.queryByRole('combobox', { name: 'Applicable channels' })
+  ).not.toBeInTheDocument()
+  await userEvent.click(
+    dialog.getByRole('combobox', { name: 'Select model families' })
+  )
+  await userEvent.click(await screen.findByRole('option', { name: 'GPT' }))
+  await userEvent.tab()
+  expect(dialog.getByText(/openai\/gpt-5-mini/)).toBeVisible()
+  expect(dialog.getByText(/chatgpt-\*/)).toBeVisible()
+  expect(dialog.queryByText(/proxy-gpt/)).not.toBeInTheDocument()
+  await userEvent.click(dialog.getByRole('combobox', { name: 'Select models' }))
+  await userEvent.click(await screen.findByRole('option', { name: 'other' }))
+  await userEvent.tab()
+  const ratio = dialog.getByRole('textbox', { name: 'Ratio' })
+  await userEvent.type(ratio, '0.001')
+  expect(ratio).toHaveAttribute('aria-invalid', 'true')
+  expect(apply).toBeDisabled()
+  await userEvent.clear(ratio)
+  await userEvent.type(ratio, '0.8')
+  await userEvent.click(apply)
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Switch pricing mode?',
+  })
+  expect(post).toHaveBeenCalledWith('/api/realtime-pricing/user/2/preview', {
+    mode: 'discounts',
+    items,
+  })
+  expect(put).not.toHaveBeenCalled()
+  await userEvent.click(
+    within(confirm).getByRole('button', { name: 'Continue' })
+  )
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/realtime-pricing/user/2', {
+      expected_revision: 7,
+      mode: 'discounts',
+      items,
+    })
+  )
+})
+
+it('restores the saved organization channel rules only after confirming the switch back', async () => {
+  const channels = [{ model: 'A', ratio: '0.9', channel_ids: [2] }]
+  const { post, workspace } = mountWorkspace('organization', {
+    families: [],
+    config: {
+      mode: 'discounts',
+      revision: 7,
+      items: [{ scope: 'model', model: 'A', ratio: '0.8', channel_ids: [] }],
+      inactive_items: channels,
+    },
+  })
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        revision: 8,
+        mode: 'channels',
+        items: channels,
+        inactive_items: workspace.config.items,
+      },
+    },
+  })
+  expect(
+    await screen.findByRole('radio', { name: 'All channels' })
+  ).toBeChecked()
+  await userEvent.click(
+    screen.getByRole('radio', { name: 'Selected channels' })
+  )
+  const switchMode = await screen.findByRole('alertdialog', {
+    name: 'Switch to selected channels?',
+  })
+  expect(screen.queryByText('C #2')).not.toBeInTheDocument()
+  await userEvent.click(
+    within(switchMode).getByRole('button', { name: 'Confirm switch' })
+  )
+  expect(put).not.toHaveBeenCalled()
+  expect(screen.getByRole('radio', { name: 'Selected channels' })).toBeChecked()
+  expect(screen.getByText('C #2')).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Batch discounts' })
+  ).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  const confirmation = await screen.findByRole('alertdialog', {
+    name: 'Switch pricing mode?',
+  })
+  expect(post).toHaveBeenCalledWith(
+    '/api/realtime-pricing/organization/2/preview',
+    {
+      mode: 'channels',
+      items: channels,
+    }
+  )
+  expect(put).not.toHaveBeenCalled()
+  await userEvent.click(
+    within(confirmation).getByRole('button', { name: 'Continue' })
+  )
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/realtime-pricing/organization/2', {
+      expected_revision: 7,
+      mode: 'channels',
+      items: channels,
+    })
+  )
+})
+
+it('requires confirmation before a family replaces an overlapping exact discount', async () => {
+  const { post } = mountWorkspace('user', {
+    families: [{ key: 'gpt', models: ['gpt-5'] }],
+    candidates: [{ id: 1, name: 'Main', status: 1, models: 'gpt-5' }],
+    config: {
+      mode: 'discounts',
+      revision: 7,
+      items: [
+        { scope: 'model', model: 'gpt-5', ratio: '0.8', channel_ids: [] },
+      ],
+    },
+  })
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Batch discounts' })
+  )
+  const dialog = within(screen.getByRole('dialog'))
+  await userEvent.click(
+    dialog.getByRole('combobox', { name: 'Select model families' })
+  )
+  await userEvent.click(await screen.findByRole('option', { name: 'GPT' }))
+  await userEvent.tab()
+  await userEvent.type(dialog.getByRole('textbox', { name: 'Ratio' }), '0.7')
+  await userEvent.click(dialog.getByRole('button', { name: 'Apply to draft' }))
+  const confirmation = await screen.findByRole('alertdialog', {
+    name: 'Replace matching rules?',
+  })
+  expect(confirmation).toHaveTextContent('gpt-5')
+  await userEvent.click(
+    within(confirmation).getByRole('button', { name: 'Continue' })
+  )
+  expect(await screen.findByText('0.7× · 30% discount')).toBeVisible()
+  expect(screen.queryByText('0.8× · 20% discount')).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('keeps an unsaved family rate when switching is cancelled and identifies the earlier mode in history', async () => {
+  const family = {
+    scope: 'family' as const,
+    model: 'gpt',
+    ratio: '0.8',
+    channel_ids: [],
+  }
+  mountWorkspace('user', {
+    families: [{ key: 'gpt', models: ['gpt-5'] }],
+    config: { mode: 'discounts', revision: 7, items: [family] },
+    history: [
+      {
+        id: 1,
+        operator_id: 1,
+        created_at: 1,
+        revision: 7,
+        mode: 'discounts',
+        previous_mode: 'channels',
+        items: [family],
+        previous_items: [{ model: 'A', ratio: '1', channel_ids: [1] }],
+      },
+    ],
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  const ratio = screen.getByRole('textbox', { name: 'Ratio' })
+  await userEvent.clear(ratio)
+  await userEvent.type(ratio, '0.9')
+  await userEvent.click(screen.getByRole('button', { name: 'Apply to draft' }))
+  await userEvent.click(
+    screen.getByRole('radio', { name: 'Selected channels' })
+  )
+  const discard = await screen.findByRole('alertdialog', {
+    name: 'Switch to selected channels?',
+  })
+  expect(discard).toHaveTextContent(/discards unsaved changes/)
+  await userEvent.click(within(discard).getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByRole('radio', { name: 'All channels' })).toBeChecked()
+  expect(screen.getByText('0.9× · 10% discount')).toBeVisible()
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Configuration history' })
+  )
+  const entry = within(screen.getByRole('article'))
+  expect(entry.getByText(/Selected channels → All channels/)).toBeVisible()
+  expect(entry.getByText(/GPT family/)).toBeVisible()
+  expect(entry.queryByText(/Channels removed/)).not.toBeInTheDocument()
+})
+
 it('searches organization channels by name and applies the selection and ratio', async () => {
   const apply = vi.fn()
   render(

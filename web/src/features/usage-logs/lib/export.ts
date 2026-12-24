@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { formatChannelTestCharge } from '@/lib/billing-amount'
 import { getCurrencyLabel } from '@/lib/currency'
 import { formatTimestampToDate } from '@/lib/format'
 
@@ -74,9 +75,21 @@ export function getLogCsvRow(
 ): string[] {
   const other = parseLogOther(log.other ?? '')
   const unit = getCurrencyLabel()
-  const amountUnit = unit === 'Tokens' ? t('Billing quota') : unit
   const usage = isDisplayableLogType(log.type)
   const stage = usageStageLabel(other)
+  const details = stage
+    ? t(stage)
+    : (renderLogContent(other, t) ?? log.content ?? '')
+  const channelTest = getLogTypeConfig(log.type, other).channelTest
+  let amount = ''
+  let amountUnit = unit === 'Tokens' ? t('Billing quota') : unit
+  if (channelTest) {
+    const charge = formatChannelTestCharge(log.quota, 'en-US', false)
+    amount = charge ?? String(log.quota)
+    if (charge == null) amountUnit = t('Billing quota')
+  } else if (usage) {
+    amount = formatUsageRowQuota(loggedChargeQuota(log), other, 'en-US', false)
+  }
   const showTokens = usage && other?.seedance_usage_stage !== 'enhancement'
   const withHistoricalAmount =
     log.type === LOG_TYPE_ENUM.CONSUME || log.type === LOG_TYPE_ENUM.REFUND
@@ -106,14 +119,7 @@ export function getLogCsvRow(
     showTokens ? String(log.completion_tokens ?? 0) : '',
     showTokens ? String(other?.cache_tokens ?? 0) : '',
     showTokens ? String(cacheWrite) : '',
-    usage
-      ? formatUsageRowQuota(
-          loggedChargeQuota(log),
-          other,
-          'en-US',
-          false
-        ).replaceAll(',', '')
-      : '',
+    amount.replaceAll(',', ''),
     usage ? amountUnit : '',
     isTimingLogType(log.type) ? `${log.use_time ?? 0}s` : '',
     log.ip ?? '',
@@ -122,7 +128,9 @@ export function getLogCsvRow(
     withHistoricalAmount && !hasHistoricalAmount
       ? t('Historical exchange rate unavailable')
       : '',
-    stage ? t(stage) : (renderLogContent(other, t) ?? log.content ?? ''),
+    channelTest
+      ? [t('Channel test'), details].filter(Boolean).join(' · ')
+      : details,
   ]
 }
 

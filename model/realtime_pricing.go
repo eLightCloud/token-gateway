@@ -20,12 +20,14 @@ const RealtimePricingVersion = 2
 
 // A configuration head survives deletion of its last rule.
 type RealtimePricingHead struct {
+	Mode      string `gorm:"size:16" json:"mode"`
 	Subject   string `gorm:"size:16;primaryKey" json:"subject"`
 	SubjectID int    `gorm:"primaryKey;autoIncrement:false" json:"subject_id"`
 	Revision  int64  `json:"revision"`
 }
 
 type RealtimePricingRule struct {
+	Scope     string `gorm:"size:16"`
 	ID        int64  `gorm:"primaryKey"`
 	Subject   string `gorm:"size:16;uniqueIndex:realtime_rule_key"`
 	SubjectID int    `gorm:"uniqueIndex:realtime_rule_key"`
@@ -37,6 +39,7 @@ type RealtimePricingRule struct {
 }
 
 type RealtimePricingHistory struct {
+	Mode       string `gorm:"size:16" json:"mode,omitempty"`
 	ID         int64  `gorm:"primaryKey" json:"id"`
 	Subject    string `gorm:"size:16;uniqueIndex:realtime_history_key" json:"-"`
 	SubjectID  int    `gorm:"uniqueIndex:realtime_history_key" json:"-"`
@@ -54,16 +57,20 @@ type RealtimePricingState struct {
 }
 
 type RealtimePricingItem struct {
+	Scope      string `json:"scope,omitempty"`
 	Model      string `json:"model"`
 	Ratio      string `json:"ratio"`
 	ChannelIDs []int  `json:"channel_ids"`
 	Disabled   bool   `json:"disabled,omitempty"`
 }
 type RealtimePricingConfig struct {
-	Revision int64                 `json:"revision"`
-	Items    []RealtimePricingItem `json:"items"`
+	Mode          string                `json:"mode"`
+	InactiveItems []RealtimePricingItem `json:"inactive_items,omitempty"`
+	Revision      int64                 `json:"revision"`
+	Items         []RealtimePricingItem `json:"items"`
 }
 type RealtimePricingInput struct {
+	Mode             string                `json:"mode,omitempty"`
 	ExpectedRevision int64                 `json:"expected_revision"`
 	Items            []RealtimePricingItem `json:"items"`
 }
@@ -119,14 +126,16 @@ func ReadRealtimePricing(tx *gorm.DB, subject string, id int, modelNames ...stri
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
+	if head.Mode == "" {
+		head.Mode = PricingModeChannels
+	}
+	if head.Mode != PricingModeChannels && head.Mode != PricingModeDiscounts {
+		return nil, ErrResellerDataCorrupt
+	}
 	var rows []RealtimePricingRule
 	query := tx.Where("subject = ? AND subject_id = ?", subject, id)
 	if len(modelNames) > 0 {
-		keys := make([]string, 0, len(modelNames))
-		for _, name := range modelNames {
-			keys = append(keys, fmt.Sprintf("%x", sha256.Sum256([]byte(name))))
-		}
-		query = query.Where("model_key IN ?", keys)
+		query = query.Where("model_key IN ?", realtimeLookupKeys(head.Mode, modelNames))
 	}
 	if err := query.Order("id").Find(&rows).Error; err != nil {
 		return nil, err
@@ -134,10 +143,10 @@ func ReadRealtimePricing(tx *gorm.DB, subject string, id int, modelNames ...stri
 	if len(rows) > 0 && head.Revision <= 0 {
 		return nil, ErrResellerDataCorrupt
 	}
-	result := &RealtimePricingConfig{Revision: head.Revision, Items: []RealtimePricingItem{}}
+	result := &RealtimePricingConfig{Mode: head.Mode, Revision: head.Revision, Items: []RealtimePricingItem{}}
 	for _, row := range rows {
 		var ids []int
-		if row.ModelKey != fmt.Sprintf("%x", sha256.Sum256([]byte(row.Model))) || common.UnmarshalJsonStr(row.Channels, &ids) != nil || len(ids) == 0 {
+		if row.ModelKey != realtimeRuleKey(row.Scope, row.Model) || common.UnmarshalJsonStr(row.Channels, &ids) != nil || ids == nil {
 			return nil, ErrResellerDataCorrupt
 		}
 		if _, _, err := RealtimeCustomerQuota(0, row.Ratio, RealtimePricingVersion); err != nil {
@@ -150,7 +159,16 @@ func ReadRealtimePricing(tx *gorm.DB, subject string, id int, modelNames ...stri
 			}
 			seen[channelID] = true
 		}
-		result.Items = append(result.Items, RealtimePricingItem{Model: row.Model, Ratio: formatPersonalRatio(row.Ratio), ChannelIDs: ids, Disabled: row.Disabled})
+		item := RealtimePricingItem{Scope: row.Scope, Model: row.Model, Ratio: formatPersonalRatio(row.Ratio), ChannelIDs: ids, Disabled: row.Disabled}
+		mode := item.pricingMode()
+		if mode == "" {
+			return nil, ErrResellerDataCorrupt
+		}
+		if mode == head.Mode {
+			result.Items = append(result.Items, item)
+		} else {
+			result.InactiveItems = append(result.InactiveItems, item)
+		}
 	}
 	return result, nil
 }
@@ -186,10 +204,13 @@ func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, in
 	if previous.Revision != input.ExpectedRevision {
 		return nil, &ResellerRevisionConflictError{Revision: previous.Revision}
 	}
+	if err := input.validateMode(tx, subject, id, previous.Mode); err != nil {
+		return nil, err
+	}
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&RealtimePricingHead{Subject: subject, SubjectID: id}).Error; err != nil {
 		return nil, err
 	}
-	if customerChannels != nil && sameCustomerPricingRules(previous.Items, input.Items) {
+	if customerChannels != nil && previous.Mode == input.Mode && sameCustomerPricingRules(previous.Items, input.Items) {
 		// Serialize an authorization-only save with independent pricing writers as well.
 		var head RealtimePricingHead
 		if err := lockForUpdate(tx).First(&head, "subject = ? AND subject_id = ?", subject, id).Error; err != nil {
@@ -200,7 +221,8 @@ func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, in
 		}
 		return previous, nil
 	}
-	updated := tx.Model(&RealtimePricingHead{}).Where("subject = ? AND subject_id = ? AND revision = ?", subject, id, input.ExpectedRevision).Update("revision", gorm.Expr("revision + 1"))
+	updated := tx.Model(&RealtimePricingHead{}).Where("subject = ? AND subject_id = ? AND revision = ?", subject, id, input.ExpectedRevision).
+		Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "mode": input.Mode})
 	if updated.Error != nil {
 		return nil, updated.Error
 	}
@@ -211,8 +233,15 @@ func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, in
 		}
 		return nil, &ResellerRevisionConflictError{Revision: current.Revision}
 	}
+	priorRules, inactive := previous.Items, previous.InactiveItems
+	if input.Mode != previous.Mode {
+		priorRules, inactive = inactive, priorRules
+	}
 	prior := map[string]map[int]bool{}
-	for _, item := range previous.Items {
+	for _, item := range priorRules {
+		if item.Scope == pricingScopeFamily {
+			continue
+		}
 		prior[item.Model] = map[int]bool{}
 		for _, channel := range item.ChannelIDs {
 			prior[item.Model][channel] = true
@@ -239,11 +268,14 @@ func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, in
 	items := make([]RealtimePricingItem, 0, len(input.Items))
 	for _, item := range input.Items {
 		ratio, err := ParseRealtimePricingRatio(item.Ratio)
-		if err != nil || item.Model == "" || len(item.Model) > 512 || len(item.ChannelIDs) == 0 || len(item.ChannelIDs) > 10000 || seen[item.Model] || (subject != "user" && item.Disabled) {
+		if err != nil || item.Model == "" || len(item.Model) > 512 || len(item.ChannelIDs) > 10000 || seen[item.Model] || (subject != "user" && item.Disabled) {
 			return nil, ErrResellerInvalid
 		}
+		if item.Scope == pricingScopeModel && allowed[item.Model] == nil && prior[item.Model] == nil {
+			return nil, ErrResellerForbidden
+		}
 		seen[item.Model] = true
-		ids := slices.Clone(item.ChannelIDs)
+		ids := append([]int{}, item.ChannelIDs...)
 		slices.Sort(ids)
 		for i, channelID := range ids {
 			if channelID <= 0 || i > 0 && ids[i-1] == channelID {
@@ -257,15 +289,21 @@ func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, in
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, RealtimePricingItem{Model: item.Model, Ratio: formatPersonalRatio(ratio), ChannelIDs: ids, Disabled: item.Disabled})
-		rows = append(rows, RealtimePricingRule{Subject: subject, SubjectID: id, ModelKey: fmt.Sprintf("%x", sha256.Sum256([]byte(item.Model))), Model: item.Model, Ratio: ratio, Channels: string(encoded), Disabled: item.Disabled})
+		items = append(items, RealtimePricingItem{Scope: item.Scope, Model: item.Model, Ratio: formatPersonalRatio(ratio), ChannelIDs: ids, Disabled: item.Disabled})
+		rows = append(rows, RealtimePricingRule{Subject: subject, SubjectID: id, Scope: item.Scope, ModelKey: realtimeRuleKey(item.Scope, item.Model), Model: item.Model, Ratio: ratio, Channels: string(encoded), Disabled: item.Disabled})
 	}
 	if subject == "user" {
-		if err := validateResellerRealtimePromotions(tx, id, items, previous.Items); err != nil {
+		if err := validateResellerRealtimePromotions(tx, id, items, priorRules); err != nil {
 			return nil, err
 		}
 	}
-	if err := tx.Where("subject = ? AND subject_id = ?", subject, id).Delete(&RealtimePricingRule{}).Error; err != nil {
+	replaced := tx.Where("subject = ? AND subject_id = ?", subject, id)
+	if input.Mode == PricingModeDiscounts {
+		replaced = replaced.Where("scope IN ?", []string{pricingScopeFamily, pricingScopeModel})
+	} else {
+		replaced = replaced.Where("scope IS NULL OR scope = ?", "")
+	}
+	if err := replaced.Delete(&RealtimePricingRule{}).Error; err != nil {
 		return nil, err
 	}
 	if len(rows) > 0 {
@@ -280,8 +318,8 @@ func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, in
 	if len(encoded) > 65535 {
 		return nil, ErrResellerInvalid
 	}
-	result := &RealtimePricingConfig{Revision: input.ExpectedRevision + 1, Items: items}
-	if err := tx.Create(&RealtimePricingHistory{Subject: subject, SubjectID: id, Revision: result.Revision, OperatorID: operator, Snapshot: string(encoded), CreatedAt: common.GetTimestamp()}).Error; err != nil {
+	result := &RealtimePricingConfig{Mode: input.Mode, InactiveItems: inactive, Revision: input.ExpectedRevision + 1, Items: items}
+	if err := tx.Create(&RealtimePricingHistory{Subject: subject, SubjectID: id, Mode: input.Mode, Revision: result.Revision, OperatorID: operator, Snapshot: string(encoded), CreatedAt: common.GetTimestamp()}).Error; err != nil {
 		return nil, err
 	}
 	return result, nil

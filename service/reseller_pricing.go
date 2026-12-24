@@ -91,7 +91,7 @@ func personalBillingFact(info *relaycommon.RelayInfo, base int, kind, operation 
 	if snapshot == nil {
 		return nil, nil
 	}
-	price, ok := snapshot.Channels[info.ChannelId]
+	price, ok := snapshot.PriceForChannel(info.ChannelId)
 	if !ok {
 		if snapshot.RestrictsChannels() {
 			return nil, model.ErrResellerForbidden

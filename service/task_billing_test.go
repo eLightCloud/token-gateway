@@ -2824,12 +2824,15 @@ func personalFundingFixtureWithEstimate(t *testing.T, estimate *model.SeedanceDu
 
 func TestRealtimePricingFunding(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		ratio   int64
-		trusted bool
-		want    int
+		name        string
+		ratio       int64
+		trusted     bool
+		want        int
+		allChannels bool
 	}{
-		{"discount", 800000, false, 80}, {"explicit base", 1000000, false, 100}, {"markup", 5000000, false, 500}, {"trusted", 800000, true, 80},
+		{"discount", 800000, false, 80, false}, {"explicit base", 1000000, false, 100, false},
+		{"markup", 5000000, false, 500, false}, {"trusted", 800000, true, 80, false},
+		{"all eligible channels", 720000, false, 72, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
@@ -2838,6 +2841,12 @@ func TestRealtimePricingFunding(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 			info := &relaycommon.RelayInfo{RequestId: "realtime-funding-" + tc.name, UserId: 981, IsPlayground: true, TokenUnlimited: true, OriginModelName: "realtime-model", UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, PersonalPricing: &types.PersonalPricingSnapshot{UserID: 981, Model: "realtime-model", Realtime: &types.RealtimePricingContext{Version: model.RealtimePricingVersion}, Channels: map[int]types.PersonalChannelPrice{982: {CustomerRatio: tc.ratio, AgentRatio: model.ResellerRatioScale, Source: "organization", Revision: 3}}}, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 982}}
+			if tc.allChannels {
+				price := info.PersonalPricing.Channels[982]
+				info.PersonalPricing.AllChannels = &price
+				info.PersonalPricing.Channels = nil
+				seedChannel(t, 983)
+			}
 			if !tc.trusted {
 				info.ForcePreConsume = true
 			}
@@ -2847,8 +2856,22 @@ func TestRealtimePricingFunding(t *testing.T) {
 			} else {
 				assert.Equal(t, tc.want, info.FinalPreConsumedQuota)
 			}
-			require.NoError(t, SettleBillingAndRecordConsumeLog(ctx, info, 100, model.RecordConsumeLogParams{ChannelId: 982, ModelName: info.OriginModelName, Other: model.NewLogOther()}, true))
+			if tc.allChannels {
+				info.ChannelId = 983
+				info.PriceData.QuotaToPreConsume = 100
+				require.Nil(t, PreparePersonalChannelBilling(ctx, info))
+				assert.Equal(t, tc.want, info.FinalPreConsumedQuota)
+			}
+			require.NoError(t, SettleBillingAndRecordConsumeLog(ctx, info, 100, model.RecordConsumeLogParams{ChannelId: info.ChannelId, ModelName: info.OriginModelName, Other: model.NewLogOther()}, true))
 			assert.EqualValues(t, 10000000-tc.want, getUserQuota(t, 981))
+			if tc.allChannels {
+				log := getLastLog(t)
+				require.NotNil(t, log)
+				other := decodeLogOther(t, log)
+				assert.Equal(t, 0.72, other["personal_ratio"])
+				assert.Equal(t, "organization", other["pricing_source"])
+				assert.EqualValues(t, 3, other["pricing_revision"])
+			}
 			require.NoError(t, RefundPersonalRequestToBase(ctx, info.RequestId, "full", 0))
 			require.NoError(t, RefundPersonalRequestToBase(ctx, info.RequestId, "full", 0))
 			assert.EqualValues(t, 10000000, getUserQuota(t, 981))

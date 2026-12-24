@@ -78,18 +78,25 @@ function DetailPreview(props: {
   other: LogOtherData
   isAdmin: boolean
   type?: number
+  includeSummary?: boolean
 }) {
   const table = useReactTable({
     data: [makeLog(props.other, props.type)],
     columns: useCommonLogsColumns(props.isAdmin, false),
     getCoreRowModel: getCoreRowModel(),
   })
-  const cell = table
+  const columns = props.includeSummary
+    ? ['created_at', 'quota', 'content']
+    : ['content']
+  return table
     .getRowModel()
     .rows[0].getAllCells()
-    .find((item) => item.column.id === 'content')
-  if (!cell) throw new Error('The log must have a content column')
-  return flexRender(cell.column.columnDef.cell, cell.getContext())
+    .filter((cell) => columns.includes(cell.column.id))
+    .map((cell) => (
+      <div key={cell.id}>
+        {flexRender(cell.column.columnDef.cell, cell.getContext())}
+      </div>
+    ))
 }
 const plugin = {
   key: 'incho',
@@ -146,6 +153,35 @@ test('shows the reason in details when a historical charge cannot be split', asy
   expect(await screen.findByRole('dialog')).toBeVisible()
   expect(screen.getByText('Original model price unavailable')).toBeVisible()
   expect(screen.getByText('order-pending')).toBeVisible()
+})
+
+test('shows a small channel test charge consistently in the desktop list and details', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaPerUnit: 1e13 },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <DetailPreview
+          isAdmin
+          includeSummary
+          other={{
+            channel_test: true,
+            billing_source: 'wallet',
+            model_ratio: 1,
+          }}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  expect(screen.getByText('Consume')).toBeVisible()
+  expect(screen.getByText('Channel test')).toBeVisible()
+  expect(screen.getByText('$0.0000000005')).toBeVisible()
+  expect(screen.getByText('5,000 quota')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: /Standard/ }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('$0.0000000005')).toBeVisible()
+  expect(dialog.getByText('5,000 quota')).toBeVisible()
 })
 
 test('keeps log details open when the parent refreshes with unchanged data', async () => {

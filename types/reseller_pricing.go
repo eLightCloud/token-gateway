@@ -10,6 +10,7 @@ type PersonalPricingSnapshot struct {
 	Revision          int64                        `json:"revision"`
 	AgentRevision     int64                        `json:"agent_revision"`
 	ChannelRestricted bool                         `json:"channel_restricted,omitempty"`
+	AllChannels       *PersonalChannelPrice        `json:"all_channels,omitempty"`
 	Channels          map[int]PersonalChannelPrice `json:"channels"`
 }
 

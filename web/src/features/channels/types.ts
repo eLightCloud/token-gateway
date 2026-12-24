@@ -250,9 +250,7 @@ export interface ChannelTestUsage {
   cache_read_tokens?: number
   cache_write_tokens?: number
   tokens_estimated?: boolean
-  estimated_quota?: number
-  charged_quota: number
-  provider_cost_usd?: string
+  charged_quota?: number | null
 }
 
 export interface ChannelTestResponse {

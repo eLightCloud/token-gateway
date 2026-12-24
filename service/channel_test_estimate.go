@@ -18,31 +18,36 @@ type ChannelTestUsage struct {
 	EstimatedQuota   *int `json:"estimated_quota,omitempty"`
 }
 
+// ValidChannelTestUsage rejects malformed counts before pricing a test.
+func ValidChannelTestUsage(usage *dto.Usage) bool {
+	if usage == nil {
+		return false
+	}
+	usage = effectiveBillingUsage(usage)
+	input, output := usage.PromptTokensDetails, usage.CompletionTokenDetails
+	for _, count := range [...]int{
+		usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, input.CachedTokens,
+		input.CachedCreationTokens, input.CacheWriteTokens, input.CacheCreationInputTokens,
+		usage.ClaudeCacheCreation5mTokens, usage.ClaudeCacheCreation1hTokens,
+		input.ImageTokens, input.AudioTokens, input.TextTokens, output.ImageTokens, output.AudioTokens,
+		output.TextTokens, output.ReasoningTokens,
+	} {
+		if count < 0 || count > common.MaxQuota {
+			return false
+		}
+	}
+	return usage.PromptTokens <= common.MaxQuota-usage.CompletionTokens &&
+		usage.ClaudeCacheCreation5mTokens <= common.MaxQuota-usage.ClaudeCacheCreation1hTokens
+}
+
 // EstimateChannelTestUsage applies the gateway's pricing snapshot for display only.
 // Diagnostics never reserve funds, settle a bill or create customer usage.
 func EstimateChannelTestUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) ChannelTestUsage {
 	var log ChannelTestUsage
-	if c == nil || info == nil || usage == nil {
+	if c == nil || info == nil || !ValidChannelTestUsage(usage) {
 		return log
 	}
 	usage = effectiveBillingUsage(usage)
-	// Never turn malformed provider counts into a plausible diagnostic price.
-	input, output := usage.PromptTokensDetails, usage.CompletionTokenDetails
-	for _, count := range [...]int{
-		usage.PromptTokens, usage.CompletionTokens, input.CachedTokens,
-		input.CachedCreationTokens, input.CacheWriteTokens, input.CacheCreationInputTokens,
-		usage.ClaudeCacheCreation5mTokens, usage.ClaudeCacheCreation1hTokens,
-		input.ImageTokens, input.AudioTokens, output.ImageTokens, output.AudioTokens,
-	} {
-		if count < 0 || count > common.MaxQuota {
-			return log
-		}
-	}
-	if usage.PromptTokens > common.MaxQuota-usage.CompletionTokens ||
-		usage.ClaudeCacheCreation5mTokens > common.MaxQuota-usage.ClaudeCacheCreation1hTokens {
-		return log
-	}
-
 	summary := calculateTextQuotaSummary(c, info, usage)
 	log.CacheReadTokens = summary.CacheTokens
 	log.CacheWriteTokens = cacheWriteTokensTotal(summary)

@@ -86,7 +86,6 @@ import { CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
 import { useTaskPluginOption } from '../../hooks/use-task-plugin-option'
 import {
   channelsQueryKeys,
-  formatResponseTime,
   handleTestChannel,
   parseChannelSettings,
 } from '../../lib'
@@ -98,10 +97,9 @@ import type {
 } from '../../types'
 import { useChannels } from '../channels-provider'
 import {
-  ChannelTestLogs,
+  ChannelTestChargeNotice,
   ChannelTestUsageSummary,
-  type ChannelTestRecord,
-} from './channel-test-logs'
+} from './channel-test-usage'
 
 type ChannelTestDialogProps = {
   open: boolean
@@ -366,7 +364,6 @@ function ChannelTestDialogContent({
   const [isStreamTest, setIsStreamTest] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({})
-  const [testLogs, setTestLogs] = useState<ChannelTestRecord[]>([])
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
   const [testingModels, setTestingModels] = useState<Set<string>>(
     () => new Set()
@@ -451,7 +448,6 @@ function ChannelTestDialogContent({
     setIsStreamTest(false)
     setSearchTerm('')
     setTestResults({})
-    setTestLogs([])
     setRowSelection({})
     setTestingModels(() => new Set())
     setIsBatchTesting(false)
@@ -624,10 +620,6 @@ function ChannelTestDialogContent({
               errorCode,
             }
             updateTestResult(model, finalResult)
-            if (usage) {
-              const entry = { ...usage, model, success, responseTime }
-              setTestLogs((previous) => [entry, ...previous])
-            }
           }
         )
       } catch (error: unknown) {
@@ -1038,7 +1030,9 @@ function ChannelTestDialogContent({
         bodyClassName='space-y-4'
         footer={
           <>
-            <ChannelTestLogs channel={currentRow} entries={testLogs} />
+            <p className='text-muted-foreground me-auto self-center text-xs'>
+              <ChannelTestChargeNotice />
+            </p>
             <Button variant='outline' onClick={handleClose}>
               {t('Close')}
             </Button>
@@ -1270,40 +1264,20 @@ function TestResultCell({
     )
   }
 
-  if (result.usage) {
-    return (
-      <div className='grid gap-1'>
-        {result.status === 'error' && (
-          <FailureResultContent
-            result={result}
-            model={model}
-            onOpenDetails={onOpenDetails}
-          />
-        )}
-        <ChannelTestUsageSummary
-          usage={result.usage}
-          responseTime={result.responseTime}
-        />
-      </div>
-    )
-  }
-
-  if (result.status === 'success') {
-    return typeof result.responseTime === 'number' ? (
-      <span className='text-muted-foreground text-sm'>
-        {formatResponseTime(result.responseTime, t)}
-      </span>
-    ) : (
-      <span className='text-muted-foreground text-sm'>-</span>
-    )
-  }
-
   return (
-    <FailureResultContent
-      result={result}
-      model={model}
-      onOpenDetails={onOpenDetails}
-    />
+    <div className='grid gap-1'>
+      {result.status === 'error' && (
+        <FailureResultContent
+          result={result}
+          model={model}
+          onOpenDetails={onOpenDetails}
+        />
+      )}
+      <ChannelTestUsageSummary
+        usage={result.usage}
+        responseTime={result.responseTime}
+      />
+    </div>
   )
 }
 

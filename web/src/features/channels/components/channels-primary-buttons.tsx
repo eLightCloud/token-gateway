@@ -69,6 +69,7 @@ import {
 import type { ChannelSortBy } from '../types'
 import { ChannelSortControl } from './channel-priority-controls'
 import { useChannels } from './channels-provider'
+import { ChannelTestChargeNotice } from './dialogs/channel-test-usage'
 
 const route = getRouteApi('/_authenticated/channels/')
 
@@ -89,6 +90,8 @@ export function ChannelsPrimaryButtons() {
   } = useChannels()
   const queryClient = useQueryClient()
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
+  const [showTestDialog, setShowTestDialog] = useState(false)
+  const [isStartingTests, setIsStartingTests] = useState(false)
   const [showConsistencyDialog, setShowConsistencyDialog] = useState(false)
   const [isRepairingConsistency, setIsRepairingConsistency] = useState(false)
   const currentUser = useAuthStore((s) => s.auth.user)
@@ -213,9 +216,8 @@ export function ChannelsPrimaryButtons() {
             <DropdownMenuSeparator className='sm:hidden' />
 
             <DropdownMenuItem
-              onClick={() => {
-                handleTestAllChannels(queryClient)
-              }}
+              disabled={isStartingTests}
+              onClick={() => setShowTestDialog(true)}
             >
               {t('Test All Channels')}
               <DropdownMenuShortcut>
@@ -289,6 +291,23 @@ export function ChannelsPrimaryButtons() {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+
+      <ConfirmDialog
+        open={showTestDialog}
+        onOpenChange={setShowTestDialog}
+        title={t('Test All Channels')}
+        desc={<ChannelTestChargeNotice />}
+        isLoading={isStartingTests}
+        handleConfirm={async () => {
+          setIsStartingTests(true)
+          try {
+            await handleTestAllChannels(queryClient)
+          } finally {
+            setIsStartingTests(false)
+            setShowTestDialog(false)
+          }
+        }}
+      />
 
       <ConfirmDialog
         open={showDeleteDialog}
