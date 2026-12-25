@@ -115,7 +115,7 @@ export function DiscountDialog(props: {
         }}
         title={props.rule ? t('Edit discount') : t('Batch discounts')}
         description={t(
-          'New models in selected families automatically receive this rate, except on excluded channels.'
+          'New models in selected families automatically inherit this rate and the same channel blocks.'
         )}
         footer={
           <>
@@ -187,7 +187,9 @@ export function DiscountDialog(props: {
               id={`${id}-excluded`}
               candidates={props.candidates}
               applicable={selection.candidates}
+              models={selection.matches}
               previous={props.rule?.excluded_channel_ids}
+              blockedModels={selection.blockedModels}
               control={form.control}
             />
             <Field data-invalid={invalidRatio}>
@@ -240,14 +242,14 @@ export function DiscountDialog(props: {
             {selection.retained && (
               <p>
                 {t(
-                  'Existing exclusions for matching rules are kept. Edit a rule to remove exclusions.'
+                  'Existing channel blocks are kept. Edit a rule to unblock channels.'
                 )}
               </p>
             )}
             {selection.expanded.length > 0 && (
               <p>
                 {t(
-                  'These model exclusions will apply to the whole family: {{channels}}',
+                  'Channels {{channels}} will be blocked for the whole family.',
                   {
                     channels: selection.expanded
                       .map((id) => `#${id}`)
@@ -259,7 +261,7 @@ export function DiscountDialog(props: {
             {selection.dropped.length > 0 && (
               <p className='text-destructive'>
                 {t(
-                  'These channels no longer serve the family and their exclusions will be removed: {{channels}}',
+                  'Channels {{channels}} no longer serve this family. Their blocks will be removed.',
                   {
                     channels: selection.dropped
                       .map((id) => `#${id}`)

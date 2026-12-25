@@ -12,6 +12,9 @@ func appendRealtimeRequestPricingLog(other *model.LogOther, info *relaycommon.Re
 	}
 	price, ok := info.PersonalPricing.PriceForChannel(info.ChannelId)
 	if !ok {
+		if info.PersonalPricing.RestrictsChannels() {
+			return
+		}
 		price.CustomerRatio = model.ResellerRatioScale
 	}
 	other.SetPublic("personal_ratio", float64(price.CustomerRatio)/float64(model.ResellerRatioScale))

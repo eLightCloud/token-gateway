@@ -357,17 +357,12 @@ func applyRealtimePricingTx(tx *gorm.DB, user User, snapshots map[string]*types.
 	if err != nil {
 		return err
 	}
-	var members []OrganizationMember
-	if err := tx.Where("user_id = ? AND left_at = 0", user.Id).Limit(2).Find(&members).Error; err != nil {
+	organizationID, err := pricingOrganizationID(tx, user.Id)
+	if err != nil {
 		return err
 	}
-	if len(members) > 1 {
-		return ErrResellerDataCorrupt
-	}
-	organizationID := 0
 	organization := &RealtimePricingConfig{Items: []RealtimePricingItem{}}
-	if len(members) == 1 {
-		organizationID = members[0].OrganizationId
+	if organizationID > 0 {
 		var org Organization
 		if err := tx.Select("id").First(&org, organizationID).Error; err != nil {
 			return err

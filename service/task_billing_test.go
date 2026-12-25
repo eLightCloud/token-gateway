@@ -2834,7 +2834,7 @@ func TestRealtimePricingFunding(t *testing.T) {
 		{"discount", 800000, false, 80, false, false}, {"explicit base", 1000000, false, 100, false, false},
 		{"markup", 5000000, false, 500, false, false}, {"trusted", 800000, true, 80, false, false},
 		{"all eligible channels", 720000, false, 72, true, false},
-		{"excluded to discounted retry", 720000, false, 72, true, true},
+		{"blocked before reservation", 720000, false, 0, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
@@ -2849,12 +2849,16 @@ func TestRealtimePricingFunding(t *testing.T) {
 				info.PersonalPricing.Channels = nil
 				seedChannel(t, 983)
 			}
-			reserved := tc.want
 			if tc.startExcluded {
-				reserved = 100
-				info.PersonalPricing.Channels = map[int]types.PersonalChannelPrice{
-					982: {CustomerRatio: model.ResellerRatioScale, AgentRatio: model.ResellerRatioScale, Source: "system"},
-				}
+				info.PersonalPricing.ExcludedChannelIDs = []int{982}
+				info.PriceData.QuotaToPreConsume = 100
+				err := PreparePersonalChannelBilling(ctx, info)
+				require.NotNil(t, err)
+				assert.Equal(t, PricingChannelUnavailableCode, err.GetErrorCode())
+				assert.True(t, relaytypes.IsSkipRetryError(err))
+				assert.Nil(t, info.Billing)
+				assert.EqualValues(t, 10000000, getUserQuota(t, 981))
+				return
 			}
 			if !tc.trusted {
 				info.ForcePreConsume = true
@@ -2863,13 +2867,13 @@ func TestRealtimePricingFunding(t *testing.T) {
 			if tc.trusted {
 				assert.Zero(t, info.FinalPreConsumedQuota)
 			} else {
-				assert.Equal(t, reserved, info.FinalPreConsumedQuota)
+				assert.Equal(t, tc.want, info.FinalPreConsumedQuota)
 			}
 			if tc.allChannels {
 				info.ChannelId = 983
 				info.PriceData.QuotaToPreConsume = 100
 				require.Nil(t, PreparePersonalChannelBilling(ctx, info))
-				assert.Equal(t, reserved, info.FinalPreConsumedQuota)
+				assert.Equal(t, tc.want, info.FinalPreConsumedQuota)
 			}
 			require.NoError(t, SettleBillingAndRecordConsumeLog(ctx, info, 100, model.RecordConsumeLogParams{ChannelId: info.ChannelId, ModelName: info.OriginModelName, Other: model.NewLogOther()}, true))
 			assert.EqualValues(t, 10000000-tc.want, getUserQuota(t, 981))
@@ -2915,7 +2919,7 @@ func TestRealtimePricingRetryReserve(t *testing.T) {
 	}{
 		{"organization", "organization", 987, 90, false},
 		{"system", "system", 988, 100, false},
-		{"retry on excluded channel", "system", 988, 100, true},
+		{"blocked retry", "user", 988, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
@@ -2929,15 +2933,23 @@ func TestRealtimePricingRetryReserve(t *testing.T) {
 			if tc.excluded {
 				defaultPrice := info.PersonalPricing.Channels[986]
 				info.PersonalPricing.AllChannels = &defaultPrice
-				info.PersonalPricing.Channels = map[int]types.PersonalChannelPrice{
-					tc.channel: {CustomerRatio: model.ResellerRatioScale, AgentRatio: model.ResellerRatioScale, Source: "system"},
-				}
+				info.PersonalPricing.Channels = nil
+				info.PersonalPricing.ExcludedChannelIDs = []int{tc.channel}
 			}
 			ctx.Set(common.RequestIdKey, info.RequestId)
 			require.Nil(t, PreparePersonalChannelBilling(ctx, info))
 			assert.Equal(t, 80, info.FinalPreConsumedQuota)
 			assert.EqualValues(t, 5, getUserQuota(t, 985))
 			info.ChannelId = tc.channel
+			if tc.excluded {
+				err := PreparePersonalChannelBilling(ctx, info)
+				require.NotNil(t, err)
+				assert.Equal(t, PricingChannelUnavailableCode, err.GetErrorCode())
+				assert.EqualValues(t, 5, getUserQuota(t, 985))
+				info.Billing.Refund(ctx)
+				assert.EqualValues(t, 85, getUserQuota(t, 985), "refund uses the last authorized reservation")
+				return
+			}
 			require.NotNil(t, PreparePersonalChannelBilling(ctx, info), "insufficient top-up blocks the next attempt")
 			assert.Equal(t, 80, info.FinalPreConsumedQuota)
 			assert.EqualValues(t, 5, getUserQuota(t, 985), "failed top-up is atomic")

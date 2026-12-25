@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -155,18 +156,26 @@ func TestSelectChannelForRequestRespectsModelPricingScope(t *testing.T) {
 	createChannelSelectAutoGroupsChannel(t, db, 2113, "default", regular)
 	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", 2112).Update("priority", 1).Error)
 	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 2112).Update("priority", 1).Error)
-	_, err := model.SaveRealtimePricing(user.Id, "user", user.Id, model.RealtimePricingInput{
-		Items: []model.RealtimePricingItem{{Model: discounted, Ratio: "1", ChannelIDs: []int{2111}}},
-	})
-	require.NoError(t, err)
-	model.InitChannelCache()
-
+	var revision int64
 	for _, tc := range []struct {
-		name  string
-		cache bool
-	}{{"database", false}, {"memory", true}} {
+		name            string
+		cache, discount bool
+	}{{"database", false, false}, {"memory", true, false}, {"blocked database", false, true}, {"blocked memory", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
+			input := model.RealtimePricingInput{ExpectedRevision: revision,
+				Items: []model.RealtimePricingItem{{Model: discounted, Ratio: "1", ChannelIDs: []int{2111}}},
+			}
+			if tc.discount {
+				input.Mode = model.PricingModeDiscounts
+				input.Items[0] = model.RealtimePricingItem{Scope: "model", Model: discounted, Ratio: "0.7", ExcludedChannelIDs: []int{2112}}
+			}
+			saved, err := model.SaveRealtimePricing(user.Id, "user", user.Id, input)
+			require.NoError(t, err)
+			revision = saved.Revision
 			common.MemoryCacheEnabled = tc.cache
+			if tc.cache {
+				model.InitChannelCache()
+			}
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 			ctx.Set("id", user.Id)
@@ -180,7 +189,7 @@ func TestSelectChannelForRequestRespectsModelPricingScope(t *testing.T) {
 				model.InitChannelCache()
 			}
 			retry.IncreaseRetry()
-			channel, _, err := CacheGetRandomSatisfiedChannel(retry)
+			channel, _, err = CacheGetRandomSatisfiedChannel(retry)
 			require.NoError(t, err)
 			assert.Nil(t, channel, "retry never falls back to a channel outside the scope")
 			require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", 2111).Update("enabled", true).Error)
@@ -191,6 +200,11 @@ func TestSelectChannelForRequestRespectsModelPricingScope(t *testing.T) {
 			assert.Nil(t, channel)
 			require.NotNil(t, selectErr)
 			assert.Equal(t, dto.FilterPersonalAuthorization, selectErr.FilterKind)
+			locked := &relaycommon.RelayInfo{UserId: user.Id, OriginModelName: discounted}
+			rejection := CheckLockedTaskPricing(ctx, locked, 2112)
+			require.NotNil(t, rejection)
+			assert.Equal(t, PricingChannelUnavailableCode, rejection.GetErrorCode())
+			require.Nil(t, CheckLockedTaskPricing(ctx, locked, 2111))
 
 			ctx, _ = gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)

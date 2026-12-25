@@ -30,17 +30,30 @@ export function discountChannelIndex(
   }
   const model = new Map<string, Set<number>>()
   const family = new Map<string, Set<number>>()
+  const available = new Map<string, number[]>()
+  const organizationBlocks = new Map<string, number[]>()
   for (const channel of candidates) {
+    const blocked = new Set(channel.organization_blocked_models)
     for (const name of channel.models.split(',')) {
       if (!model.has(name)) model.set(name, new Set())
       model.get(name)?.add(channel.id)
+      // Keep organization blocks out of the personal draft. An empty list
+      // means the model has enabled routes, all blocked by the organization.
+      if (blocked.has(name)) {
+        if (!organizationBlocks.has(name)) organizationBlocks.set(name, [])
+        organizationBlocks.get(name)?.push(channel.id)
+      }
+      if (channel.status === 1) {
+        if (!available.has(name)) available.set(name, [])
+        if (!blocked.has(name)) available.get(name)?.push(channel.id)
+      }
       const key = familyOf.get(name)
       if (!key) continue
       if (!family.has(key)) family.set(key, new Set())
       family.get(key)?.add(channel.id)
     }
   }
-  return { model, family, familyOf }
+  return { model, family, familyOf, available, organizationBlocks }
 }
 
 export type DiscountChannelIndex = ReturnType<typeof discountChannelIndex>
@@ -122,9 +135,28 @@ export function discountChannelSelection(
     }
     return rule
   })
+  // A single channel can be the last route for only part of a family.
+  const blocks = new Map(
+    items.map((rule) => [
+      `${rule.scope}/${rule.model}`,
+      new Set(rule.excluded_channel_ids),
+    ])
+  )
+  const blockedModels: string[] = []
+  if (blocks.size) {
+    for (const [name, routes] of index.available) {
+      const blocked =
+        blocks.get(`model/${name}`) ??
+        blocks.get(`family/${index.familyOf.get(name)}`)
+      if (blocked && routes.every((id) => blocked.has(id))) {
+        blockedModels.push(name)
+      }
+    }
+  }
   return {
     candidates,
     items,
+    blockedModels,
     retained,
     expanded: [...expanded],
     dropped: [...dropped],

@@ -65,10 +65,10 @@ export function PricingModeSelector(props: {
       <p className='text-muted-foreground text-sm'>
         {props.mode === 'discounts'
           ? t(
-              'Discounts apply to all channels by default. Excluded channels use regular pricing. Personal rules take priority over organization rules. Discounts never stack.'
+              'All available channels are included by default. Channels blocked by either the user or the organization cannot be used. Personal rates take priority on other channels. Discounts never stack.'
             )
           : t(
-              'Each model can only use the channels selected in its rule.'
+              'Each model can only use the channels selected in its rule. A personal selection cannot override an organization block.'
             )}{' '}
         {t('Only the saved mode is active. Rules in the other mode are kept.')}
       </p>

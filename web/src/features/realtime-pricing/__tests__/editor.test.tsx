@@ -487,7 +487,7 @@ it('inverts both selectors independently and only excludes applicable channels i
   await userEvent.click(await screen.findByRole('option', { name: 'other' }))
   await userEvent.tab()
   await userEvent.click(
-    modal.getByRole('combobox', { name: 'Select channels to exclude' })
+    modal.getByRole('combobox', { name: 'Select channels to block' })
   )
   await userEvent.click(
     await screen.findByRole('option', { name: 'Premium #2' })
@@ -523,7 +523,7 @@ it('inverts both selectors independently and only excludes applicable channels i
   })
 })
 
-it('previews an exclusion-only organization edit with regular pricing on the excluded channel', async () => {
+it('shows blocked organization channels without a price and warns only for models losing their last route', async () => {
   const family = {
     scope: 'family' as const,
     model: 'gpt',
@@ -542,8 +542,11 @@ it('previews an exclusion-only organization edit with regular pricing on the exc
   await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
   const modal = within(screen.getByRole('dialog'))
   const channels = modal.getByRole('combobox', {
-    name: 'Select channels to exclude',
+    name: 'Select channels to block',
   })
+  expect(channels).toHaveAccessibleDescription(
+    /cannot use the blocked channels/
+  )
   await userEvent.click(channels)
   expect(await screen.findByRole('option', { name: 'Main #1' })).toBeVisible()
   expect(screen.queryByRole('option', { name: 'Other #3' })).toBeNull()
@@ -552,12 +555,15 @@ it('previews an exclusion-only organization edit with regular pricing on the exc
     await screen.findByRole('option', { name: 'Premium #2' })
   )
   await userEvent.tab()
+  expect(modal.getByRole('alert')).toHaveTextContent('gpt-6')
+  expect(modal.getByRole('alert')).not.toHaveTextContent('gpt-5')
   post.mockResolvedValue({
     data: {
       success: true,
       data: {
         organization_revision: 7,
         generated_at: 5,
+        unavailable_models: ['gpt-6'],
         rows: [
           {
             model: 'gpt-5',
@@ -568,16 +574,18 @@ it('previews an exclusion-only organization edit with regular pricing on the exc
           {
             model: 'gpt-5',
             channel_id: 2,
-            source: 'system',
-            ratio: '1',
+            source: '',
+            ratio: '',
             excluded: true,
+            unavailable: true,
           },
           {
             model: 'gpt-6',
             channel_id: 2,
-            source: 'system',
-            ratio: '1',
+            source: '',
+            ratio: '',
             excluded: true,
+            unavailable: true,
           },
         ],
       },
@@ -593,8 +601,113 @@ it('previews an exclusion-only organization edit with regular pricing on the exc
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
   expect(await screen.findByText('1 of 2 models available')).toBeVisible()
   expect(await screen.findByText('0.8×')).toBeVisible()
-  expect(screen.getAllByText('System default')).toHaveLength(2)
+  const blocked = screen.getAllByRole('row', {
+    name: /Premium #2 .*Blocked by rule/,
+  })
+  expect(blocked).toHaveLength(2)
+  for (const row of blocked) {
+    expect(within(row).getAllByText('—')).toHaveLength(2)
+    expect(row).not.toHaveTextContent(/×|System default|Unknown pricing source/)
+  }
   expect(screen.getAllByText('Premium #2')).toHaveLength(3)
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Confirm changes',
+  })
+  expect(confirm).toHaveTextContent('Requests for gpt-6 will fail')
+  expect(confirm).not.toHaveTextContent('gpt-5')
+})
+
+it('combines organization blocks with personal blocks by model without saving inherited blocks', async () => {
+  const { post } = mountWorkspace('user', {
+    config: { mode: 'discounts', revision: 7, items: [] },
+    candidates: [
+      {
+        id: 1,
+        name: 'Shared',
+        status: 1,
+        models: 'gpt-5,gpt-6,other',
+        organization_blocked_models: ['gpt-5', 'other'],
+      },
+      { id: 2, name: 'Backup', status: 1, models: 'gpt-5,gpt-6' },
+    ],
+    families: [{ key: 'gpt', models: ['gpt-5', 'gpt-6'] }],
+  })
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Batch discounts' })
+  )
+  const modal = within(screen.getByRole('dialog'))
+  await userEvent.click(modal.getByRole('button', { name: 'Select all' }))
+  expect(modal.queryByRole('alert')).toBeNull()
+  await userEvent.click(
+    modal.getByRole('combobox', { name: 'Select channels to block' })
+  )
+  const shared = await screen.findByRole('option', { name: 'Shared #1' })
+  expect(shared).toHaveAccessibleDescription(
+    'Blocked by organization for gpt-5'
+  )
+  expect(shared).toHaveAttribute('aria-selected', 'false')
+  await userEvent.click(screen.getByRole('option', { name: 'Backup #2' }))
+  await userEvent.tab()
+  expect(modal.getByRole('alert')).toHaveTextContent('gpt-5')
+  expect(modal.getByRole('alert')).not.toHaveTextContent(/gpt-6|other/)
+  await userEvent.type(modal.getByRole('textbox', { name: 'Ratio' }), '0.8')
+  await userEvent.click(modal.getByRole('button', { name: 'Apply to draft' }))
+  expect(await screen.findByText('1 of 2 models available')).toBeVisible()
+  expect(screen.getByText('Blocked by organization')).toBeVisible()
+  expect(screen.getByText('Shared #1 · gpt-5')).toBeVisible()
+  const items = [
+    {
+      scope: 'family',
+      model: 'gpt',
+      ratio: '0.8',
+      channel_ids: [],
+      excluded_channel_ids: [2],
+    },
+  ]
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: { revision: 8, mode: 'discounts', items } },
+  })
+  post.mockResolvedValue({
+    data: { success: true, data: { rows: [], unavailable_models: ['gpt-5'] } },
+  })
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/realtime-pricing/user/2', {
+      mode: 'discounts',
+      expected_revision: 7,
+      items,
+    })
+  )
+})
+
+it('does not report a disabled personal rule as blocking all routes', async () => {
+  mountWorkspace('user', {
+    config: {
+      mode: 'discounts',
+      revision: 7,
+      items: [
+        {
+          scope: 'model',
+          model: 'A',
+          ratio: '0.8',
+          channel_ids: [],
+          excluded_channel_ids: [1, 2],
+        },
+      ],
+    },
+    families: [],
+  })
+  expect(
+    await screen.findByText('No channels available for requests')
+  ).toBeVisible()
+  await userEvent.click(
+    screen.getByRole('switch', { name: 'Enable personal pricing for A' })
+  )
+  expect(screen.getByText('Blocked when this rule is enabled')).toBeVisible()
+  expect(screen.getByText('Inherited')).toBeVisible()
+  expect(screen.queryByText('No channels available for requests')).toBeNull()
 })
 
 it('keeps a retired exclusion through a batch update and sends an explicit empty list when editing it out', async () => {
@@ -616,14 +729,14 @@ it('keeps a retired exclusion through a batch update and sends an explicit empty
   const modal = within(screen.getByRole('dialog'))
   await userEvent.click(modal.getByRole('button', { name: 'Select all' }))
   expect(
-    modal.getByRole('combobox', { name: 'Select channels to exclude' })
+    modal.getByRole('combobox', { name: 'Select channels to block' })
   ).toBeDisabled()
   await userEvent.type(modal.getByRole('textbox', { name: 'Ratio' }), '0.8')
   await userEvent.click(modal.getByRole('button', { name: 'Apply to draft' }))
   const confirm = await screen.findByRole('alertdialog', {
     name: 'Replace matching rules?',
   })
-  expect(confirm).toHaveTextContent(/Existing exclusions/)
+  expect(confirm).toHaveTextContent(/Existing channel blocks/)
   await userEvent.click(
     within(confirm).getByRole('button', { name: 'Continue' })
   )
@@ -631,7 +744,7 @@ it('keeps a retired exclusion through a batch update and sends an explicit empty
   await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
   const edit = within(screen.getByRole('dialog'))
   await userEvent.click(
-    edit.getByRole('combobox', { name: 'Select channels to exclude' })
+    edit.getByRole('combobox', { name: 'Select channels to block' })
   )
   const stale = await screen.findByRole('option', { name: '#42' })
   expect(stale).toHaveAttribute('aria-selected', 'true')
@@ -730,16 +843,14 @@ it('shows the expanded and retired channel exclusions before replacing a single 
   const confirm = await screen.findByRole('alertdialog', {
     name: 'Replace matching rules?',
   })
-  expect(confirm).toHaveTextContent(/whole family: #1/)
-  expect(confirm).toHaveTextContent(/will be removed: #99/)
+  expect(confirm).toHaveTextContent(/#1 will be blocked for the whole family/)
+  expect(confirm).toHaveTextContent(/#99 no longer serve this family/)
   await userEvent.click(
     within(confirm).getByRole('button', { name: 'Continue' })
   )
   expect(await screen.findByText('Main #1')).toBeVisible()
   expect(screen.queryByText('#99')).toBeNull()
-  expect(
-    screen.getByText('No channels qualify for this discount')
-  ).toBeVisible()
+  expect(screen.getByText('No channels available for requests')).toBeVisible()
 })
 
 it('reports changes to exclusions alone in the history of an all-channel rule', async () => {
@@ -767,8 +878,8 @@ it('reports changes to exclusions alone in the history of an all-channel rule', 
     await screen.findByRole('button', { name: 'Configuration history' })
   )
   const entry = await screen.findByRole('article')
-  expect(entry).toHaveTextContent(/Excluded channels: B #1/)
-  expect(entry).toHaveTextContent(/Channel exclusions removed: C #2/)
+  expect(entry).toHaveTextContent(/Blocked channels: B #1/)
+  expect(entry).toHaveTextContent(/Unblocked channels: C #2/)
   expect(entry).not.toHaveTextContent('No pricing changes')
 })
 
@@ -1447,6 +1558,63 @@ it('does not describe an unknown preview source as system default', async () => 
   expect(await screen.findByText('Unknown pricing source')).toBeVisible()
   expect(screen.getByText('Unavailable')).toBeVisible()
   expect(screen.queryByText('System default')).not.toBeInTheDocument()
+})
+
+it('warns before saving personal selections blocked by the organization even if other channels work', async () => {
+  const { post } = mountWorkspace('user', {
+    candidates: [
+      { ...candidates[0], organization_blocked_models: ['A'] },
+      ...candidates.slice(1),
+    ],
+    families: [],
+    config: {
+      revision: 7,
+      mode: 'channels',
+      items: [{ model: 'A', ratio: '0.8', channel_ids: [1, 2] }],
+    },
+  })
+  const blocked = { excluded: true, unavailable: true, source: '', ratio: '' }
+  post.mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        rows: [
+          { model: 'A', channel_id: 1, ...blocked },
+          { model: 'A', channel_id: 2, source: 'user', ratio: '0.7' },
+          { model: 'other', channel_id: 3, ...blocked },
+        ],
+      },
+    },
+  })
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: { revision: 8, items: [] } },
+  })
+  expect(
+    await screen.findByText('B #1 · Blocked by organization')
+  ).toBeVisible()
+  expect(screen.getByText('Some channels unavailable')).toBeVisible()
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  await userEvent.click(
+    screen.getByRole('combobox', { name: 'Applicable channels' })
+  )
+  expect(
+    await screen.findByRole('option', { name: 'B #1' })
+  ).toHaveAccessibleDescription('Blocked by organization')
+  await userEvent.tab()
+  const ratio = screen.getByRole('textbox', { name: 'Ratio' })
+  await userEvent.clear(ratio)
+  await userEvent.type(ratio, '0.7')
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  const confirmation = await screen.findByRole('alertdialog')
+  expect(confirmation).toHaveTextContent(
+    'The organization blocks these selected channels'
+  )
+  expect(confirmation).toHaveTextContent('A · B #1')
+  expect(confirmation).not.toHaveTextContent(/C #2|D #3|No eligible channels/)
+  await userEvent.click(
+    within(confirmation).getByRole('button', { name: 'Cancel' })
+  )
+  expect(put).not.toHaveBeenCalled()
 })
 
 it('requires confirmation before saving a draft with no eligible channels', async () => {

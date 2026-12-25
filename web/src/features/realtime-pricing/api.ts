@@ -42,7 +42,13 @@ export type PricingWorkspace = {
   phase: 'legacy' | 'frozen' | 'active'
   config: PricingConfig
   families?: PricingFamily[]
-  candidates: { id: number; name: string; status: number; models: string }[]
+  candidates: {
+    id: number
+    name: string
+    status: number
+    models: string
+    organization_blocked_models?: string[]
+  }[]
   history: {
     id: number
     revision: number

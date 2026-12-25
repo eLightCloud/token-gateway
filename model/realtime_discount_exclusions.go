@@ -9,7 +9,7 @@ import (
 )
 
 // A missing field from an older editor keeps the same rule's exceptions.
-// Sending an explicit empty list restores the discount on every channel.
+// An explicit empty list clears this rule's blocks.
 func (input *RealtimePricingInput) prepareDiscountExclusions(previous *RealtimePricingConfig, candidates []RealtimePricingCandidate) error {
 	if input.Mode != PricingModeDiscounts {
 		return nil
@@ -80,23 +80,16 @@ func realtimeSystemPrice() types.PersonalChannelPrice {
 	return types.PersonalChannelPrice{CustomerRatio: ResellerRatioScale, AgentRatio: ResellerRatioScale, Source: "system"}
 }
 
-// Only granted channels may receive either price. Compute the promotion
-// floor without the excluded procurement rates, then retain those grants at
-// the same price they would have without a promotion.
+// Excluded grants neither participate in the procurement floor nor survive
+// as routes at their base price.
 func applyResellerDiscount(snapshot *types.PersonalPricingSnapshot, rule RealtimePricingItem, price types.PersonalChannelPrice) {
-	granted := snapshot.Channels
-	rule.ChannelIDs = make([]int, 0, len(granted))
-	for id := range granted {
+	rule.ChannelIDs = make([]int, 0, len(snapshot.Channels))
+	for id := range snapshot.Channels {
 		if _, excluded := slices.BinarySearch(rule.ExcludedChannelIDs, id); !excluded {
 			rule.ChannelIDs = append(rule.ChannelIDs, id)
 		}
 	}
 	applyResellerRealtimePromotion(snapshot, rule, price)
-	for _, id := range rule.ExcludedChannelIDs {
-		if old, ok := granted[id]; ok {
-			snapshot.Channels[id] = resellerBasePrice(old.AgentRatio)
-		}
-	}
 }
 
 func resellerBasePrice(ratio int64) types.PersonalChannelPrice {

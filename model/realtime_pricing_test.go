@@ -976,7 +976,7 @@ func TestRealtimePricing(t *testing.T) {
 		_, err = SaveRealtimePricing(agent.Id, "user", child.Id, RealtimePricingInput{ExpectedRevision: customerRules.Revision, Mode: "discounts"})
 		require.ErrorIs(t, err, ErrResellerForbidden)
 	})
-	t.Run("discount channel exclusions keep routes open without falling back to another discount", func(t *testing.T) {
+	t.Run("discount channel blocks prevent routing and never fall back to another price", func(t *testing.T) {
 		member := User{Username: "exclude-member", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "exclude-member"}
 		group := Organization{Name: "exclude-org", Status: OrganizationStatusEnabled}
 		require.NoError(t, db.Create(&member).Error)
@@ -991,7 +991,7 @@ func TestRealtimePricing(t *testing.T) {
 		}}
 		preview, err := PreviewRealtimePricingDraft(root.Id, "organization", group.Id, discount, nil)
 		require.NoError(t, err)
-		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: modelName, ChannelID: first.Id, Source: "system", Ratio: "1", Excluded: true})
+		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: modelName, ChannelID: first.Id, Unavailable: true, Excluded: true})
 		assert.Contains(t, preview.UnavailableModels, modelName)
 		assert.Contains(t, preview.GroupStatus, RealtimePricingGroupStatus{Model: modelName, Group: "except", Available: false})
 		_, err = SaveRealtimePricing(root.Id, "organization", group.Id, discount)
@@ -999,14 +999,26 @@ func TestRealtimePricing(t *testing.T) {
 		later := Channel{Name: "new route", Models: modelName, Group: "standard", Status: common.ChannelStatusEnabled}
 		require.NoError(t, db.Create(&later).Error)
 		require.NoError(t, later.AddAbilities(db))
+		candidates := []RealtimePricingCandidate{
+			{ID: first.Id, Models: modelName + ",claude-sonnet-4"},
+			{ID: later.Id, Models: modelName},
+		}
+		require.NoError(t, MarkOrganizationChannelBlocks(db, member.Id, candidates))
+		assert.Equal(t, []string{modelName}, candidates[0].OrganizationBlockedModels)
+		assert.Empty(t, candidates[1].OrganizationBlockedModels)
 		display, err := LoadPersonalDisplayPricings(member.Id, []string{modelName})
 		require.NoError(t, err)
 		require.NotNil(t, display[modelName])
-		assert.False(t, display[modelName].RestrictsChannels())
-		regular, ok := display[modelName].PriceForChannel(first.Id)
-		require.True(t, ok)
-		assert.Equal(t, "system", regular.Source)
-		assert.EqualValues(t, ResellerRatioScale, regular.CustomerRatio)
+		assert.True(t, display[modelName].RestrictsChannels())
+		_, ok := display[modelName].PriceForChannel(first.Id)
+		assert.False(t, ok)
+		names := []string{modelName, modelName + "@effort:high"}
+		listed, err := FilterModelsByPricingScope(member.Id, names, []string{"except"})
+		require.NoError(t, err)
+		assert.Empty(t, listed)
+		listed, err = FilterModelsByPricingScope(member.Id, names, []string{"standard"})
+		require.NoError(t, err)
+		assert.Equal(t, names, listed)
 		orgRate, ok := display[modelName].PriceForChannel(later.Id)
 		require.True(t, ok)
 		assert.Equal(t, "organization", orgRate.Source)
@@ -1020,7 +1032,7 @@ func TestRealtimePricing(t *testing.T) {
 		assert.True(t, visible[modelName])
 		ranges, err := PersonalRatioRanges(member.Id, groups)
 		require.NoError(t, err)
-		assert.Contains(t, ranges, PersonalRatioRange{Model: modelName, Min: "0.8", Max: "1"})
+		assert.Contains(t, ranges, PersonalRatioRange{Model: modelName, Min: "0.8", Max: "0.8"})
 
 		personal := RealtimePricingInput{Mode: PricingModeDiscounts, Items: []RealtimePricingItem{
 			{Scope: "model", Model: modelName, Ratio: "0.5", ExcludedChannelIDs: []int{later.Id}},
@@ -1031,31 +1043,38 @@ func TestRealtimePricing(t *testing.T) {
 		assert.Equal(t, []int{later.Id}, saved.Items[0].ExcludedChannelIDs)
 		frozen, err := LoadPersonalPricing(member.Id, modelName+"@effort:high")
 		require.NoError(t, err)
-		assert.False(t, frozen.RestrictsChannels())
-		rate, ok := frozen.PriceForChannel(first.Id)
-		require.True(t, ok)
-		assert.EqualValues(t, 500000, rate.CustomerRatio)
-		assert.Equal(t, "user", rate.Source)
-		price, ok := frozen.PriceForChannel(later.Id)
-		require.True(t, ok)
-		assert.Equal(t, regular, price, "a personal exclusion wins over an organization discount")
+		assert.True(t, frozen.RestrictsChannels())
+		assert.False(t, frozen.AllowsChannel(first.Id), "a personal rate cannot reopen a blocked pool")
+		assert.False(t, frozen.AllowsChannel(later.Id), "a personal block cannot fall back to the organization rate")
+		listed, err = FilterModelsByPricingScope(member.Id, names, []string{"except", "standard"})
+		require.NoError(t, err)
+		assert.Empty(t, listed)
 
 		personal.ExpectedRevision = saved.Revision
 		personal.Items[0].ExcludedChannelIDs = nil
 		preview, err = PreviewRealtimePricingDraft(admin.Id, "user", member.Id, personal, nil)
 		require.NoError(t, err)
-		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: modelName, ChannelID: later.Id, Ratio: "1", Source: "system", Excluded: true})
-		assert.NotContains(t, preview.UnavailableModels, modelName)
-		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, RealtimePricingInput{
-			Mode: PricingModeChannels, ExpectedRevision: 1, Items: []RealtimePricingItem{{Model: modelName, Ratio: "0.9", ChannelIDs: []int{later.Id}}},
-		})
+		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: modelName, ChannelID: later.Id, Unavailable: true, Excluded: true})
+		assert.Contains(t, preview.UnavailableModels, modelName)
+		specified := RealtimePricingInput{
+			Mode: PricingModeChannels, ExpectedRevision: 1, Items: []RealtimePricingItem{{Model: modelName, Ratio: "0.9", ChannelIDs: []int{first.Id, later.Id}}},
+		}
+		preview, err = PreviewRealtimePricingDraft(admin.Id, "user", member.Id, specified, nil)
 		require.NoError(t, err)
+		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: modelName, ChannelID: first.Id, Unavailable: true, Excluded: true})
+		assert.NotContains(t, preview.UnavailableModels, modelName)
+		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, specified)
+		require.NoError(t, err)
+		active, err := LoadPersonalPricing(member.Id, modelName)
+		require.NoError(t, err)
+		assert.False(t, active.AllowsChannel(first.Id))
+		assert.True(t, active.AllowsChannel(later.Id), "the inactive personal block must not apply")
 		personal.ExpectedRevision = 2
 		personal.Items[0].Ratio = "0.6"
 		saved, err = SaveRealtimePricing(admin.Id, "user", member.Id, personal)
 		require.NoError(t, err)
 		assert.Equal(t, []int{later.Id}, saved.Items[0].ExcludedChannelIDs, "a legacy editor cannot erase an exception")
-		assert.Equal(t, []int{later.Id}, saved.InactiveItems[0].ChannelIDs)
+		assert.ElementsMatch(t, []int{first.Id, later.Id}, saved.InactiveItems[0].ChannelIDs)
 		personal.ExpectedRevision = 3
 		personal.Items[0].ExcludedChannelIDs = []int{}
 		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, personal)
@@ -1065,8 +1084,9 @@ func TestRealtimePricing(t *testing.T) {
 		restored, ok := updated.PriceForChannel(later.Id)
 		require.True(t, ok)
 		assert.EqualValues(t, 600000, restored.CustomerRatio)
-		price, _ = frozen.PriceForChannel(later.Id)
-		assert.Equal(t, regular, price, "changing the exceptions cannot reprice an in-flight retry")
+		assert.Equal(t, "user", restored.Source)
+		assert.False(t, updated.AllowsChannel(first.Id))
+		assert.False(t, frozen.AllowsChannel(later.Id), "in-flight retries keep the frozen restrictions")
 
 		for _, tc := range []struct {
 			mode string
@@ -1150,14 +1170,9 @@ func TestRealtimePricingExcludedProcurementRate(t *testing.T) {
 	require.True(t, ok)
 	assert.EqualValues(t, 700000, promoted.CustomerRatio, "only participating procurement rates set the floor")
 	assert.Equal(t, "organization", promoted.Source)
-	regular, ok := snapshot.PriceForChannel(12)
-	require.True(t, ok)
-	assert.Equal(t, "agent", regular.Source)
-	assert.EqualValues(t, 2100001, regular.AgentRatio)
-	billed, clamp, err := RealtimeCustomerQuota(1000000, regular.CustomerRatio, regular.PricingVersion)
-	require.NoError(t, err)
-	require.Nil(t, clamp)
-	assert.Equal(t, 2100001, billed)
+	_, ok = snapshot.PriceForChannel(12)
+	assert.False(t, ok, "blocked grants cannot be used at the procurement rate")
+	assert.NotContains(t, snapshot.Channels, 12)
 	_, ok = snapshot.PriceForChannel(13)
 	assert.False(t, ok, "an exception cannot grant access")
 }

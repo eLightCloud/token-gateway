@@ -1459,7 +1459,7 @@ func TestRealtimePricingManagementAPI(t *testing.T) {
 	assert.Equal(t, "0.8", latest.PreviousItems[0].Ratio)
 	assert.Equal(t, root.Username, latest.OperatorName)
 	assert.Contains(t, response.Data.Families, model.RealtimePricingFamily{Key: "gpt", Models: []string{"gpt-5", "openai/GPT-6"}})
-	const familyDraft = `{"expected_revision":2,"mode":"discounts","items":[{"scope":"family","model":"gpt","ratio":"0.72"}]}`
+	familyDraft := fmt.Sprintf(`{"expected_revision":2,"mode":"discounts","items":[{"scope":"family","model":"gpt","ratio":"0.72","excluded_channel_ids":[%d]}]}`, channel.Id)
 	saved = request("PUT", familyDraft)
 	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
 	fetched = request("GET", "")
@@ -1482,6 +1482,24 @@ func TestRealtimePricingManagementAPI(t *testing.T) {
 	assert.Contains(t, preview.Body.String(), `"source":"organization"`)
 	assert.Contains(t, preview.Body.String(), `"ratio":"0.7"`)
 	assert.NotContains(t, fetched.Body.String(), `"members"`)
+
+	member := model.User{Username: "rt-editor-member", AffCode: "rt-editor-member", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&member).Error)
+	require.NoError(t, db.Create(&model.OrganizationMember{OrganizationId: org.Id, UserId: member.Id, Role: model.OrganizationRoleMember}).Error)
+	path = fmt.Sprintf("/user/%d", member.Id)
+	fetched = request("GET", "")
+	require.Equal(t, http.StatusOK, fetched.Code, fetched.Body.String())
+	var workspace struct {
+		Data struct {
+			Candidates []model.RealtimePricingCandidate `json:"candidates"`
+			Config     model.RealtimePricingConfig      `json:"config"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(fetched.Body.Bytes(), &workspace))
+	require.Len(t, workspace.Data.Candidates, 1)
+	assert.ElementsMatch(t, []string{"gpt-5", "openai/GPT-6"}, workspace.Data.Candidates[0].OrganizationBlockedModels)
+	assert.Empty(t, workspace.Data.Config.Items, "organization blocks are not personal overrides")
+	assert.NotContains(t, fetched.Body.String(), channel.Key)
 }
 
 // Saving notification settings starts from what the user stored: fields the

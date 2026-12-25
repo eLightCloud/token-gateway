@@ -120,12 +120,12 @@ export function PricingHistory(props: {
                   )}
                 {[
                   {
-                    label: discounts ? t('Excluded channels') : addedLabel,
+                    label: discounts ? t('Blocked channels') : addedLabel,
                     ids: change.added,
                   },
                   {
                     label: discounts
-                      ? t('Channel exclusions removed')
+                      ? t('Unblocked channels')
                       : t('Channels removed'),
                     ids: change.removed,
                   },

@@ -12,10 +12,11 @@ import (
 )
 
 type RealtimePricingCandidate struct {
-	ID     int    `json:"id"`
-	Name   string `json:"name"`
-	Status int    `json:"status"`
-	Models string `json:"models"`
+	OrganizationBlockedModels []string `json:"organization_blocked_models,omitempty"`
+	ID                        int      `json:"id"`
+	Name                      string   `json:"name"`
+	Status                    int      `json:"status"`
+	Models                    string   `json:"models"`
 }
 
 func RealtimePricingCandidates(tx *gorm.DB, operator int) ([]RealtimePricingCandidate, error) {
@@ -125,15 +126,9 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 			if err != nil {
 				return err
 			}
-			var members []OrganizationMember
-			if err := tx.Where("user_id = ? AND left_at = 0", userID).Limit(2).Find(&members).Error; err != nil {
+			result.OrganizationID, err = pricingOrganizationID(tx, userID)
+			if err != nil {
 				return err
-			}
-			if len(members) > 1 {
-				return ErrResellerDataCorrupt
-			}
-			if len(members) == 1 {
-				result.OrganizationID = members[0].OrganizationId
 			}
 		}
 		if result.OrganizationID > 0 {
@@ -205,8 +200,12 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 				if err != nil {
 					return err
 				}
+				for _, id := range rule.ExcludedChannelIDs {
+					if _, granted := snapshot.Channels[id]; granted && (rule.Scope != "" || slices.Contains(rule.ChannelIDs, id)) {
+						customerExclusions[name] = append(customerExclusions[name], id)
+					}
+				}
 				applyRealtimeModelScope(snapshot, rule, price)
-				customerExclusions[name] = rule.ExcludedChannelIDs
 			}
 		}
 		for _, ch := range candidates {
@@ -222,10 +221,10 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 						continue
 					}
 					var ok bool
-					if price, ok = snapshot.Channels[ch.ID]; !ok {
+					_, excluded = slices.BinarySearch(customerExclusions[name], ch.ID)
+					if price, ok = snapshot.Channels[ch.ID]; !ok && !excluded {
 						continue
 					}
-					_, excluded = slices.BinarySearch(customerExclusions[name], ch.ID)
 				} else {
 					var rule RealtimePricingItem
 					rule, price, err = effectiveRealtimeModelRule(personal, organization, name)
@@ -236,18 +235,19 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 						continue
 					}
 					_, excluded = slices.BinarySearch(rule.ExcludedChannelIDs, ch.ID)
-					if excluded {
-						price = realtimeSystemPrice()
-					}
 				}
-				if subject == "organization" && price.Source != "organization" && !excluded {
+				if excluded {
+					result.Rows = append(result.Rows, RealtimePricingPreviewRow{Model: name, ChannelID: ch.ID, Unavailable: true, Excluded: true})
+					continue
+				}
+				if subject == "organization" && price.Source != "organization" {
 					continue
 				}
 				unavailable := !availability.includes(name, ch.ID)
-				if !unavailable && !excluded {
+				if !unavailable {
 					delete(blocked, name)
 				}
-				result.Rows = append(result.Rows, RealtimePricingPreviewRow{Model: name, ChannelID: ch.ID, Ratio: formatPersonalRatio(price.CustomerRatio), Source: price.Source, Unavailable: unavailable, Excluded: excluded})
+				result.Rows = append(result.Rows, RealtimePricingPreviewRow{Model: name, ChannelID: ch.ID, Ratio: formatPersonalRatio(price.CustomerRatio), Source: price.Source, Unavailable: unavailable})
 			}
 		}
 		for name := range blocked {

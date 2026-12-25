@@ -36,11 +36,14 @@ func LoadPersonalRequestPricing(c *gin.Context, userID int, modelName string) (*
 	}
 	c.Set(personalPricingContextKey, snapshot)
 	if snapshot.RestrictsChannels() {
-		ids := make([]int, 0, len(snapshot.Channels))
-		for id := range snapshot.Channels {
-			ids = append(ids, id)
+		filter := dto.ChannelFilter{Kind: dto.FilterPersonalAuthorization, ExcludedChannelIDs: snapshot.ExcludedChannelIDs}
+		if snapshot.RequiresChannelGrant() {
+			filter.AllowedChannelIDs = make([]int, 0, len(snapshot.Channels))
+			for id := range snapshot.Channels {
+				filter.AllowedChannelIDs = append(filter.AllowedChannelIDs, id)
+			}
 		}
-		GetChannelConstraints(c).AddFilter(dto.ChannelFilter{Kind: dto.FilterPersonalAuthorization, AllowedChannelIDs: ids})
+		GetChannelConstraints(c).AddFilter(filter)
 	}
 	return snapshot, nil
 }

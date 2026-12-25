@@ -1,6 +1,8 @@
 package model
 
 import (
+	"slices"
+
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 )
@@ -26,44 +28,32 @@ func realtimePricingModelNames(snapshots map[string]*types.PersonalPricingSnapsh
 // channel, so another subject's rule cannot fill gaps in its channel scope.
 func effectiveRealtimeModelRule(personal, organization *RealtimePricingConfig, model string) (RealtimePricingItem, types.PersonalChannelPrice, error) {
 	routingName := ratio_setting.RoutingMatchModelName(model)
-	for _, source := range []struct {
-		config *RealtimePricingConfig
-		name   string
-	}{{personal, "user"}, {organization, "organization"}} {
-		var selected RealtimePricingItem
-		for _, item := range source.config.Items {
-			if item.Disabled {
-				continue
-			}
-			if item.Scope == pricingScopeFamily {
-				if selected.Model == "" && item.Model == pricingFamily(routingName) {
-					selected = item
-				}
-				continue
-			}
-			if item.Model == model {
-				selected = item
-				break
-			}
-			if item.Model == routingName {
-				selected = item
-			}
-		}
-		if selected.Model == "" {
-			continue
-		}
-		ratio, err := ParseRealtimePricingRatio(selected.Ratio)
-		if err != nil {
-			return RealtimePricingItem{}, types.PersonalChannelPrice{}, err
-		}
-		return selected, types.PersonalChannelPrice{
-			CustomerRatio: ratio, AgentRatio: ResellerRatioScale, Source: source.name, Revision: source.config.Revision,
-		}, nil
+	selected := organization.matchingRule(model, routingName)
+	source, revision := "organization", organization.Revision
+	if own := personal.matchingRule(model, routingName); own.Model != "" {
+		selected = own.withOrganizationBlocks(selected.ExcludedChannelIDs)
+		source, revision = "user", personal.Revision
 	}
-	return RealtimePricingItem{}, realtimeSystemPrice(), nil
+	if selected.Model == "" {
+		return RealtimePricingItem{}, realtimeSystemPrice(), nil
+	}
+	ratio, err := ParseRealtimePricingRatio(selected.Ratio)
+	if err != nil {
+		return RealtimePricingItem{}, types.PersonalChannelPrice{}, err
+	}
+	return selected, types.PersonalChannelPrice{
+		CustomerRatio: ratio, AgentRatio: ResellerRatioScale, Source: source, Revision: revision,
+	}, nil
 }
 
 func applyRealtimeModelScope(snapshot *types.PersonalPricingSnapshot, rule RealtimePricingItem, price types.PersonalChannelPrice) {
+	snapshot.ExcludedChannelIDs = rule.ExcludedChannelIDs
+	if len(rule.ExcludedChannelIDs) > 0 && len(rule.ChannelIDs) > 0 {
+		rule.ChannelIDs = slices.DeleteFunc(slices.Clone(rule.ChannelIDs), func(id int) bool {
+			_, excluded := slices.BinarySearch(rule.ExcludedChannelIDs, id)
+			return excluded
+		})
+	}
 	if snapshot.AgentUserID > 0 {
 		if rule.Scope != "" {
 			applyResellerDiscount(snapshot, rule, price)
@@ -80,9 +70,6 @@ func applyRealtimeModelScope(snapshot *types.PersonalPricingSnapshot, rule Realt
 	snapshot.Channels = make(map[int]types.PersonalChannelPrice, len(rule.ChannelIDs))
 	for _, id := range rule.ChannelIDs {
 		snapshot.Channels[id] = price
-	}
-	for _, id := range rule.ExcludedChannelIDs {
-		snapshot.Channels[id] = realtimeSystemPrice()
 	}
 }
 

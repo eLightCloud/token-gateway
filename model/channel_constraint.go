@@ -114,7 +114,17 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		base, _ := seedanceenhance.SplitEnhanced(modelName)
 		_, bound := ch.SeedanceVideoBase(base)
 		return bound && ch.SupportsSeedanceV3()
-	case dto.FilterPersonalAuthorization, dto.FilterSeedanceAsset:
+	case dto.FilterPersonalAuthorization:
+		if len(filter.ExcludedChannelIDs) > 0 {
+			if _, blocked := slices.BinarySearch(filter.ExcludedChannelIDs, ch.Id); blocked {
+				return false
+			}
+			if filter.AllowedChannelIDs == nil {
+				return true
+			}
+		}
+		return slices.Contains(filter.AllowedChannelIDs, ch.Id)
+	case dto.FilterSeedanceAsset:
 		return slices.Contains(filter.AllowedChannelIDs, ch.Id)
 	case dto.FilterRequestPath:
 		if filter.RequestPath == "" {

@@ -20,7 +20,7 @@ func DiscountedCatalogModels(snapshots map[string]*types.PersonalPricingSnapshot
 		if snapshot == nil {
 			continue
 		}
-		if price := snapshot.AllChannels; price != nil && !snapshot.RestrictsChannels() && price.CustomerRatio > 0 && price.CustomerRatio < ResellerRatioScale {
+		if price := snapshot.AllChannels; price != nil && !snapshot.RequiresChannelGrant() && price.CustomerRatio > 0 && price.CustomerRatio < ResellerRatioScale {
 			allChannelModels[name] = snapshot
 		}
 		for id, price := range snapshot.Channels {

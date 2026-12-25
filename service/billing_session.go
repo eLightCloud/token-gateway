@@ -197,7 +197,15 @@ func (s *BillingSession) Refund(c *gin.Context) {
 		journal.SubscriptionPreConsumeRequestId = s.relayInfo.RequestId
 		journal.SubscriptionPreConsumed = int(subscription.preConsumed)
 	}
-	if err := attachPersonalJournal(c, s.relayInfo, journal, 0, "refund", nil); err != nil {
+	// A retry can be rejected after channel selection. Refund the reservation
+	// on the last funded channel, even when the rejected channel has no price.
+	refundInfo := s.relayInfo
+	if reserved := s.personalReservation; reserved != nil && (refundInfo.ChannelMeta == nil || reserved.ChannelID != refundInfo.ChannelId) {
+		original := *refundInfo
+		original.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: reserved.ChannelID}
+		refundInfo = &original
+	}
+	if err := attachPersonalJournal(c, refundInfo, journal, 0, "refund", nil); err != nil {
 		s.mu.Unlock()
 		common.SysError("personal refund intent failed: " + err.Error())
 		return

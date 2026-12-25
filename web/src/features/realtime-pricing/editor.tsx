@@ -62,7 +62,10 @@ import {
 } from './api'
 import { DiscountDialog } from './discount-dialog'
 import { GroupPricingPreview } from './group-pricing-preview'
-import { unavailablePricingScopes } from './group-pricing-status'
+import {
+  blockedPersonalSelections,
+  unavailablePricingScopes,
+} from './group-pricing-status'
 import { PricingHistory } from './history'
 import { discountDraft } from './lib/discount-channels'
 import { conflictingModels, discountPreview } from './lib/discounts'
@@ -193,18 +196,24 @@ function PricingDraft(props: {
   })
   const [pendingRules, setPendingRules] = useState<PricingRule[] | null>(null)
   const savePreview = useMutation({
-    mutationFn: async (rules: PricingRule[]) => ({
-      rules,
-      preview: await previewPricing(
+    mutationFn: async (rules: PricingRule[]) => {
+      const preview = await previewPricing(
         props.subject,
         props.subjectID,
         rules,
         requestMode
-      ),
-    }),
+      )
+      const blockedSelections =
+        personal && !discounts ? blockedPersonalSelections(preview, rules) : []
+      return { rules, preview, blockedSelections }
+    },
     meta: { errorToast: false },
-    onSuccess: ({ rules, preview }) => {
-      if (switching || unavailablePricingScopes(preview).length) {
+    onSuccess: ({ rules, preview, blockedSelections }) => {
+      if (
+        switching ||
+        unavailablePricingScopes(preview).length ||
+        blockedSelections.length
+      ) {
         setPendingRules(rules)
       } else {
         save.mutate(rules)
@@ -309,6 +318,7 @@ function PricingDraft(props: {
   )
   const busy = blocked || save.isPending || savePreview.isPending
   const unavailable = unavailablePricingScopes(savePreview.data?.preview)
+  const blockedSelections = savePreview.data?.blockedSelections ?? []
   const showPreviewChannels =
     !discounts || preview.data?.rows.some((row) => row.excluded)
   const closeEditor = () => {
@@ -349,7 +359,7 @@ function PricingDraft(props: {
                 <>
                   {' '}
                   {t(
-                    'An enabled personal rule sets the channel scope and price for the whole model. Disabling it restores inherited pricing and routing.'
+                    'Personal rules set the model rate and channel selection. Organization blocks still apply. Disabling the personal rule restores inherited pricing and routing.'
                   )}
                 </>
               )}
@@ -539,10 +549,10 @@ function PricingDraft(props: {
               <p>
                 {discounts
                   ? t(
-                      'Saving pauses all selected-channel rules and their routing restrictions. Only all-channel discounts will apply. You can switch back to restore the saved rules.'
+                      'Saving pauses the selected-channel rules and activates the discounts and channel blocks in this mode. You can switch back to restore the saved rules.'
                     )
                   : t(
-                      'Saving pauses discounts across all channels and restores the selected-channel rules and their routing restrictions.'
+                      'Saving pauses the all-channel discounts and channel blocks and restores the selected-channel rules and their routing restrictions.'
                     )}
               </p>
             )}
@@ -551,11 +561,32 @@ function PricingDraft(props: {
                 {t('This mode has no rules. All models will inherit pricing.')}
               </p>
             )}
+            {blockedSelections.length > 0 && (
+              <div>
+                <p>
+                  {t(
+                    'The organization blocks these selected channels. Requests cannot use them.'
+                  )}
+                </p>
+                <ul className='max-h-40 overflow-auto break-all'>
+                  {blockedSelections.map((row) => {
+                    const channel = props.data.candidates.find(
+                      (c) => c.id === row.channel_id
+                    )
+                    return (
+                      <li key={`${row.model}:${row.channel_id}`}>
+                        {row.model} · {channel?.name} #{row.channel_id}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            )}
             {unavailable.length > 0 && (
               <p className='max-h-40 overflow-auto break-all'>
                 {discounts
                   ? t(
-                      'No channels currently qualify for the discount on {{models}}. You can still save these rules.',
+                      'Requests for {{models}} will fail when these rules apply because no channels are available. Save anyway?',
                       { models: unavailable.join(', ') }
                     )
                   : t(
@@ -691,13 +722,16 @@ function PricingDraft(props: {
                   {
                     id: 'ratio',
                     header: t('Ratio'),
-                    cell: (r) => `${formatNumber(Number(r.ratio), locale)}×`,
+                    cell: (r) =>
+                      r.excluded
+                        ? '—'
+                        : `${formatNumber(Number(r.ratio), locale)}×`,
                   },
                   {
                     id: 'availability',
                     header: t('Effective status'),
                     cell: (r) => {
-                      if (r.excluded) return t('Excluded from discount')
+                      if (r.excluded) return t('Blocked by rule')
                       return r.unavailable ? t('Unavailable') : t('Effective')
                     },
                   },
@@ -705,7 +739,7 @@ function PricingDraft(props: {
                     id: 'source',
                     header: t('Pricing source'),
                     cell: (r) => {
-                      return pricingSourceLabel(r.source, t)
+                      return r.excluded ? '—' : pricingSourceLabel(r.source, t)
                     },
                   },
                 ]}

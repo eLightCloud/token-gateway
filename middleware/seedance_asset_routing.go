@@ -92,11 +92,9 @@ func selectSeedanceAssetChannel(c *gin.Context, publicModel, sameChannelAs strin
 	allowed := make(map[int]bool)
 	for name, channelIDs := range byModel {
 		for _, id := range channelIDs {
-			if grants[name].RestrictsChannels() {
-				if _, ok := grants[name].Channels[id]; !ok {
-					denied = true
-					continue
-				}
+			if !grants[name].AllowsChannel(id) {
+				denied = true
+				continue
 			}
 			allowed[id] = true
 			if catalog != nil {

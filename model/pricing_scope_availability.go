@@ -3,6 +3,7 @@ package model
 import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -19,7 +20,9 @@ func loadPricingChannelAvailability(tx *gorm.DB, channelIDs []int, groups []stri
 	query := tx.Model(&Ability{}).Select("abilities.model", "abilities.channel_id").
 		Joins("JOIN channels ON channels.id = abilities.channel_id").
 		Where("abilities.enabled = ? AND channels.status = ?", true, common.ChannelStatusEnabled)
-	if len(allChannelModels) > 0 {
+	if len(channelIDs) == 0 {
+		query = query.Where("abilities.model IN ?", allChannelModels)
+	} else if len(allChannelModels) > 0 {
 		query = query.Where("(abilities.channel_id IN ? OR abilities.model IN ?)", channelIDs, allChannelModels)
 	} else {
 		query = query.Where("abilities.channel_id IN ?", channelIDs)
@@ -65,33 +68,30 @@ func FilterModelsByPricingScope(userID int, names, groups []string) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	ids := make(map[int]bool)
-	for _, snapshot := range snapshots {
+	scoped := make(map[string]*types.PersonalPricingSnapshot)
+	for name, snapshot := range snapshots {
 		if snapshot.RestrictsChannels() {
-			for id := range snapshot.Channels {
-				ids[id] = true
-			}
+			scoped[name] = snapshot
 		}
 	}
-	channelIDs := make([]int, 0, len(ids))
-	for id := range ids {
-		channelIDs = append(channelIDs, id)
-	}
-	available, err := loadPricingChannelAvailability(DB, channelIDs, groups)
+	available, err := loadPricingChannelAvailability(DB, nil, groups, realtimePricingModelNames(scoped)...)
 	if err != nil {
 		return nil, err
 	}
 	result := make([]string, 0, len(names))
+models:
 	for _, name := range names {
-		snapshot := snapshots[name]
-		if !snapshot.RestrictsChannels() {
+		snapshot := scoped[name]
+		if snapshot == nil {
 			result = append(result, name)
 			continue
 		}
-		for id := range snapshot.Channels {
-			if available.includes(name, id) {
-				result = append(result, name)
-				break
+		for _, route := range []string{name, ratio_setting.RoutingMatchModelName(name)} {
+			for id := range available[route] {
+				if snapshot.AllowsChannel(id) {
+					result = append(result, name)
+					continue models
+				}
 			}
 		}
 	}

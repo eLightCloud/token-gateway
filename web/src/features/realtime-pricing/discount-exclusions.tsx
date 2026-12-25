@@ -20,6 +20,7 @@ import { Controller, type Control } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { MultiSelect, type Option } from '@/components/multi-select'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 
 import type { PricingWorkspace } from './api'
@@ -30,19 +31,31 @@ export function DiscountExclusions(props: {
   control: Control<Discounts>
   candidates: PricingWorkspace['candidates']
   applicable: Set<number>
+  models: string[]
+  blockedModels: string[]
   previous?: number[]
 }) {
   const { t } = useTranslation()
   const options: Option[] = []
+  const models = new Set(props.models)
   const stale = new Set(props.previous)
   for (const channel of props.candidates) {
     const applies = props.applicable.has(channel.id)
     if (!applies && !stale.has(channel.id)) continue
     stale.delete(channel.id)
+    const blocked = channel.organization_blocked_models?.filter((name) =>
+      models.has(name)
+    )
+    let hint = applies && channel.status === 1 ? undefined : t('Unavailable')
+    if (blocked?.length) {
+      hint = t('Blocked by organization for {{models}}', {
+        models: blocked.join(', '),
+      })
+    }
     options.push({
       value: String(channel.id),
       label: `${channel.name} #${channel.id}`.trim(),
-      hint: applies && channel.status === 1 ? undefined : t('Unavailable'),
+      hint,
     })
   }
   for (const id of stale) {
@@ -50,15 +63,19 @@ export function DiscountExclusions(props: {
   }
   return (
     <Field data-disabled={!options.length}>
-      <FieldLabel htmlFor={props.id}>{t('Excluded channels')}</FieldLabel>
+      <FieldLabel htmlFor={props.id}>{t('Blocked channels')}</FieldLabel>
       <Controller
         control={props.control}
         name='exclusions'
         render={({ field }) => (
           <MultiSelect
             id={props.id}
-            placeholder={t('Select channels to exclude')}
-            aria-describedby={`${props.id}-hint`}
+            placeholder={t('Select channels to block')}
+            aria-describedby={
+              props.blockedModels.length
+                ? `${props.id}-hint ${props.id}-warning`
+                : `${props.id}-hint`
+            }
             options={options}
             selected={field.value.map(String)}
             onChange={(ids) => field.onChange(ids.map(Number))}
@@ -71,9 +88,19 @@ export function DiscountExclusions(props: {
       />
       <FieldDescription id={`${props.id}-hint`}>
         {t(
-          'Leave empty for all channels. Excluded channels remain usable. When this rule applies, they use regular pricing with no additional discount.'
+          'Leave empty to add no channel blocks. Requests cannot use the blocked channels from either personal or organization rules, even on retries.'
         )}
       </FieldDescription>
+      {props.blockedModels.length > 0 && (
+        <Alert variant='destructive' id={`${props.id}-warning`}>
+          <AlertDescription className='max-h-32 overflow-auto break-all'>
+            {t(
+              'No channels remain for {{models}} after applying the channel blocks. Requests for these models will fail.',
+              { models: props.blockedModels.join(', ') }
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
     </Field>
   )
 }

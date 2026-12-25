@@ -100,6 +100,11 @@ func GetRealtimePricing(c *gin.Context) {
 			if err != nil || kind != "" {
 				return err
 			}
+			if phase == "active" {
+				if err := model.MarkOrganizationChannelBlocks(tx, id, candidates); err != nil {
+					return err
+				}
+			}
 		}
 		result["families"] = model.RealtimePricingFamilies(candidates, config)
 		return nil
