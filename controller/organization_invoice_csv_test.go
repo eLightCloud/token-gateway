@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"encoding/csv"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -271,8 +272,13 @@ func TestOrganizationReviewKeepsIndependentSectionsWhenDiscountsFail(t *testing.
 	assert.NotContains(t, buf.String(), "历史优惠无法核对")
 
 	invoice.Discounts.Status = "partial"
+	invoice.Accounts = []model.OrganizationInvoiceAccount{{UserId: 91, Username: "alice", GrossQuota: 800}}
+	invoice.ModelRows = []model.OrganizationInvoiceModelRow{{
+		ModelName: "verified-zero", AccountAmounts: []model.OrganizationInvoiceAccountAmount{{UserId: 91, GrossQuota: 800}},
+	}}
+	invoice.GrossTotalQuota = 800
 	invoice.Discounts.Rows = []model.OrganizationInvoiceDiscountRow{{
-		Model: "verified-zero", Source: "system", Ratio: 1_000_000, Records: 1, Base: 500, Charged: 500,
+		UserID: 91, Model: "verified-zero", Source: "system", Ratio: 1_000_000, Records: 1, Base: 500, Charged: 500,
 	}}
 	buf.Reset()
 	writer = csv.NewWriter(&buf)
@@ -283,4 +289,113 @@ func TestOrganizationReviewKeepsIndependentSectionsWhenDiscountsFail(t *testing.
 	assert.Contains(t, buf.String(), "优惠缺少凭据笔数,3")
 	assert.Contains(t, buf.String(), "# 计价详情\n账号,模型,计价来源,约定倍率")
 	assert.Contains(t, buf.String(), "verified-zero,基础计价,1,0.001000,0.000000,0.001000\n")
+	assert.Contains(t, buf.String(), "alice,verified-zero,计价待核对,,,,0.000600\n")
+	assert.NotContains(t, buf.String(), "CNY")
+}
+
+func TestOrganizationInvoicePricingCSVReconcilesAllGroups(t *testing.T) {
+	invoice := &model.OrganizationInvoice{
+		Period: model.OrganizationInvoicePeriod{StartDate: "2026-11-01", EndDate: "2026-11-30"},
+		Export: &model.OrganizationInvoiceDelivery{QuotaPerUSD: "500000"},
+		Accounts: []model.OrganizationInvoiceAccount{
+			{UserId: 1, Username: "alice", GrossQuota: 1250, GrossAmountUSD: "0.0025"},
+			{UserId: 2, Username: "bob", GrossQuota: 150, GrossAmountUSD: "0.0003"},
+		},
+		GrossTotalQuota: 1400, GrossTotalAmountUSD: "0.0028",
+		Discounts: &model.OrganizationInvoiceDiscounts{Status: "partial", RawRows: 17, Rows: []model.OrganizationInvoiceDiscountRow{
+			{
+				UserID: 1, Model: "shared", Source: "organization", Ratio: 800000, Records: 2, Base: 200, Charged: 160,
+				HistoricalRecords: 2, HistoricalBase: decimal.New(2800, -6), HistoricalCharged: decimal.New(2240, -6),
+			},
+			{UserID: 1, Model: "shared", Source: "organization", Ratio: 900000, Records: 1, Base: 100, Charged: 90},
+			{UserID: 1, Model: "shared", Source: "user", Ratio: 800000, Records: 1, Base: 100, Charged: 80},
+			{UserID: 2, Model: "shared", Source: "agent", Ratio: 800000, Records: 1, Base: 100, Charged: 80},
+		}},
+		ModelRows: []model.OrganizationInvoiceModelRow{
+			{ModelName: "shared", GrossQuota: 500, GrossAmountUSD: "0.001", AccountAmounts: []model.OrganizationInvoiceAccountAmount{
+				{UserId: 1, GrossQuota: 400, GrossAmountUSD: "0.0008"}, {UserId: 2, GrossQuota: 100, GrossAmountUSD: "0.0002"},
+			}},
+			{ModelName: "=legacy", GrossQuota: 100, GrossAmountUSD: "0.0002", AccountAmounts: []model.OrganizationInvoiceAccountAmount{
+				{UserId: 1, GrossQuota: 50, GrossAmountUSD: "0.0001"}, {UserId: 2, GrossQuota: 50, GrossAmountUSD: "0.0001"},
+			}},
+		},
+	}
+	for i := range 8 {
+		name := "model-" + strconv.Itoa(i)
+		invoice.ModelRows = append(invoice.ModelRows, model.OrganizationInvoiceModelRow{
+			ModelName: name, GrossQuota: 100, GrossAmountUSD: "0.0002", AccountAmounts: []model.OrganizationInvoiceAccountAmount{
+				{UserId: 1, GrossQuota: 100, GrossAmountUSD: "0.0002"}, {UserId: 2, GrossAmountUSD: "0"},
+			},
+		})
+		invoice.Discounts.Rows = append(invoice.Discounts.Rows, model.OrganizationInvoiceDiscountRow{
+			UserID: 1, Model: name, Source: "system", Ratio: 1000000, Records: 1, Base: 100, Charged: 100,
+		})
+	}
+
+	var buf bytes.Buffer
+	writer := csv.NewWriter(&buf)
+	require.NoError(t, writeOrganizationInvoiceDeliveryFile(writer, &model.OrganizationInvoiceExportContext{}, invoice, nil, model.OrganizationInvoiceExportFormat))
+	writer.Flush()
+	require.NoError(t, writer.Error())
+	assert.Contains(t, buf.String(), "优惠金额（账单 USD）,0.000180,计价说明,优惠金额仅含可核对的消费")
+	_, section, found := strings.Cut(buf.String(), "# 计价详情\n")
+	require.True(t, found)
+	section, _, found = strings.Cut(section, "# 退款与资金返还明细")
+	require.True(t, found)
+	records, err := csv.NewReader(strings.NewReader(section)).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, records, 1+16)
+	groups := make(map[[4]string][]string)
+	var total decimal.Decimal
+	for _, row := range records[1:] {
+		require.Len(t, row, 10)
+		key := [4]string(row[:4])
+		require.NotContains(t, groups, key)
+		groups[key] = row[4:]
+		charge, err := decimal.NewFromString(row[6])
+		require.NoError(t, err)
+		total = total.Add(charge)
+	}
+	assert.Equal(t, "0.002800", total.StringFixed(6))
+	assert.Contains(t, buf.String(), "消费金额（账单 USD）,"+total.StringFixed(6)+"\n")
+	assert.Equal(t, []string{"0.000400", "0.000080", "0.000320", "0.000560", "0.002240", ""}, groups[[4]string{"alice", "shared", "组织约定价", "0.8"}])
+	assert.Contains(t, groups, [4]string{"alice", "shared", "组织约定价", "0.9"})
+	assert.Contains(t, groups, [4]string{"alice", "shared", "个人约定价", "0.8"})
+	assert.Contains(t, groups, [4]string{"bob", "shared", "代理约定价", "0.8"})
+	assert.Equal(t, []string{"", "", "0.000140", "", "", "缺历史换算依据"}, groups[[4]string{"alice", "shared", "计价待核对", ""}])
+	assert.Equal(t, []string{"", "", "0.000040", "", "", "缺历史换算依据"}, groups[[4]string{"bob", "shared", "计价待核对", ""}])
+	assert.Contains(t, groups, [4]string{"bob", "'=legacy", "计价待核对", ""})
+
+	// A surplus in one account must not be offset by another account's gap.
+	invoice.Discounts.Rows[3].Charged = 101
+	require.Error(t, writeOrganizationInvoiceDeliveryFile(csv.NewWriter(&buf), &model.OrganizationInvoiceExportContext{}, invoice, nil, model.OrganizationInvoiceExportFormat))
+}
+
+func TestOrganizationInvoicePricingCSVWithoutPricingEvidence(t *testing.T) {
+	invoice := &model.OrganizationInvoice{
+		Export:          &model.OrganizationInvoiceDelivery{QuotaPerUSD: "3"},
+		ExpenseCoverage: model.OrganizationInvoiceExpenseCoverage{TotalRows: 2, Status: "complete"},
+		GrossTotalQuota: 2, GrossTotalAmountUSD: "0.6666666667",
+		Accounts: []model.OrganizationInvoiceAccount{
+			{UserId: 1, Username: "alice", GrossQuota: 1, GrossAmountUSD: "0.3333333333"},
+			{UserId: 2, Username: "bob", GrossQuota: 1, GrossAmountUSD: "0.3333333333"},
+		},
+		ModelRows: []model.OrganizationInvoiceModelRow{{
+			ModelName: "legacy", GrossQuota: 2, GrossAmountUSD: "0.6666666667",
+			AccountAmounts: []model.OrganizationInvoiceAccountAmount{
+				{UserId: 1, GrossQuota: 1, GrossAmountUSD: "0.3333333333"},
+				{UserId: 2, GrossQuota: 1, GrossAmountUSD: "0.3333333333"},
+			},
+		}},
+	}
+	var buf bytes.Buffer
+	writer := csv.NewWriter(&buf)
+	require.NoError(t, writeOrganizationInvoiceDeliveryFile(writer, &model.OrganizationInvoiceExportContext{}, invoice, nil, model.OrganizationInvoiceExportFormat))
+	writer.Flush()
+	require.NoError(t, writer.Error())
+	assert.Contains(t, buf.String(), "消费金额（账单 USD）,0.666667\n")
+	assert.Contains(t, buf.String(), "优惠金额（账单 USD）,,计价说明,历史优惠无法核对")
+	assert.Contains(t, buf.String(), "alice,legacy,计价待核对,,,,0.333333,,,缺历史换算依据\n")
+	assert.Contains(t, buf.String(), "bob,legacy,计价待核对,,,,0.333333,,,缺历史换算依据\n")
+	assert.Contains(t, buf.String(), ",,舍入差额,,,,0.000001,,,\n")
 }
