@@ -90,6 +90,116 @@ func setupManageUserTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestAdminUserListOrganizations(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Organization{}, &model.OrganizationMember{}))
+	require.NoError(t, db.Create(&[]model.User{
+		{Id: 11, Username: "member", AffCode: "member", Quota: 4420000, UsedQuota: 580000},
+		{Id: 12, Username: "former", AffCode: "former"},
+		{Id: 13, Username: "agent", AffCode: "agent", ResellerKind: "agent"},
+	}).Error)
+	require.NoError(t, db.Delete(&model.User{}, 12).Error)
+	require.NoError(t, db.Create(&[]model.Organization{
+		{Id: 1, Name: "Former organization"},
+		{Id: 2, Name: "产品组", Status: model.OrganizationStatusDisabled},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.OrganizationMember{
+		{UserId: 11, OrganizationId: 1, JoinedAt: 1, LeftAt: 2},
+		{UserId: 11, OrganizationId: 2, JoinedAt: 3},
+		{UserId: 12, OrganizationId: 1, JoinedAt: 1, LeftAt: 2},
+	}).Error)
+
+	type userRow struct {
+		ID               int    `json:"id"`
+		OrganizationName string `json:"organization_name"`
+		Quota            int64  `json:"quota"`
+		UsedQuota        int64  `json:"used_quota"`
+		ResellerKind     string `json:"reseller_kind"`
+	}
+	member := userRow{ID: 11, OrganizationName: "产品组", Quota: 4420000, UsedQuota: 580000}
+	for _, tc := range []struct {
+		name     string
+		path     string
+		handler  gin.HandlerFunc
+		token    bool
+		total    int
+		expected []userRow
+	}{
+		{"list", "/api/user/", GetAllUsers, false, 3, []userRow{{ID: 13, ResellerKind: "agent"}, {ID: 12}, member}},
+		{"second page", "/api/user/?p=2&page_size=2", GetAllUsers, false, 3, []userRow{member}},
+		{"search", "/api/user/search?keyword=member", SearchUsers, false, 1, []userRow{member}},
+		{"account filter", "/api/user/search?reseller_kind=ordinary&sort_by=quota&sort_order=desc", SearchUsers, false, 2, []userRow{member, {ID: 12}}},
+		{"current organization", "/api/user/search?organization_id=2", SearchUsers, false, 1, []userRow{member}},
+		{"combined filters", "/api/user/search?organization_id=2&reseller_kind=ordinary&group=default&role=1&status=1&keyword=member", SearchUsers, false, 1, []userRow{member}},
+		{"past memberships excluded", "/api/user/search?organization_id=1", SearchUsers, false, 0, []userRow{}},
+		{"unassigned second page", "/api/user/?organization_id=0&p=2&page_size=1", GetAllUsers, false, 2, []userRow{{ID: 12}}},
+		{"unassigned ordinary users", "/api/user/search?organization_id=0&reseller_kind=ordinary", SearchUsers, false, 1, []userRow{{ID: 12}}},
+		{"unassigned deleted users", "/api/user/search?organization_id=0&status=-1", SearchUsers, false, 1, []userRow{{ID: 12}}},
+		{"unassigned enabled users", "/api/user/search?organization_id=0&status=1", SearchUsers, false, 1, []userRow{{ID: 13, ResellerKind: "agent"}}},
+		{"no matches", "/api/user/search?keyword=absent", SearchUsers, false, 0, []userRow{}},
+		{"user read token", "/api/user/search?keyword=member", SearchUsers, true, 1, []userRow{{ID: 11, Quota: 4420000, UsedQuota: 580000}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, tc.path, nil)
+			c.Set("role", common.RoleAdminUser)
+			c.Set("use_access_token", tc.token)
+			tc.handler(c)
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Total int       `json:"total"`
+					Items []userRow `json:"items"`
+				} `json:"data"`
+			}
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+			require.True(t, result.Success)
+			assert.Equal(t, tc.total, result.Data.Total)
+			assert.Equal(t, tc.expected, result.Data.Items)
+			if tc.token {
+				assert.NotContains(t, recorder.Body.String(), "organization_name")
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		id     string
+		token  bool
+		status int
+	}{
+		{"invalid organization", "abc", false, http.StatusBadRequest},
+		{"negative organization", "-1", false, http.StatusBadRequest},
+		{"user read token cannot infer members", "2", true, http.StatusForbidden},
+		{"user read token cannot infer unassigned users", "0", true, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/user/search?organization_id="+tc.id, nil)
+			c.Set("role", common.RoleAdminUser)
+			c.Set("use_access_token", tc.token)
+			SearchUsers(c)
+			assert.Equal(t, tc.status, recorder.Code)
+			assert.NotContains(t, recorder.Body.String(), `"total"`)
+			assert.NotContains(t, recorder.Body.String(), `"items"`)
+		})
+	}
+
+	t.Run("conflicting current memberships cannot be exported as one organization", func(t *testing.T) {
+		require.NoError(t, db.Create(&model.OrganizationMember{UserId: 11, OrganizationId: 1, JoinedAt: 4}).Error)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/user/", nil)
+		c.Set("role", common.RoleAdminUser)
+		GetAllUsers(c)
+		assert.Contains(t, recorder.Body.String(), `"success":false`)
+		assert.Contains(t, recorder.Body.String(), "A user belongs to multiple organizations")
+	})
+}
+
 func performManageUserRequest(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return performVerifiedManageUserRequest(t, body, service.AuthIdentity{UserID: 9999}, "")

@@ -58,6 +58,22 @@ async function renderUsers(initialEntry = '/users/') {
     if (url === '/api/group/') {
       return { data: { success: true, data: ['default', 'image', 'premium'] } }
     }
+    if (url.startsWith('/api/admin/organizations?')) {
+      const page = Number(new URL(url, location.origin).searchParams.get('p'))
+      const items =
+        page === 1
+          ? Array.from({ length: 100 }, (_, index) => ({
+              id: index + 1,
+              name: index === 0 ? 'Northwind' : `Studio ${index}`,
+            }))
+          : [{ id: 101, name: 'Northwind' }]
+      return {
+        data: {
+          success: true,
+          data: { items, total: 101, page, page_size: 100 },
+        },
+      }
+    }
     return {
       data: {
         success: true,
@@ -175,4 +191,100 @@ it('restores the user group filter from the page URL on load', async () => {
   expect(get).toHaveBeenCalledWith(premiumSearchUrl)
   expect(get).not.toHaveBeenCalledWith('/api/user/', expect.anything())
   expect(getGroupFilterTrigger()).toHaveTextContent('premium')
+})
+
+it('finds a same-name organization on the second page and filters users by its ID', async () => {
+  const user = userEvent.setup()
+  const { get, router } = await renderUsers()
+  const filter = screen.getByRole('button', { name: 'Current organization' })
+  await user.click(filter)
+  await user.type(
+    screen.getByPlaceholderText('Current organization'),
+    'Northwind'
+  )
+  expect(
+    await screen.findByRole('option', { name: 'Northwind #1' })
+  ).toBeVisible()
+  expect(screen.queryByRole('option', { name: 'Studio 1' })).toBeNull()
+  await user.click(screen.getByRole('option', { name: 'Northwind #101' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith('/api/user/search', {
+      params: expect.objectContaining({ organization_id: '101' }),
+    })
+  )
+  expect(router.state.location.search).toMatchObject({
+    organization_id: ['101'],
+  })
+  expect(filter).toHaveTextContent('Northwind #101')
+})
+
+it('replaces an unknown organization with unassigned users and clears the filter', async () => {
+  const user = userEvent.setup()
+  const { get, router } = await renderUsers(
+    '/users/?organization_id=%5B%22404%22%5D'
+  )
+  const filter = screen.getByRole('button', { name: /^Current organization/ })
+  expect(filter).toHaveTextContent('Organization #404')
+  await user.click(filter)
+  await user.click(
+    await screen.findByRole('option', { name: 'No organization' })
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith('/api/user/search', {
+      params: expect.objectContaining({ organization_id: '0' }),
+    })
+  )
+  expect(router.state.location.search).toMatchObject({ organization_id: ['0'] })
+  await user.click(screen.getByRole('option', { name: 'Clear filters' }))
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith('/api/user/', {
+      params: { p: 1, page_size: 20 },
+    })
+  )
+  expect(router.state.location.search).not.toHaveProperty('organization_id')
+})
+
+it('exports from page one with the applied filters and balance sort', async () => {
+  const user = userEvent.setup()
+  const search = new URLSearchParams({
+    group: '["premium"]',
+    organization_id: '["101"]',
+    filter: 'premium',
+    reseller_kind: 'agent_customer',
+    agent_id: '"251"',
+  })
+  const { get } = await renderUsers(`/users/?${search}`)
+  await user.click(
+    screen.getByRole('button', { name: 'Available Balance ($)' })
+  )
+  await user.click(screen.getByRole('menuitem', { name: 'Desc' }))
+  const filters = {
+    group: 'premium',
+    organization_id: '101',
+    keyword: 'premium',
+    reseller_kind: 'agent_customer',
+    agent_id: '251',
+    sort_by: 'quota',
+    sort_order: 'desc',
+  }
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith('/api/user/search', {
+      params: expect.objectContaining({ ...filters, p: 1, page_size: 20 }),
+    })
+  )
+
+  await user.click(screen.getByRole('button', { name: 'Export' }))
+  get.mockResolvedValueOnce({
+    data: { success: false, message: 'User list unavailable' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Start export' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'User list unavailable'
+  )
+  expect(get).toHaveBeenLastCalledWith(
+    '/api/user/search',
+    expect.objectContaining({
+      params: expect.objectContaining({ ...filters, p: 1, page_size: 100 }),
+    })
+  )
 })

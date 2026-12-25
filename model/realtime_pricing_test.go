@@ -976,6 +976,35 @@ func TestRealtimePricing(t *testing.T) {
 		_, err = SaveRealtimePricing(agent.Id, "user", child.Id, RealtimePricingInput{ExpectedRevision: customerRules.Revision, Mode: "discounts"})
 		require.ErrorIs(t, err, ErrResellerForbidden)
 	})
+	t.Run("personal save warnings exclude unrelated inherited families", func(t *testing.T) {
+		member := User{Username: "rt-preview", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "rt-preview"}
+		group := Organization{Name: "rt-preview", Status: OrganizationStatusEnabled}
+		require.NoError(t, db.Create(&member).Error)
+		require.NoError(t, db.Create(&group).Error)
+		require.NoError(t, db.Create(&OrganizationMember{OrganizationId: group.Id, UserId: member.Id, Role: OrganizationRoleMember}).Error)
+		gemini := Channel{Name: "Gemini", Models: "gemini-2.5-pro", Group: "default", Status: common.ChannelStatusEnabled}
+		kimi := Channel{Name: "Kimi", Models: "kimi-k2.6,kimi/kimi-k3.1-pro", Group: "partner", Status: common.ChannelStatusEnabled}
+		for _, ch := range []*Channel{&gemini, &kimi} {
+			require.NoError(t, db.Create(ch).Error)
+			require.NoError(t, ch.AddAbilities(db))
+		}
+		_, err := SaveRealtimePricing(root.Id, "organization", group.Id, RealtimePricingInput{Mode: PricingModeDiscounts, Items: []RealtimePricingItem{
+			{Scope: "family", Model: "kimi", Ratio: "0.8"},
+		}})
+		require.NoError(t, err)
+
+		draft := RealtimePricingInput{Mode: PricingModeDiscounts, Items: []RealtimePricingItem{
+			{Scope: "family", Model: "gemini", Ratio: "1"},
+		}}
+		preview, err := PreviewRealtimePricingDraft(admin.Id, "user", member.Id, draft, func(string) []string { return []string{} })
+		require.NoError(t, err)
+		assert.Equal(t, []string{"gemini-2.5-pro"}, preview.UnavailableModels)
+		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: "kimi-k2.6", ChannelID: kimi.Id, Source: "organization", Ratio: "0.8", Unavailable: true})
+
+		preview, err = PreviewRealtimePricingDraft(admin.Id, "user", member.Id, draft, func(string) []string { return []string{"default"} })
+		require.NoError(t, err)
+		assert.Empty(t, preview.UnavailableModels)
+	})
 	t.Run("discount channel blocks prevent routing and never fall back to another price", func(t *testing.T) {
 		member := User{Username: "exclude-member", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "exclude-member"}
 		group := Organization{Name: "exclude-org", Status: OrganizationStatusEnabled}

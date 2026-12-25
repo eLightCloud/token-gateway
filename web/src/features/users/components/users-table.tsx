@@ -29,24 +29,23 @@ import {
   useDataTable,
 } from '@/components/data-table'
 import { useResellerAdminUserFilter } from '@/features/reseller/admin-user-filter'
-import { queryResellerAdminUsers } from '@/features/reseller/api'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
-import {
-  createServerError,
-  requireServerSuccess,
-} from '@/lib/server-error-message'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
-import { getGroups, getUsers, searchUsers } from '../api'
+import { getGroups } from '../api'
 import {
   USER_STATUS,
   getUserStatusOptions,
   getUserRoleOptions,
   isUserDeleted,
 } from '../constants'
+import { useUserOrganizationFilter } from '../hooks/use-user-organization-filter'
+import { fetchUserPage } from '../lib/user-list'
 import type { User, UserSortBy } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useUsersColumns } from './users-columns'
+import { UsersExportButton } from './users-export-button'
 import { useUsers } from './users-provider'
 
 const route = getRouteApi('/_authenticated/users/')
@@ -68,7 +67,7 @@ export function UsersTable() {
   const { t } = useTranslation()
   const resellerFilter = useResellerAdminUserFilter()
   const columns = useUsersColumns()
-  const { refreshTrigger } = useUsers()
+  const { refreshTrigger, triggerRefresh } = useUsers()
   const isMobile = useMediaQuery('(max-width: 640px)')
   const [sorting, setSorting] = useState<SortingState>([])
 
@@ -89,8 +88,14 @@ export function UsersTable() {
       { columnId: 'status', searchKey: 'status', type: 'array' },
       { columnId: 'role', searchKey: 'role', type: 'array' },
       { columnId: 'group', searchKey: 'group', type: 'array' },
+      {
+        columnId: 'organization_name',
+        searchKey: 'organization_id',
+        type: 'array',
+      },
     ],
   })
+  const organization = useUserOrganizationFilter(columnFilters)
   const statusFilter =
     (columnFilters.find((filter) => filter.id === 'status')?.value as
       | string[]
@@ -132,66 +137,19 @@ export function UsersTable() {
     }
   }
 
-  // Fetch data with React Query
-  const { data, isLoading, isFetching } = useQuery({
-    queryKey: [
-      'users',
-      resellerFilter.params,
-      pagination.pageIndex + 1,
-      pagination.pageSize,
-      globalFilter,
-      statusFilter,
-      roleFilter,
-      groupFilter,
-      sortParams,
-      refreshTrigger,
-    ],
-    queryFn: async () => {
-      const hasFilter = globalFilter?.trim()
-      const hasColumnFilter =
-        statusFilter.length > 0 ||
-        roleFilter.length > 0 ||
-        groupFilter.length > 0
-      const params = {
-        p: pagination.pageIndex + 1,
-        page_size: pagination.pageSize,
-        ...sortParams,
-      }
-
-      let result: Awaited<ReturnType<typeof getUsers>>
-      if (resellerFilter.active) {
-        result = await queryResellerAdminUsers({
-          ...params,
-          ...resellerFilter.params,
-          keyword: globalFilter,
-          status: statusFilter[0] ?? '',
-          role: roleFilter[0] ?? '',
-          group: groupFilter[0] ?? '',
-        })
-      } else if (hasFilter || hasColumnFilter) {
-        result = await searchUsers({
-          ...params,
-          keyword: globalFilter,
-          status: statusFilter[0] ?? '',
-          role: roleFilter[0] ?? '',
-          group: groupFilter[0] ?? '',
-        })
-      } else {
-        result = await getUsers(params)
-      }
-
-      if (!result.success) {
-        throw createServerError(
-          result,
-          t(hasFilter ? 'Failed to search users' : 'Failed to load users')
-        )
-      }
-
-      return {
-        items: result.data?.items || [],
-        total: result.data?.total || 0,
-      }
-    },
+  const filters = {
+    ...sortParams,
+    ...resellerFilter.params,
+    ...(organization.id && { organization_id: organization.id }),
+    keyword: globalFilter,
+    status: statusFilter[0] ?? '',
+    role: roleFilter[0] ?? '',
+    group: groupFilter[0] ?? '',
+  }
+  const { data, isLoading, isFetching, isError } = useQuery({
+    queryKey: ['users', filters, pagination, refreshTrigger],
+    queryFn: () =>
+      fetchUserPage(filters, pagination.pageIndex + 1, pagination.pageSize),
     placeholderData: (previousData) => previousData,
   })
 
@@ -242,6 +200,14 @@ export function UsersTable() {
       skeletonKeyPrefix='users-skeleton'
       applyHeaderSize
       toolbarProps={{
+        preActions: (
+          <UsersExportButton
+            filters={filters}
+            total={data?.total ?? 0}
+            disabled={isFetching || isError}
+            refresh={triggerRefresh}
+          />
+        ),
         additionalSearch: resellerFilter.controls,
         searchPlaceholder: t('Filter by username, name or email...'),
         searchDebounceMs: 500,
@@ -268,6 +234,7 @@ export function UsersTable() {
             singleSelect: true,
             translateOptionLabels: false,
           },
+          organization.filter,
         ],
       }}
       getRowClassName={(row, { isMobile }) => {

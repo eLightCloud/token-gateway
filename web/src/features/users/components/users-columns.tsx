@@ -21,7 +21,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ActivityTimeCell } from '@/components/activity-time-cell'
-import { BadgeCell } from '@/components/data-table'
+import { BadgeCell, TruncatedCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { LongText } from '@/components/long-text'
 import { StatusBadge } from '@/components/status-badge'
@@ -198,6 +198,23 @@ export function useUsersColumns(): ColumnDef<User>[] {
         size: 180,
         minSize: 160,
         meta: { mobileOrder: 40 },
+      },
+      {
+        accessorKey: 'organization_name',
+        header: t('Current organization'),
+        cell: ({ row }) =>
+          row.original.organization_name ? (
+            <TruncatedCell tabIndex={0} className='max-w-40'>
+              {row.original.organization_name}
+            </TruncatedCell>
+          ) : (
+            <span className='text-muted-foreground'>
+              {t('No organization')}
+            </span>
+          ),
+        size: 170,
+        enableSorting: false,
+        meta: { mobileOrder: 35 },
       },
       {
         accessorKey: 'group',

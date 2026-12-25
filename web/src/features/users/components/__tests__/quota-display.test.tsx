@@ -254,7 +254,10 @@ function UsersPage() {
   )
 }
 
-async function renderUsersList(emptyInvitation = false) {
+async function renderUsersList(
+  emptyInvitation = false,
+  organizationName?: string
+) {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 100 })
   const usersResponse = {
     data: {
@@ -273,6 +276,7 @@ async function renderUsersList(emptyInvitation = false) {
             created_at: Math.floor(Date.now() / 1000) - 86400,
             last_login_at: Math.floor(Date.now() / 1000) - 20,
             group: 'default',
+            organization_name: organizationName,
             aff_count: emptyInvitation ? 0 : 2,
             aff_history_quota: emptyInvitation ? 0 : 500000,
             inviter_id: emptyInvitation ? 0 : 42,
@@ -282,13 +286,15 @@ async function renderUsersList(emptyInvitation = false) {
       },
     },
   }
-  const get = vi
-    .spyOn(api, 'get')
-    .mockImplementation(async (url) =>
-      url === '/api/group/'
-        ? { data: { success: true, data: ['default'] } }
-        : usersResponse
-    )
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/group/') {
+      return { data: { success: true, data: ['default'] } }
+    }
+    if (url.startsWith('/api/admin/organizations?')) {
+      return { data: { success: true, data: { items: [], total: 0 } } }
+    }
+    return usersResponse
+  })
   const root = createRootRoute()
   const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
   const users = createRoute({
@@ -337,7 +343,28 @@ it('sends balance sorting to the server and keeps invitation details on two line
   expect(screen.getByText(/Invited 2 users · Earnings:/)).toBeInTheDocument()
 })
 
-it('shows balance above usage on mobile cards in Chinese', async () => {
+it('truncates long organization names and hides the column from View', async () => {
+  const organization =
+    'International Research and Development Center for Materials Science'
+  await renderUsersList(false, organization)
+  expect(
+    screen.getByRole('columnheader', { name: 'Current organization' })
+  ).toBeVisible()
+  expect(screen.getByText(organization)).toHaveClass('truncate')
+
+  await userEvent.click(screen.getByRole('button', { name: 'View' }))
+  await userEvent.click(
+    screen.getByRole('menuitemcheckbox', { name: 'Current organization' })
+  )
+  expect(screen.queryByText(organization)).not.toBeInTheDocument()
+})
+
+it('shows a placeholder for a user without a current organization', async () => {
+  await renderUsersList()
+  expect(screen.getByRole('cell', { name: 'No organization' })).toBeVisible()
+})
+
+it('shows organization and balance above usage on mobile cards in Chinese', async () => {
   const originalMatchMedia = window.matchMedia
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     ...originalMatchMedia(query),
@@ -346,7 +373,11 @@ it('shows balance above usage on mobile cards in Chinese', async () => {
   i18n.addResourceBundle('zh', 'translation', zh.translation)
   await i18n.changeLanguage('zh')
   try {
-    await renderUsersList()
+    await renderUsersList(false, '华东研发中心')
+    expect(
+      screen.getByText('所属组织', { selector: 'div' })
+    ).toBeInTheDocument()
+    expect(screen.getByText('华东研发中心')).toBeInTheDocument()
     expect(screen.getByText('可用余额 ($)')).toBeInTheDocument()
     expect(screen.getByText('已用')).toBeInTheDocument()
     expect(screen.getByText('0.0038')).toBeInTheDocument()

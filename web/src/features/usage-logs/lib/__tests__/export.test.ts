@@ -280,4 +280,10 @@ describe('usage log CSV export', () => {
       toCsvLine(['=HYPERLINK("x")', '-12.5', '+cmd', 'a"b', 'two\nlines'])
     ).toBe(`"'=HYPERLINK(""x"")","-12.5","'+cmd","a""b","two\nlines"\r\n`)
   })
+
+  test('spreadsheet formula prefixes stay text after whitespace and in full-width input', () => {
+    expect(toCsvLine(['  =1+1', '\n@name', '＋123', '＝1', '研发组'])).toBe(
+      `"'  =1+1","'\n@name","'＋123","'＝1","研发组"\r\n`
+    )
+  })
 })

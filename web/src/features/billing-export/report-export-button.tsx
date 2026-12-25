@@ -14,7 +14,7 @@ export type BillingExportReport = {
   description?: string
   file: string
   format?: 'CSV' | 'ZIP'
-  range: string
+  range?: string
   url: string
   cutoff?: string
   filters?: string
@@ -193,10 +193,14 @@ export function BillingExportButton(props: {
             </>
           )}
         </dd>
-        <dt className='text-muted-foreground'>{t('Date range')}</dt>
-        <dd>
-          {report?.range} · {report?.timezone ?? t('Beijing Time')}
-        </dd>
+        {report?.range ? (
+          <>
+            <dt className='text-muted-foreground'>{t('Date range')}</dt>
+            <dd>
+              {report.range} · {report.timezone ?? t('Beijing Time')}
+            </dd>
+          </>
+        ) : null}
         {report?.filters ? (
           <>
             <dt className='text-muted-foreground'>{t('Filters')}</dt>

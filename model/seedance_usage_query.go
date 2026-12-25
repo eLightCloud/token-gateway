@@ -190,6 +190,11 @@ func (q SeedanceUsageQuery) read(ctx context.Context, run func(*gorm.DB) error) 
 }
 
 func missingSeedanceUsageTables(err error) bool {
+	// Inspect the driver message only here. Callers keep the protected error
+	// for every failure other than these missing projection tables.
+	if dbErr, ok := errors.AsType[*databaseError](err); ok {
+		err = dbErr.cause
+	}
 	message := strings.ToLower(err.Error())
 	for _, table := range []string{"seedance_usage_operations", "seedance_usage_revisions"} {
 		missing := strings.Contains(message, "no such table: "+table) ||

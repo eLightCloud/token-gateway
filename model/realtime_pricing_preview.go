@@ -172,13 +172,13 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 		if err != nil {
 			return err
 		}
-		blocked := make(map[string]bool)
-		organizationModels := organization.previewModels(candidates)
-		for _, rules := range [][]RealtimePricingItem{personal.previewModels(candidates), organizationModels} {
-			for _, item := range rules {
-				if !item.Disabled {
-					blocked[item.Model] = true
-				}
+		// Preview rows include inherited pricing, but save warnings only cover
+		// enabled rules in the draft being saved.
+		draftModels := target.previewModels(candidates)
+		blocked := make(map[string]bool, len(draftModels))
+		for _, item := range draftModels {
+			if !item.Disabled {
+				blocked[item.Model] = true
 			}
 		}
 		var customerPrices map[string]*types.PersonalPricingSnapshot
@@ -255,7 +255,7 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 		}
 		slices.Sort(result.UnavailableModels)
 		if subject == "organization" {
-			result.GroupStatus, err = organizationPricingGroupStatus(tx, organizationModels, candidates)
+			result.GroupStatus, err = organizationPricingGroupStatus(tx, draftModels, candidates)
 		}
 		return err
 	}, options)
