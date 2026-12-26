@@ -48,7 +48,9 @@ async function renderAuthPage(page: typeof SignUp, status: SystemStatus) {
       <Toaster />
     </QueryClientProvider>
   )
-  await screen.findByRole('heading', { level: 2 })
+  await screen.findByRole('heading', {
+    name: page === SignUp ? 'Create an account' : 'Forgot password',
+  })
 }
 
 afterEach(() => {
@@ -64,7 +66,10 @@ it('hides registration and email delivery when registration is closed', async ()
   expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull()
   expect(screen.queryByRole('button', { name: /GitHub/ })).toBeNull()
-  expect(screen.getByRole('link', { name: 'Sign in' })).toBeVisible()
+  const signIn = screen.getByRole('link', { name: 'Account sign in' })
+  expect(signIn).toBeVisible()
+  expect(signIn).toHaveAttribute('href', '/sign-in')
+  expect(screen.queryByRole('link', { name: 'Create an account' })).toBeNull()
 })
 
 it('keeps third-party registration available when password registration is closed', async () => {
