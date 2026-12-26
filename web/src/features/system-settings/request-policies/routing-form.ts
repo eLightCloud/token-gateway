@@ -12,6 +12,25 @@ export function createRoutingPolicySchema(t: TFunction) {
         (value) => parseHttpStatusCodeRules(value).ok,
         t('Invalid status code rules')
       ),
+    claude_recovery: z.object({
+      enabled: z.boolean(),
+      channel_ids: z
+        .string()
+        .trim()
+        .refine(
+          (value) =>
+            !value ||
+            value
+              .split(',')
+              .every(
+                (id) =>
+                  /^[1-9]\d*$/.test(id.trim()) &&
+                  Number.isSafeInteger(Number(id))
+              ),
+          t('Enter positive channel IDs separated by commas.')
+        )
+        .transform((value) => value.replaceAll(/\s/g, '')),
+    }),
     channel_affinity_setting: z.object({
       enabled: z.boolean(),
       session_mode: z.enum(['', 'off', 'prefer', 'strict']),
@@ -49,6 +68,10 @@ export function routingPolicyFormValues(
   return {
     RetryTimes: Number(options.RetryTimes),
     AutomaticRetryStatusCodes: options.AutomaticRetryStatusCodes,
+    claude_recovery: {
+      enabled: options['claude_recovery.enabled'] === 'true',
+      channel_ids: options['claude_recovery.channel_ids'] ?? '',
+    },
     channel_affinity_setting: {
       enabled: options['channel_affinity_setting.enabled'] === 'true',
       session_mode: (options['channel_affinity_setting.session_mode'] ||
@@ -72,6 +95,8 @@ export function routingPolicyOptions(
   return {
     RetryTimes: String(values.RetryTimes),
     AutomaticRetryStatusCodes: values.AutomaticRetryStatusCodes,
+    'claude_recovery.enabled': String(values.claude_recovery.enabled),
+    'claude_recovery.channel_ids': values.claude_recovery.channel_ids,
     ...Object.fromEntries(
       Object.entries(values.channel_affinity_setting).map(([key, value]) => [
         `channel_affinity_setting.${key}`,

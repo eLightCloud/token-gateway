@@ -16,7 +16,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { PricingPreview } from './api'
+import type { PricingPreview, PricingRule } from './api'
+
+export function blockedPersonalSelections(
+  preview: PricingPreview,
+  rules: PricingRule[]
+) {
+  const selected = new Map(
+    rules
+      .filter((rule) => !rule.disabled)
+      .map((rule) => [rule.model, new Set(rule.channel_ids)])
+  )
+  return preview.rows.filter(
+    (row) => row.excluded && selected.get(row.model)?.has(row.channel_id)
+  )
+}
 
 export function unavailablePricingScopes(preview?: PricingPreview): string[] {
   const models = preview?.unavailable_models ?? []

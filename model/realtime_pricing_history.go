@@ -64,7 +64,7 @@ func appendRealtimePersonalHistory(userID int, before int64, legacy []PersonalRa
 		}
 		entry := PersonalRatioHistory{PricingVersion: RealtimePricingVersion, Revision: revision.Revision, OperatorID: revision.OperatorID, CreatedAt: revision.CreatedAt, Models: []PersonalRatioRange{}}
 		for _, item := range items {
-			entry.Models = append(entry.Models, PersonalRatioRange{Model: item.Model, Min: item.Ratio, Max: item.Ratio})
+			entry.Models = append(entry.Models, PersonalRatioRange{Scope: item.Scope, Disabled: item.Disabled, Model: item.Model, Min: item.Ratio, Max: item.Ratio})
 		}
 		legacy = append(legacy, entry)
 	}

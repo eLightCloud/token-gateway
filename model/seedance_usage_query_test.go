@@ -73,27 +73,28 @@ func TestSeedanceUsageLogProjection(t *testing.T) {
 			var driver gorm.Dialector
 			switch dialect {
 			case "sqlite":
-				driver = sqlite.Open(filepath.Join(t.TempDir(), "logs.db"))
+				driver = sqliteDialector{sqlite.Dialector{DSN: filepath.Join(t.TempDir(), "logs.db")}}
 			case "mysql":
 				dsn := os.Getenv("TEST_INVOICE_MYSQL_LOG_DSN")
 				if dsn == "" {
 					t.Skip("configure a disposable MySQL log database")
 				}
-				driver = mysql.Open(dsn)
+				driver = mysqlMigrationDialector{mysql.Dialector{Config: &mysql.Config{DSN: dsn}}}
 			case "postgres":
 				dsn := os.Getenv("TEST_INVOICE_POSTGRES_LOG_DSN")
 				if dsn == "" {
 					t.Skip("configure a disposable PostgreSQL log database")
 				}
-				driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+				driver = postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{DSN: dsn, PreferSimpleProtocol: true}}}
 			case "clickhouse":
 				dsn := os.Getenv("TEST_INVOICE_CLICKHOUSE_DSN")
 				if dsn == "" {
 					t.Skip("configure a disposable ClickHouse log database")
 				}
-				driver = clickhouse.Open(dsn)
+				driver = clickHouseDialector{&clickhouse.Dialector{Config: &clickhouse.Config{DSN: dsn}}}
 			}
-			db, err := gorm.Open(driver, &gorm.Config{})
+			// Exercise the same protected errors as the running gateway, including Scan.
+			db, err := openDatabase(driver, dialect == "sqlite" || dialect == "mysql")
 			require.NoError(t, err)
 			versionQuery := "SELECT version()"
 			if dialect == "sqlite" {
@@ -145,6 +146,9 @@ func TestSeedanceUsageLogProjection(t *testing.T) {
 					require.NoError(t, err)
 					assert.Equal(t, rows, page.Logs)
 				}
+				revision, err := SeedancePublishedUsage(ctx, &Task{UserId: raw.UserId, TaskID: id}, 0)
+				require.NoError(t, err)
+				assert.False(t, revision.Active)
 			}
 			require.NoError(t, migrateSeedanceUsageReadModel(db))
 			refund := raw

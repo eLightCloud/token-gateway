@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -19,8 +18,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
-
-const defaultTextStreamDrainTimeout = 300 * time.Second
 
 type textStreamScanEvent struct {
 	raw      string
@@ -36,19 +33,21 @@ type textStreamScanEnd struct {
 type textStreamLineParser func(string) textStreamScanEvent
 
 type textStreamOptions struct {
+	streamScannerConfig
 	writeEventStreamHeaders bool
 	doneIsTerminalSuccess   bool
 }
 
 type textStreamSession struct {
-	c           *gin.Context
-	resp        *http.Response
-	info        *relaycommon.RelayInfo
-	dataHandler func(string, *StreamResult)
-	parseLine   textStreamLineParser
-	options     textStreamOptions
-	status      *relaycommon.StreamStatus
-	timeout     time.Duration
+	c            *gin.Context
+	resp         *http.Response
+	info         *relaycommon.RelayInfo
+	dataHandler  func(string, *StreamResult)
+	parseLine    textStreamLineParser
+	options      textStreamOptions
+	status       *relaycommon.StreamStatus
+	idleTimeout  time.Duration
+	drainTimeout time.Duration
 
 	stopOnce sync.Once
 	stopChan chan struct{}
@@ -61,7 +60,18 @@ type textStreamSession struct {
 // upstream body alive until a protocol terminal, an upstream error, EOF, or a
 // bounded drain timeout is observed.
 func TextStreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, *StreamResult)) {
+	TextStreamScannerWithOptions(c, resp, info, dataHandler)
+}
+
+func TextStreamScannerWithOptions(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, *StreamResult), opts ...StreamScannerOption) {
+	var cfg streamScannerConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	runTextStreamScanner(c, resp, info, dataHandler, parseTextSSELine, textStreamOptions{
+		streamScannerConfig:     cfg,
 		writeEventStreamHeaders: true,
 		doneIsTerminalSuccess:   true,
 	})
@@ -92,26 +102,20 @@ func runTextStreamScanner(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	info.StreamStatus = relaycommon.NewStreamStatus()
+	timeouts := operation_setting.GetRelayTimeoutSetting()
 	session := &textStreamSession{
-		c:           c,
-		resp:        resp,
-		info:        info,
-		dataHandler: dataHandler,
-		parseLine:   parseLine,
-		options:     options,
-		status:      info.StreamStatus,
-		timeout:     TextStreamDrainTimeout(c),
-		stopChan:    make(chan struct{}),
+		c:            c,
+		resp:         resp,
+		info:         info,
+		dataHandler:  dataHandler,
+		parseLine:    parseLine,
+		options:      options,
+		status:       info.StreamStatus,
+		idleTimeout:  timeouts.StreamIdleTimeout(),
+		drainTimeout: timeouts.DisconnectDrainTimeout(),
+		stopChan:     make(chan struct{}),
 	}
 	session.run()
-}
-
-func TextStreamDrainTimeout(c *gin.Context) time.Duration {
-	if constant.StreamingTimeout > 0 {
-		return time.Duration(constant.StreamingTimeout) * time.Second
-	}
-	logger.LogWarn(c, fmt.Sprintf("invalid STREAMING_TIMEOUT=%d; using safe text-stream drain timeout of 300 seconds", constant.StreamingTimeout))
-	return defaultTextStreamDrainTimeout
 }
 
 func parseTextSSELine(line string) textStreamScanEvent {
@@ -158,7 +162,7 @@ func (s *textStreamSession) run() {
 	s.startScanner(scanEvents, scanEnd)
 	s.startPing(pingErr)
 
-	normalTimer := time.NewTimer(s.timeout)
+	normalTimer := time.NewTimer(s.idleTimeout)
 	defer normalTimer.Stop()
 	var idleTimer *time.Timer
 	var absoluteTimer *time.Timer
@@ -167,6 +171,8 @@ func (s *textStreamSession) run() {
 	draining := false
 	businessAfterDrain := false
 	clientDone := s.c.Request.Context().Done()
+	receivedBefore := s.info.ReceivedResponseCount
+	var nonEventText strings.Builder
 
 	defer func() {
 		s.stopOnce.Do(func() { close(s.stopChan) })
@@ -178,6 +184,9 @@ func (s *textStreamSession) run() {
 			absoluteTimer.Stop()
 		}
 		s.wg.Wait()
+		if s.info.ReceivedResponseCount == receivedBefore {
+			s.status.MarkNoEvent(strings.ToValidUTF8(nonEventText.String(), ""), s.c.Writer.Size())
+		}
 		s.logResult()
 	}()
 
@@ -194,8 +203,8 @@ func (s *textStreamSession) run() {
 		clientDone = nil
 		s.status.SetEndReason(relaycommon.StreamEndReasonClientGone, s.c.Request.Context().Err())
 		stopTimer(normalTimer)
-		idleTimer = time.NewTimer(s.timeout)
-		absoluteTimer = time.NewTimer(s.timeout)
+		idleTimer = time.NewTimer(s.drainTimeout)
+		absoluteTimer = time.NewTimer(s.drainTimeout)
 		idleC = idleTimer.C
 		absoluteC = absoluteTimer.C
 		return false
@@ -216,7 +225,7 @@ func (s *textStreamSession) run() {
 				return
 			}
 			if !draining {
-				resetTimer(normalTimer, s.timeout)
+				resetTimer(normalTimer, s.idleTimeout)
 			}
 			logger.LogDebug(s.c, "text stream scanner data: %s", event.raw)
 			if event.done {
@@ -227,9 +236,23 @@ func (s *textStreamSession) run() {
 				return
 			}
 			if !event.business {
+				if s.info.ReceivedResponseCount == receivedBefore && nonEventText.Len() < maxNonEventText {
+					line := strings.TrimSpace(event.raw)
+					field, _, _ := strings.Cut(line, ":")
+					switch field {
+					case "", "event", "id", "retry", "data":
+					default:
+						if nonEventText.Len() > 0 {
+							nonEventText.WriteByte('\n')
+						}
+						nonEventText.WriteString(line[:min(len(line), maxNonEventText-nonEventText.Len())])
+					}
+				}
 				continue
 			}
-			s.info.SetFirstResponseTime()
+			if s.info.IsFirstResponsePending() && (s.options.isFirstResponse == nil || s.options.isFirstResponse(event.data)) {
+				s.info.SetFirstResponseTime()
+			}
 			s.info.ReceivedResponseCount++
 			streamResult := newStreamResult(s.status)
 			errorCountBefore := s.status.TotalErrorCount()
@@ -242,7 +265,7 @@ func (s *textStreamSession) run() {
 			}
 			if draining && !streamResult.IsIgnored() {
 				businessAfterDrain = true
-				resetTimer(idleTimer, s.timeout)
+				resetTimer(idleTimer, s.drainTimeout)
 			}
 		case result := <-scanEnd:
 			if !draining && s.c.Request.Context().Err() != nil && beginDrain() {
@@ -432,6 +455,7 @@ func ReadTextStreamBody(c *gin.Context, resp *http.Response, info *relaycommon.R
 	}()
 
 	clientDone := c.Request.Context().Done()
+	drainTimeout := operation_setting.GetRelayTimeoutSetting().DisconnectDrainTimeout()
 	var drainTimer *time.Timer
 	var drainC <-chan time.Time
 	for {
@@ -454,7 +478,7 @@ func ReadTextStreamBody(c *gin.Context, resp *http.Response, info *relaycommon.R
 		case <-clientDone:
 			clientDone = nil
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
-			drainTimer = time.NewTimer(TextStreamDrainTimeout(c))
+			drainTimer = time.NewTimer(drainTimeout)
 			drainC = drainTimer.C
 		case <-drainC:
 			info.StreamStatus.SetUpstreamResult(relaycommon.StreamUpstreamResultDrainTimeout, fmt.Errorf("buffered text stream drain deadline exceeded"))

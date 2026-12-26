@@ -135,6 +135,7 @@ export interface ChannelSettings {
     | 'seedance_zapgogo'
     | string
   tls_insecure_skip_verify?: boolean
+  no_charge_empty_failure?: boolean
 }
 
 export interface ChannelOtherSettings {
@@ -242,11 +243,23 @@ export interface ChannelOpsResponse {
   }
 }
 
+export interface ChannelTestUsage {
+  at: number
+  request_id: string
+  prompt_tokens?: number
+  completion_tokens?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  tokens_estimated?: boolean
+  charged_quota?: number | null
+}
+
 export interface ChannelTestResponse {
   success: boolean
   message?: string
   error_code?: string
   time?: number
+  usage_log?: ChannelTestUsage | null
   data?: {
     response_time?: number
     error?: string

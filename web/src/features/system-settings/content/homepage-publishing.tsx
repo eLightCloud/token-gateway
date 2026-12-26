@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react'
 import { useFormContext } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -144,30 +143,29 @@ export function PublicationFields() {
 export function HomeContactSection({ value }: { value: string }) {
   const { t } = useTranslation()
   const update = useUpdateOption()
-  const [telegram, setTelegram] = useState('')
-  const [email, setEmail] = useState('')
-  useEffect(() => {
-    try {
-      const data = JSON.parse(value || '{}')
-      setTelegram(data?.telegram || '')
-      setEmail(data?.email || '')
-    } catch {
-      setTelegram('')
-      setEmail('')
-    }
-  }, [value])
+  let telegram = ''
+  let email = ''
+  try {
+    const data = JSON.parse(value || '{}')
+    if (typeof data?.telegram === 'string') telegram = data.telegram
+    if (typeof data?.email === 'string') email = data.email
+  } catch {
+    // Allow replacing malformed settings with valid contact details.
+  }
   return (
     <section className='mt-8 space-y-4 border-t pt-6'>
       <h3 className='font-semibold'>{t('Homepage contact details')}</h3>
       <form
+        key={value}
         className='grid gap-4 sm:grid-cols-2'
         onSubmit={(e) => {
           e.preventDefault()
+          const fields = new FormData(e.currentTarget)
           update.mutate({
             key: 'console_setting.home_contact',
             value: JSON.stringify({
-              telegram: telegram.trim().replace(/^@/, ''),
-              email: email.trim(),
+              telegram: String(fields.get('telegram') ?? '').trim().replace(/^@/, ''),
+              email: String(fields.get('email') ?? '').trim(),
             }),
           })
         }}
@@ -175,20 +173,20 @@ export function HomeContactSection({ value }: { value: string }) {
         <label>
           Telegram
           <Input
-            value={telegram}
+            name='telegram'
+            defaultValue={telegram}
             placeholder='@username'
             pattern='@?[A-Za-z0-9_]+'
             maxLength={33}
-            onChange={(e) => setTelegram(e.target.value)}
           />
         </label>
         <label>
           {t('Contact email')}
           <Input
             type='email'
-            value={email}
+            name='email'
+            defaultValue={email}
             maxLength={254}
-            onChange={(e) => setEmail(e.target.value)}
           />
         </label>
         <p className='text-muted-foreground text-sm'>

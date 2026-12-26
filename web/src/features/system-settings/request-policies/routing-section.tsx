@@ -33,6 +33,7 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { ChannelAffinitySection } from '../general/channel-affinity'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import { getPolicyConfig, type PolicyConfig } from './api'
+import { ClaudeRecoverySection } from './claude-recovery-section'
 import { policyLabel } from './policy-label'
 import { RetrySection } from './retry-section'
 import {
@@ -89,9 +90,10 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
     next.AutomaticRetryStatusCodes = parseHttpStatusCodeRules(
       next.AutomaticRetryStatusCodes
     ).normalized
+    const original = routingPolicyOptions(defaults)
     const delta = Object.fromEntries(
       Object.entries(next).filter(([key, value]) => {
-        const previous = props.config.options[key]
+        const previous = props.config.options[key] ?? original[key]
         if (key === 'channel_affinity_setting.rules') {
           return (
             JSON.stringify(JSON.parse(value)) !==
@@ -146,6 +148,7 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
             )}
           />
           <RetrySection />
+          <ClaudeRecoverySection />
           {mutation.isError ? (
             <p role='alert' className='text-destructive text-sm'>
               {mutation.error.message}

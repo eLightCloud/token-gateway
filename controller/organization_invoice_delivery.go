@@ -116,7 +116,9 @@ func writeOrganizationInvoiceDeliveryControls(writer *csv.Writer, invoice *model
 	if legacyUSD {
 		writeOrganizationUSDDiscountCSV(writer, d, accounts, amount)
 	} else if display {
-		writeOrganizationDiscountDisplayCSV(writer, d, accounts, amount, current, !usdOnly)
+		if err := writeOrganizationDiscountDisplayCSV(writer, invoice, d, accounts, amount, current, !usdOnly); err != nil {
+			return err
+		}
 	} else {
 		var rows, historicalRows int64
 		var base, charged, savings, markup, roundedSavings, roundedMarkup decimal.Decimal

@@ -86,16 +86,20 @@ import { CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
 import { useTaskPluginOption } from '../../hooks/use-task-plugin-option'
 import {
   channelsQueryKeys,
-  formatResponseTime,
   handleTestChannel,
   parseChannelSettings,
 } from '../../lib'
 import type {
   Channel,
+  ChannelTestUsage,
   GetChannelsResponse,
   SearchChannelsResponse,
 } from '../../types'
 import { useChannels } from '../channels-provider'
+import {
+  ChannelTestChargeNotice,
+  ChannelTestUsageSummary,
+} from './channel-test-usage'
 
 type ChannelTestDialogProps = {
   open: boolean
@@ -114,6 +118,7 @@ type TestStatus = 'idle' | 'testing' | 'success' | 'error'
 
 type TestResult = {
   status: TestStatus
+  usage?: ChannelTestUsage
   responseTime?: number
   completedAt?: number
   error?: string
@@ -328,7 +333,8 @@ export function ChannelTestDialog({
 }: ChannelTestDialogProps) {
   const { currentRow } = useChannels()
 
-  if (!currentRow) {
+  // Keep in-flight results scoped to the dialog that started the test.
+  if (!open || !currentRow) {
     return null
   }
 
@@ -428,7 +434,13 @@ function ChannelTestDialogContent({
     })
   }, [batchProgress, dismissBatchProgressToast, isBatchStopRequested, t])
 
-  useEffect(() => dismissBatchProgressToast, [dismissBatchProgressToast])
+  useEffect(() => {
+    return () => {
+      // Navigation and a channel change can unmount the dialog without onClose.
+      batchStopRequestedRef.current = true
+      dismissBatchProgressToast()
+    }
+  }, [dismissBatchProgressToast])
 
   const resetState = useCallback(() => {
     batchStopRequestedRef.current = true
@@ -597,10 +609,11 @@ function ChannelTestDialogContent({
             stream: effectiveStreamTest || undefined,
             silent,
           },
-          (success, responseTime, error, errorCode) => {
+          (success, responseTime, error, errorCode, usage) => {
             const completedAt = Date.now()
             finalResult = {
               status: success ? 'success' : 'error',
+              usage: usage ?? undefined,
               responseTime,
               completedAt,
               error,
@@ -1016,9 +1029,14 @@ function ChannelTestDialogContent({
         contentHeight='auto'
         bodyClassName='space-y-4'
         footer={
-          <Button variant='outline' onClick={handleClose}>
-            {t('Close')}
-          </Button>
+          <>
+            <p className='text-muted-foreground me-auto self-center text-xs'>
+              <ChannelTestChargeNotice />
+            </p>
+            <Button variant='outline' onClick={handleClose}>
+              {t('Close')}
+            </Button>
+          </>
         }
       >
         <div className='max-h-[78vh] space-y-4 overflow-y-auto py-4 pr-1'>
@@ -1246,22 +1264,20 @@ function TestResultCell({
     )
   }
 
-  if (result.status === 'success') {
-    return typeof result.responseTime === 'number' ? (
-      <span className='text-muted-foreground text-sm'>
-        {formatResponseTime(result.responseTime, t)}
-      </span>
-    ) : (
-      <span className='text-muted-foreground text-sm'>-</span>
-    )
-  }
-
   return (
-    <FailureResultContent
-      result={result}
-      model={model}
-      onOpenDetails={onOpenDetails}
-    />
+    <div className='grid gap-1'>
+      {result.status === 'error' && (
+        <FailureResultContent
+          result={result}
+          model={model}
+          onOpenDetails={onOpenDetails}
+        />
+      )}
+      <ChannelTestUsageSummary
+        usage={result.usage}
+        responseTime={result.responseTime}
+      />
+    </div>
   )
 }
 

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 )
 
@@ -14,9 +15,13 @@ func DiscountedCatalogModels(snapshots map[string]*types.PersonalPricingSnapshot
 		return discounted, nil
 	}
 	channels := make(map[int]bool)
-	for _, snapshot := range snapshots {
+	allChannelModels := make(map[string]*types.PersonalPricingSnapshot)
+	for name, snapshot := range snapshots {
 		if snapshot == nil {
 			continue
+		}
+		if price := snapshot.AllChannels; price != nil && !snapshot.RequiresChannelGrant() && price.CustomerRatio > 0 && price.CustomerRatio < ResellerRatioScale {
+			allChannelModels[name] = snapshot
 		}
 		for id, price := range snapshot.Channels {
 			if price.CustomerRatio > 0 && price.CustomerRatio < ResellerRatioScale {
@@ -25,12 +30,26 @@ func DiscountedCatalogModels(snapshots map[string]*types.PersonalPricingSnapshot
 		}
 	}
 
-	available, err := loadPricingChannelAvailability(DB, slices.Collect(maps.Keys(channels)), slices.Collect(maps.Keys(usableGroups)))
+	available, err := loadPricingChannelAvailability(DB, slices.Collect(maps.Keys(channels)), slices.Collect(maps.Keys(usableGroups)), realtimePricingModelNames(allChannelModels)...)
 	if err != nil {
 		return nil, err
 	}
 	for name, snapshot := range snapshots {
 		if snapshot == nil {
+			continue
+		}
+		if allChannelModels[name] != nil {
+			for _, route := range []string{name, ratio_setting.RoutingMatchModelName(name)} {
+				for id := range available[route] {
+					if price, ok := snapshot.PriceForChannel(id); ok && price.CustomerRatio > 0 && price.CustomerRatio < ResellerRatioScale {
+						discounted[name] = true
+						break
+					}
+				}
+				if discounted[name] {
+					break
+				}
+			}
 			continue
 		}
 		for id, price := range snapshot.Channels {

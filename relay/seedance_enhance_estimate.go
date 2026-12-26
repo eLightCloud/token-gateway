@@ -24,7 +24,7 @@ func prepareSeedanceEnhanceEstimate(c *gin.Context, info *relaycommon.RelayInfo)
 	}
 	selected := types.PersonalChannelPrice{CustomerRatio: model.ResellerRatioScale}
 	if snapshot != nil {
-		if row, ok := snapshot.Channels[info.ChannelId]; ok {
+		if row, ok := snapshot.PriceForChannel(info.ChannelId); ok {
 			selected = row
 		} else if snapshot.RestrictsChannels() {
 			return model.ErrResellerForbidden

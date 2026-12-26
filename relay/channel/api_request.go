@@ -395,6 +395,13 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	// Client keys must not merge independent generations on a shared upstream account.
+	if info.RelayFormat == types.RelayFormatClaude || info.RelayMode == constant.RelayModeChatCompletions ||
+		info.RelayMode == constant.RelayModeCompletions || info.RelayMode == constant.RelayModeResponses ||
+		info.RelayMode == constant.RelayModeResponsesCompact || info.RelayMode == constant.RelayModeGemini {
+		req.Header.Del("Idempotency-Key")
+		req.Header.Del("X-Idempotency-Key")
+	}
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}

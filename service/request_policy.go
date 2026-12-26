@@ -40,6 +40,8 @@ type PolicyEvent struct {
 // read the decision flow in the log details. Channel selection and the retry
 // decision stay in the relay flows; this state only records them.
 type RequestPolicyState struct {
+	ClaudeRecoveryAttempted bool
+
 	FinalLogged       bool
 	StartedAt         time.Time
 	Attempts          int

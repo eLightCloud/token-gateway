@@ -20,6 +20,7 @@ import { Link } from '@tanstack/react-router'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { HtmlContent } from '@/components/html-content'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { DEFAULT_LOGO } from '@/lib/constants'
 import { cn } from '@/lib/utils'
@@ -151,9 +152,10 @@ export function Footer(props: FooterProps) {
       >
         <div className='mx-auto w-full max-w-6xl px-6 py-5'>
           <div className='bg-muted/20 border-border/50 flex flex-col items-center justify-between gap-4 rounded-2xl border px-4 py-4 backdrop-blur-sm sm:flex-row sm:px-5'>
-            <div
+            <HtmlContent
+              variant='embedded'
+              content={footerHtml}
               className='custom-footer text-muted-foreground min-w-0 text-center text-sm sm:text-left'
-              dangerouslySetInnerHTML={{ __html: footerHtml }}
             />
           </div>
         </div>
@@ -194,7 +196,7 @@ export function Footer(props: FooterProps) {
                   </p>
                   <ul className='space-y-2.5'>
                     {column.links.map((link) => (
-                      <li key={`${link.href}:${link.text}`}>
+                      <li key={link.href}>
                         <FooterLinkItem link={link} />
                       </li>
                     ))}

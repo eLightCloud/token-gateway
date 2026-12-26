@@ -13,6 +13,10 @@ export function policyLabel(t: TFunction, value: string): string {
       return t('Task failed')
     case 'strict_session':
       return t('Session behavior prevents switching channels')
+    case 'claude_recovery_retry':
+      return t('Retrying after a Claude thinking signature error')
+    case 'claude_recovery_resume':
+      return t('Continuing the recovered Claude conversation')
     case 'attempt_budget_exhausted':
       return t('Total attempt budget exhausted')
     case 'channel_error':

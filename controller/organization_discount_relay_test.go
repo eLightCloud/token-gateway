@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -571,6 +572,56 @@ func TestPersonalBillingHTTPAutoGroupRetryReservesSelectedGroup(t *testing.T) {
 			assert.Equal(t, tc.balance-charge*int64(tc.vipCalls), user.Quota)
 		})
 	}
+}
+
+func TestRealtimePricingBlockedPoolRejectsBeforeDispatch(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) {})
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.ResellerIdentity{}))
+	root := model.User{Username: "pool-root", AffCode: "pool-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+	require.NoError(t, db.Create(&model.RealtimePricingState{ID: 1, Phase: "active"}).Error)
+	org := seedRetiredOrganizationDiscount(t, db, fixture.user.Id, fixture.channel.Id, 900000)
+	_, err := model.SaveRealtimePricing(root.Id, "organization", org.OrganizationId, model.RealtimePricingInput{
+		Mode:  model.PricingModeDiscounts,
+		Items: []model.RealtimePricingItem{{Model: "ws-billing", Scope: "model", Ratio: "0.8", ExcludedChannelIDs: []int{fixture.channel.Id}}},
+	})
+	require.NoError(t, err)
+	_, err = model.SaveRealtimePricing(root.Id, "user", fixture.user.Id, model.RealtimePricingInput{
+		Mode:  model.PricingModeDiscounts,
+		Items: []model.RealtimePricingItem{{Model: "ws-billing", Scope: "model", Ratio: "0.5"}},
+	})
+	require.NoError(t, err)
+
+	var calls atomic.Int32
+	fixture.httpUpstream = func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello"}`))
+	request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	fixture.engine.ServeHTTP(response, request)
+	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "pricing_channel_unavailable")
+	assert.Zero(t, calls.Load())
+
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hello"}`)))
+	event := readResponsesWSTestEvent(t, fixture.client)
+	require.Equal(t, "error", event["type"])
+	assert.Equal(t, "pricing_channel_unavailable", event["error"].(map[string]any)["code"])
+	fixture.closeAndWait(t)
+	assert.Zero(t, fixture.connections.Load())
+	var user model.User
+	var token model.Token
+	require.NoError(t, db.First(&user, fixture.user.Id).Error)
+	require.NoError(t, db.First(&token, fixture.token.Id).Error)
+	assert.EqualValues(t, 100000, user.Quota)
+	assert.EqualValues(t, 3000, token.RemainQuota)
+	assert.Zero(t, user.UsedQuota)
+	assert.Zero(t, token.UsedQuota)
 }
 
 func TestRealtimePricingRejectsWebSocketChannelAfterScopeChange(t *testing.T) {

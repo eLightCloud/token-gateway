@@ -1,22 +1,24 @@
 package model
 
 import (
+	"strconv"
+
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
-	"strconv"
 )
 
 type ResellerAdminUserFilter struct {
-	Kind    string
-	AgentID int
-	Keyword string
-	Group   string
-	Role    string
-	Status  string
+	Kind           string
+	AgentID        int
+	OrganizationID *int // nil includes everyone, zero selects users without a current organization.
+	Keyword        string
+	Group          string
+	Role           string
+	Status         string
 }
 
-// The existing list stays authoritative without reseller filters. This query
-// adds only the identity/parent slice and preserves its paging and sort contract.
+// QueryResellerAdministrativeUsers combines account and membership filters
+// before counting and paginating the administrative user list.
 func QueryResellerAdministrativeUsers(filter ResellerAdminUserFilter, page *common.PageInfo, order UserSortOptions) ([]*User, int64, error) {
 	if filter.Kind != "" && filter.Kind != "ordinary" && filter.Kind != "agent" && filter.Kind != "agent_customer" || filter.AgentID < 0 {
 		return nil, 0, ErrResellerInvalid
@@ -33,6 +35,9 @@ func QueryResellerAdministrativeUsers(filter ResellerAdminUserFilter, page *comm
 		if filter.AgentID > 0 {
 			query = query.Where("id IN (?)", tx.Model(&ResellerIdentity{}).Select("user_id").Where("agent_user_id = ? AND kind = ?", filter.AgentID, "agent_customer"))
 		}
+		if filter.OrganizationID != nil {
+			query = filterUsersByOrganization(tx, query, *filter.OrganizationID)
+		}
 		if filter.Keyword != "" {
 			pattern := "%" + filter.Keyword + "%"
 			if id, err := strconv.Atoi(filter.Keyword); err == nil {
@@ -42,15 +47,24 @@ func QueryResellerAdministrativeUsers(filter ResellerAdminUserFilter, page *comm
 			}
 		}
 		if filter.Group != "" {
-			query = query.Where(commonGroupCol+" = ?", filter.Group)
+			query = query.Where(map[string]any{"group": filter.Group})
 		}
-		for _, item := range []struct{ Column, Value string }{{"role", filter.Role}, {"status", filter.Status}} {
-			if item.Value != "" {
-				number, err := strconv.Atoi(item.Value)
-				if err != nil {
-					return ErrResellerInvalid
-				}
-				query = query.Where(item.Column+" = ?", number)
+		if filter.Role != "" {
+			role, err := strconv.Atoi(filter.Role)
+			if err != nil {
+				return ErrResellerInvalid
+			}
+			query = query.Where("role = ?", role)
+		}
+		if filter.Status != "" {
+			status, err := strconv.Atoi(filter.Status)
+			if err != nil {
+				return ErrResellerInvalid
+			}
+			if status == -1 {
+				query = query.Where("deleted_at IS NOT NULL")
+			} else {
+				query = query.Where("deleted_at IS NULL AND status = ?", status)
 			}
 		}
 		if err := query.Count(&total).Error; err != nil {

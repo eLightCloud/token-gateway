@@ -17,34 +17,33 @@ export function AnnouncementReminder(props: { items: Publication[] }) {
   const seen = useNotificationStore((state) => state.shownReminderKeys)
   const markShown = useNotificationStore((state) => state.markReminderShown)
   const markRead = useNotificationStore((state) => state.markAnnouncementsRead)
-  const [open, setOpen] = useState(false)
   const [queue, setQueue] = useState<string[]>([])
   const [activeIndex, setActiveIndex] = useState(0)
-
-  useEffect(() => {
-    if (open) return
-    const pending = props.items.filter((item) => {
-      if (!item.popup) return false
-      const key = getAnnouncementKey(item)
-      return !read.includes(key) && !seen.includes(key)
-    })
-    if (!pending.length) return
-
-    const keys = pending.map(getAnnouncementKey)
-    setQueue(keys)
-    setActiveIndex(0)
-    setOpen(true)
-    keys.forEach(markShown)
-  }, [props.items, open, read, seen, markShown])
-
   const key = queue[activeIndex]
   const item = props.items.find(
     (announcement) => getAnnouncementKey(announcement) === key
   )
+
+  // Keep the visible batch stable when the store records it as shown.
+  if (!item) {
+    const pending = props.items.filter((entry) => {
+      if (!entry.popup) return false
+      const id = getAnnouncementKey(entry)
+      return !read.includes(id) && !seen.includes(id)
+    })
+    if (pending.length || queue.length) {
+      setQueue(pending.map(getAnnouncementKey))
+      setActiveIndex(0)
+    }
+  }
+  useEffect(() => {
+    queue.forEach(markShown)
+  }, [queue, markShown])
+
   if (!item) return null
 
   const close = () => {
-    setOpen(false)
+    setQueue([])
     setActiveIndex(0)
   }
   const detailsUrl = announcementUrl(item)
@@ -52,7 +51,7 @@ export function AnnouncementReminder(props: { items: Publication[] }) {
   return (
     <AnnouncementDetailModal
       announcement={item}
-      open={open}
+      open
       onOpenChange={(nextOpen) => {
         if (!nextOpen) close()
       }}

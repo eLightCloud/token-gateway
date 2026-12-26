@@ -304,6 +304,7 @@ const channelFieldsSchema = z
       .enum(['standard', 'seedance_codeyy', 'seedance_zapgogo'])
       .optional(),
     tls_insecure_skip_verify: z.boolean().optional(),
+    no_charge_empty_failure: z.boolean().optional(),
     pass_through_body_enabled: z.boolean().optional(),
     responses_websocket_enabled: z.boolean().optional(),
     system_prompt: z.string().optional(),
@@ -534,6 +535,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   seedance_asset_protocol: '',
   video_upstream_profile: 'standard',
   tls_insecure_skip_verify: false,
+  no_charge_empty_failure: false,
   pass_through_body_enabled: false,
   responses_websocket_enabled: false,
   system_prompt: '',
@@ -593,6 +595,7 @@ export function transformChannelToFormDefaults(
       | 'seedance_codeyy'
       | 'seedance_zapgogo',
     tls_insecure_skip_verify: false,
+    no_charge_empty_failure: false,
     pass_through_body_enabled: false,
     responses_websocket_enabled: false,
     system_prompt: '',
@@ -633,6 +636,7 @@ export function transformChannelToFormDefaults(
             ? parsed.seedance_asset_protocol
             : '',
         tls_insecure_skip_verify: parsed.tls_insecure_skip_verify === true,
+        no_charge_empty_failure: parsed.no_charge_empty_failure === true,
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
         responses_websocket_enabled:
           parsed.responses_websocket_enabled === true,
@@ -824,6 +828,9 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   }
   if (formData.tls_insecure_skip_verify === true) {
     settingObj.tls_insecure_skip_verify = true
+  }
+  if (formData.no_charge_empty_failure === true) {
+    settingObj.no_charge_empty_failure = true
   }
 
   const videoProtocol =

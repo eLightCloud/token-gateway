@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,15 +87,40 @@ func TestRealtimePricing(t *testing.T) {
 			config, err := ReadRealtimePricing(db, "user", user.Id)
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, config.Revision)
+			assert.Equal(t, "channels", config.Mode)
+			assert.Empty(t, config.InactiveItems)
 			assert.Equal(t, []RealtimePricingItem{
 				{Model: "release-model", Ratio: "0.42", ChannelIDs: []int{channel.Id}},
 			}, config.Items, "old rules are still enabled after adding the column")
 			require.True(t, db.Migrator().HasIndex(&RealtimePricingRule{}, "realtime_rule_key"))
+			require.True(t, db.Migrator().HasIndex(&RealtimePricingHistory{}, "realtime_history_key"))
+			var history RealtimePricingHistory
+			require.NoError(t, db.First(&history, "subject = ? AND subject_id = ? AND revision = ?", "user", user.Id, 1).Error)
+			assert.Empty(t, history.Mode)
+			var prior []RealtimePricingItem
+			require.NoError(t, common.UnmarshalJsonStr(history.Snapshot, &prior))
+			assert.Equal(t, config.Items, prior)
+			history.ID = 0
+			require.Error(t, db.Create(&history).Error, "history revisions remain unique")
+			var rule RealtimePricingRule
+			require.NoError(t, db.First(&rule, "subject = ? AND subject_id = ?", "user", user.Id).Error)
+			rule.ID = 0
+			require.Error(t, db.Create(&rule).Error, "model rules remain unique")
 			snapshot, err := LoadPersonalPricing(user.Id, channel.Models)
 			require.NoError(t, err)
 			require.NotNil(t, snapshot)
 			assert.EqualValues(t, 420000, snapshot.Channels[channel.Id].CustomerRatio)
 			assert.Equal(t, "user", snapshot.Channels[channel.Id].Source)
+			changed, err := SaveRealtimePricing(history.OperatorID, "user", user.Id, RealtimePricingInput{
+				ExpectedRevision: 1, Mode: "discounts", Items: []RealtimePricingItem{{Scope: "model", Model: channel.Models, Ratio: "0.77"}},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, config.Items, changed.InactiveItems)
+			restored, err := SaveRealtimePricing(history.OperatorID, "user", user.Id, RealtimePricingInput{
+				ExpectedRevision: 2, Mode: "channels", Items: changed.InactiveItems,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, config.Items, restored.Items)
 			return
 		}
 	}
@@ -809,6 +835,327 @@ func TestRealtimePricing(t *testing.T) {
 		_, err = SaveResellerConfig(owner.Id, customer.Id, false, ResellerConfigInput{ExpectedRevision: child.Revision + 1, Items: []ResellerConfigItem{grant}})
 		assert.ErrorIs(t, err, ErrResellerInvalid)
 	})
+	t.Run("model discounts follow new releases without changing eligible channels", func(t *testing.T) {
+		member := User{Username: "rt-family", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "rt-family"}
+		group := Organization{Name: "rt-family", Status: OrganizationStatusEnabled}
+		require.NoError(t, db.Create(&member).Error)
+		require.NoError(t, db.Create(&group).Error)
+		require.NoError(t, db.Create(&OrganizationMember{OrganizationId: group.Id, UserId: member.Id, Role: OrganizationRoleMember}).Error)
+		first := Channel{Name: "first", Models: "gpt-5,chatgpt-4o-latest,custom-gpt,other", Group: "default", Status: common.ChannelStatusEnabled}
+		require.NoError(t, db.Create(&first).Error)
+		require.NoError(t, first.AddAbilities(db))
+		legacy := []RealtimePricingItem{{Model: "gpt-5", Ratio: "0.95", ChannelIDs: []int{first.Id}}}
+		_, err := SaveRealtimePricing(root.Id, "organization", group.Id, RealtimePricingInput{Items: legacy})
+		require.NoError(t, err)
+		discounts := RealtimePricingInput{Mode: "discounts", ExpectedRevision: 1, Items: []RealtimePricingItem{
+			{Scope: "family", Model: "gpt", Ratio: "0.8"},
+			{Scope: "model", Model: "other", Ratio: "0.7"},
+		}}
+		saved, err := SaveRealtimePricing(root.Id, "organization", group.Id, discounts)
+		require.NoError(t, err)
+		assert.Equal(t, legacy, saved.InactiveItems)
+		next := Channel{Name: "added later", Models: "gpt-5,openai/GPT-6,gpt-image-3,other", Group: "default", Status: common.ChannelStatusEnabled}
+		require.NoError(t, db.Create(&next).Error)
+		require.NoError(t, next.AddAbilities(db))
+		for _, name := range []string{"gpt-5", "openai/GPT-6@effort:high", "gpt-image-3", "chatgpt-4o-latest"} {
+			price, err := LoadPersonalPricing(member.Id, name)
+			require.NoError(t, err)
+			assert.False(t, price.RestrictsChannels())
+			for _, channelID := range []int{first.Id, next.Id} {
+				row, ok := price.PriceForChannel(channelID)
+				require.True(t, ok, name)
+				assert.EqualValues(t, 800000, row.CustomerRatio, name)
+				assert.Equal(t, "organization", row.Source)
+				assert.EqualValues(t, 2, row.Revision)
+			}
+		}
+		preview, err := PreviewRealtimePricingDraft(root.Id, "organization", group.Id, discounts, nil)
+		require.NoError(t, err)
+		assert.Empty(t, preview.UnavailableModels)
+		assert.Len(t, preview.Rows, 7)
+		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: "other", ChannelID: next.Id, Ratio: "0.7", Source: "organization"})
+		assert.Contains(t, preview.GroupStatus, RealtimePricingGroupStatus{Model: "openai/GPT-6", Group: "default", Available: true})
+		display, err := LoadPersonalDisplayPricings(member.Id, []string{"gpt-5", "other", "custom-gpt", "gpt-absent"})
+		require.NoError(t, err)
+		visible, err := DiscountedCatalogModels(display, map[string]string{"default": ""})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]bool{"gpt-5": true, "other": true}, visible)
+		ranges, err := PersonalRatioRanges(member.Id, map[string]string{"default": ""})
+		require.NoError(t, err)
+		assert.Contains(t, ranges, PersonalRatioRange{Model: "gpt-5", Min: "0.8", Max: "0.8"})
+		assert.Contains(t, ranges, PersonalRatioRange{Model: "custom-gpt", Min: "1", Max: "1"})
+
+		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, RealtimePricingInput{Items: legacy})
+		require.NoError(t, err)
+		old, err := LoadPersonalPricing(member.Id, "gpt-5")
+		require.NoError(t, err)
+		assert.True(t, old.RestrictsChannels())
+		assert.NotContains(t, old.Channels, next.Id)
+		assert.EqualValues(t, 950000, old.Channels[first.Id].CustomerRatio)
+		personal := RealtimePricingInput{ExpectedRevision: 1, Mode: "discounts", Items: []RealtimePricingItem{{Scope: "model", Model: "gpt-5", Ratio: "0.6"}}}
+		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, personal)
+		require.NoError(t, err)
+		active, err := ReadRealtimePricing(db, "user", member.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "discounts", active.Mode)
+		assert.Equal(t, legacy, active.InactiveItems)
+		require.Len(t, active.Items, 1)
+		assert.Equal(t, []int{}, active.Items[0].ChannelIDs)
+		frozen, err := LoadPersonalPricing(member.Id, "gpt-5@effort:high")
+		require.NoError(t, err)
+		rate, ok := frozen.PriceForChannel(next.Id)
+		require.True(t, ok)
+		assert.Equal(t, "user", rate.Source)
+		assert.EqualValues(t, 600000, rate.CustomerRatio)
+		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, RealtimePricingInput{ExpectedRevision: 2, Items: legacy})
+		require.ErrorIs(t, err, ErrResellerConflict, "an old editor cannot change modes")
+		for _, bad := range []RealtimePricingInput{
+			{Mode: "both"},
+			{Mode: "channels", Items: personal.Items},
+			{Mode: "discounts", Items: legacy},
+			{Mode: "discounts", Items: []RealtimePricingItem{{Scope: "family", Model: "gpt.*", Ratio: "0.1"}}},
+			{Mode: "discounts", Items: []RealtimePricingItem{discounts.Items[0], personal.Items[0]}},
+			{Mode: "discounts", Items: []RealtimePricingItem{{Scope: "model", Model: "other", Ratio: "0.7", ChannelIDs: []int{first.Id}}}},
+		} {
+			bad.ExpectedRevision = 2
+			_, err = SaveRealtimePricing(admin.Id, "user", member.Id, bad)
+			require.ErrorIs(t, err, ErrResellerInvalid)
+			_, err = PreviewRealtimePricingDraft(admin.Id, "user", member.Id, bad, nil)
+			require.ErrorIs(t, err, ErrResellerInvalid)
+		}
+		personal.ExpectedRevision = 2
+		personal.Items[0].Disabled = true
+		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, personal)
+		require.NoError(t, err)
+		inherited, err := LoadPersonalPricing(member.Id, "gpt-5")
+		require.NoError(t, err)
+		rate, ok = inherited.PriceForChannel(next.Id)
+		require.True(t, ok)
+		assert.EqualValues(t, 800000, rate.CustomerRatio)
+		assert.Equal(t, "organization", rate.Source)
+		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, RealtimePricingInput{ExpectedRevision: 3, Mode: "channels", Items: active.InactiveItems})
+		require.NoError(t, err)
+		restored, err := LoadPersonalPricing(member.Id, "gpt-5")
+		require.NoError(t, err)
+		assert.True(t, restored.RestrictsChannels())
+		require.Len(t, restored.Channels, 1)
+		assert.EqualValues(t, 950000, restored.Channels[first.Id].CustomerRatio)
+		assert.EqualValues(t, 4, restored.Channels[first.Id].Revision)
+		rate, _ = frozen.PriceForChannel(next.Id)
+		assert.EqualValues(t, 600000, rate.CustomerRatio, "switching does not reprice an in-flight request")
+
+		_, err = SaveRealtimePricing(root.Id, "organization", group.Id, RealtimePricingInput{ExpectedRevision: 2, Mode: "channels", Items: saved.InactiveItems})
+		require.NoError(t, err)
+		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, RealtimePricingInput{ExpectedRevision: 4, Mode: "discounts", Items: discounts.Items[:1]})
+		require.NoError(t, err)
+		override, err := LoadPersonalPricing(member.Id, "gpt-5")
+		require.NoError(t, err)
+		assert.False(t, override.RestrictsChannels(), "a personal family supersedes organization channel restrictions")
+		rate, ok = override.PriceForChannel(next.Id)
+		require.True(t, ok)
+		assert.Equal(t, "user", rate.Source)
+		assert.EqualValues(t, 800000, rate.CustomerRatio)
+		history, err := ReadPersonalRatioHistory(member.Id, 0)
+		require.NoError(t, err)
+		require.Len(t, history, 5)
+		assert.Equal(t, []PersonalRatioRange{{Scope: "family", Model: "gpt", Min: "0.8", Max: "0.8"}}, history[0].Models)
+		assert.True(t, history[2].Models[0].Disabled)
+		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, RealtimePricingInput{ExpectedRevision: 5, Mode: "discounts"})
+		require.NoError(t, err)
+		empty, err := ReadRealtimePricing(db, "user", member.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "discounts", empty.Mode)
+		assert.Empty(t, empty.Items)
+		assert.Equal(t, legacy, empty.InactiveItems)
+		fallback, err := LoadPersonalPricing(member.Id, "gpt-5")
+		require.NoError(t, err)
+		assert.Equal(t, "organization", fallback.Channels[first.Id].Source)
+
+		customerRules, err := ReadRealtimePricing(db, "user", child.Id)
+		require.NoError(t, err)
+		_, err = SaveRealtimePricing(agent.Id, "user", child.Id, RealtimePricingInput{ExpectedRevision: customerRules.Revision, Mode: "discounts"})
+		require.ErrorIs(t, err, ErrResellerForbidden)
+	})
+	t.Run("personal save warnings exclude unrelated inherited families", func(t *testing.T) {
+		member := User{Username: "rt-preview", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "rt-preview"}
+		group := Organization{Name: "rt-preview", Status: OrganizationStatusEnabled}
+		require.NoError(t, db.Create(&member).Error)
+		require.NoError(t, db.Create(&group).Error)
+		require.NoError(t, db.Create(&OrganizationMember{OrganizationId: group.Id, UserId: member.Id, Role: OrganizationRoleMember}).Error)
+		gemini := Channel{Name: "Gemini", Models: "gemini-2.5-pro", Group: "default", Status: common.ChannelStatusEnabled}
+		kimi := Channel{Name: "Kimi", Models: "kimi-k2.6,kimi/kimi-k3.1-pro", Group: "partner", Status: common.ChannelStatusEnabled}
+		for _, ch := range []*Channel{&gemini, &kimi} {
+			require.NoError(t, db.Create(ch).Error)
+			require.NoError(t, ch.AddAbilities(db))
+		}
+		_, err := SaveRealtimePricing(root.Id, "organization", group.Id, RealtimePricingInput{Mode: PricingModeDiscounts, Items: []RealtimePricingItem{
+			{Scope: "family", Model: "kimi", Ratio: "0.8"},
+		}})
+		require.NoError(t, err)
+
+		draft := RealtimePricingInput{Mode: PricingModeDiscounts, Items: []RealtimePricingItem{
+			{Scope: "family", Model: "gemini", Ratio: "1"},
+		}}
+		preview, err := PreviewRealtimePricingDraft(admin.Id, "user", member.Id, draft, func(string) []string { return []string{} })
+		require.NoError(t, err)
+		assert.Equal(t, []string{"gemini-2.5-pro"}, preview.UnavailableModels)
+		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: "kimi-k2.6", ChannelID: kimi.Id, Source: "organization", Ratio: "0.8", Unavailable: true})
+
+		preview, err = PreviewRealtimePricingDraft(admin.Id, "user", member.Id, draft, func(string) []string { return []string{"default"} })
+		require.NoError(t, err)
+		assert.Empty(t, preview.UnavailableModels)
+	})
+	t.Run("discount channel blocks prevent routing and never fall back to another price", func(t *testing.T) {
+		member := User{Username: "exclude-member", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "exclude-member"}
+		group := Organization{Name: "exclude-org", Status: OrganizationStatusEnabled}
+		require.NoError(t, db.Create(&member).Error)
+		require.NoError(t, db.Create(&group).Error)
+		require.NoError(t, db.Create(&OrganizationMember{OrganizationId: group.Id, UserId: member.Id, Role: OrganizationRoleMember}).Error)
+		const modelName = "openai/gpt-exclusion"
+		first := Channel{Name: "exception", Models: modelName, Group: "except", Status: common.ChannelStatusEnabled}
+		require.NoError(t, db.Create(&first).Error)
+		require.NoError(t, first.AddAbilities(db))
+		discount := RealtimePricingInput{Mode: PricingModeDiscounts, Items: []RealtimePricingItem{
+			{Scope: "family", Model: "gpt", Ratio: "0.8", ExcludedChannelIDs: []int{first.Id}},
+		}}
+		preview, err := PreviewRealtimePricingDraft(root.Id, "organization", group.Id, discount, nil)
+		require.NoError(t, err)
+		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: modelName, ChannelID: first.Id, Unavailable: true, Excluded: true})
+		assert.Contains(t, preview.UnavailableModels, modelName)
+		assert.Contains(t, preview.GroupStatus, RealtimePricingGroupStatus{Model: modelName, Group: "except", Available: false})
+		_, err = SaveRealtimePricing(root.Id, "organization", group.Id, discount)
+		require.NoError(t, err)
+		later := Channel{Name: "new route", Models: modelName, Group: "standard", Status: common.ChannelStatusEnabled}
+		require.NoError(t, db.Create(&later).Error)
+		require.NoError(t, later.AddAbilities(db))
+		candidates := []RealtimePricingCandidate{
+			{ID: first.Id, Models: modelName + ",claude-sonnet-4"},
+			{ID: later.Id, Models: modelName},
+		}
+		require.NoError(t, MarkOrganizationChannelBlocks(db, member.Id, candidates))
+		assert.Equal(t, []string{modelName}, candidates[0].OrganizationBlockedModels)
+		assert.Empty(t, candidates[1].OrganizationBlockedModels)
+		display, err := LoadPersonalDisplayPricings(member.Id, []string{modelName})
+		require.NoError(t, err)
+		require.NotNil(t, display[modelName])
+		assert.True(t, display[modelName].RestrictsChannels())
+		_, ok := display[modelName].PriceForChannel(first.Id)
+		assert.False(t, ok)
+		names := []string{modelName, modelName + "@effort:high"}
+		listed, err := FilterModelsByPricingScope(member.Id, names, []string{"except"})
+		require.NoError(t, err)
+		assert.Empty(t, listed)
+		listed, err = FilterModelsByPricingScope(member.Id, names, []string{"standard"})
+		require.NoError(t, err)
+		assert.Equal(t, names, listed)
+		orgRate, ok := display[modelName].PriceForChannel(later.Id)
+		require.True(t, ok)
+		assert.Equal(t, "organization", orgRate.Source)
+		assert.EqualValues(t, 800000, orgRate.CustomerRatio)
+		visible, err := DiscountedCatalogModels(display, map[string]string{"except": ""})
+		require.NoError(t, err)
+		assert.Empty(t, visible)
+		groups := map[string]string{"except": "", "standard": ""}
+		visible, err = DiscountedCatalogModels(display, groups)
+		require.NoError(t, err)
+		assert.True(t, visible[modelName])
+		ranges, err := PersonalRatioRanges(member.Id, groups)
+		require.NoError(t, err)
+		assert.Contains(t, ranges, PersonalRatioRange{Model: modelName, Min: "0.8", Max: "0.8"})
+
+		personal := RealtimePricingInput{Mode: PricingModeDiscounts, Items: []RealtimePricingItem{
+			{Scope: "model", Model: modelName, Ratio: "0.5", ExcludedChannelIDs: []int{later.Id}},
+		}}
+		saved, err := SaveRealtimePricing(admin.Id, "user", member.Id, personal)
+		require.NoError(t, err)
+		assert.Empty(t, saved.Items[0].ChannelIDs)
+		assert.Equal(t, []int{later.Id}, saved.Items[0].ExcludedChannelIDs)
+		frozen, err := LoadPersonalPricing(member.Id, modelName+"@effort:high")
+		require.NoError(t, err)
+		assert.True(t, frozen.RestrictsChannels())
+		assert.False(t, frozen.AllowsChannel(first.Id), "a personal rate cannot reopen a blocked pool")
+		assert.False(t, frozen.AllowsChannel(later.Id), "a personal block cannot fall back to the organization rate")
+		listed, err = FilterModelsByPricingScope(member.Id, names, []string{"except", "standard"})
+		require.NoError(t, err)
+		assert.Empty(t, listed)
+
+		personal.ExpectedRevision = saved.Revision
+		personal.Items[0].ExcludedChannelIDs = nil
+		preview, err = PreviewRealtimePricingDraft(admin.Id, "user", member.Id, personal, nil)
+		require.NoError(t, err)
+		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: modelName, ChannelID: later.Id, Unavailable: true, Excluded: true})
+		assert.Contains(t, preview.UnavailableModels, modelName)
+		specified := RealtimePricingInput{
+			Mode: PricingModeChannels, ExpectedRevision: 1, Items: []RealtimePricingItem{{Model: modelName, Ratio: "0.9", ChannelIDs: []int{first.Id, later.Id}}},
+		}
+		preview, err = PreviewRealtimePricingDraft(admin.Id, "user", member.Id, specified, nil)
+		require.NoError(t, err)
+		assert.Contains(t, preview.Rows, RealtimePricingPreviewRow{Model: modelName, ChannelID: first.Id, Unavailable: true, Excluded: true})
+		assert.NotContains(t, preview.UnavailableModels, modelName)
+		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, specified)
+		require.NoError(t, err)
+		active, err := LoadPersonalPricing(member.Id, modelName)
+		require.NoError(t, err)
+		assert.False(t, active.AllowsChannel(first.Id))
+		assert.True(t, active.AllowsChannel(later.Id), "the inactive personal block must not apply")
+		personal.ExpectedRevision = 2
+		personal.Items[0].Ratio = "0.6"
+		saved, err = SaveRealtimePricing(admin.Id, "user", member.Id, personal)
+		require.NoError(t, err)
+		assert.Equal(t, []int{later.Id}, saved.Items[0].ExcludedChannelIDs, "a legacy editor cannot erase an exception")
+		assert.ElementsMatch(t, []int{first.Id, later.Id}, saved.InactiveItems[0].ChannelIDs)
+		personal.ExpectedRevision = 3
+		personal.Items[0].ExcludedChannelIDs = []int{}
+		_, err = SaveRealtimePricing(admin.Id, "user", member.Id, personal)
+		require.NoError(t, err)
+		updated, err := LoadPersonalPricing(member.Id, modelName)
+		require.NoError(t, err)
+		restored, ok := updated.PriceForChannel(later.Id)
+		require.True(t, ok)
+		assert.EqualValues(t, 600000, restored.CustomerRatio)
+		assert.Equal(t, "user", restored.Source)
+		assert.False(t, updated.AllowsChannel(first.Id))
+		assert.False(t, frozen.AllowsChannel(later.Id), "in-flight retries keep the frozen restrictions")
+
+		for _, tc := range []struct {
+			mode string
+			rule RealtimePricingItem
+			want error
+		}{
+			{"discounts", RealtimePricingItem{Scope: "family", Model: "gpt", Ratio: "0.8", ExcludedChannelIDs: []int{0}}, ErrResellerInvalid},
+			{"discounts", RealtimePricingItem{Scope: "family", Model: "gpt", Ratio: "0.8", ExcludedChannelIDs: []int{first.Id, first.Id}}, ErrResellerInvalid},
+			{"discounts", RealtimePricingItem{Scope: "family", Model: "gpt", Ratio: "0.8", ExcludedChannelIDs: []int{channels[0].Id}}, ErrResellerForbidden},
+			{"discounts", RealtimePricingItem{Scope: "model", Model: modelName, Ratio: "0.8", ExcludedChannelIDs: []int{channels[0].Id}}, ErrResellerForbidden},
+			{"channels", RealtimePricingItem{Model: modelName, Ratio: "0.8", ChannelIDs: []int{first.Id}, ExcludedChannelIDs: []int{later.Id}}, ErrResellerInvalid},
+		} {
+			bad := RealtimePricingInput{Mode: tc.mode, ExpectedRevision: 4, Items: []RealtimePricingItem{tc.rule}}
+			_, err := PreviewRealtimePricingDraft(admin.Id, "user", member.Id, bad, nil)
+			require.ErrorIs(t, err, tc.want)
+			_, err = SaveRealtimePricing(admin.Id, "user", member.Id, bad)
+			require.ErrorIs(t, err, tc.want)
+		}
+		after, err := ReadRealtimePricing(db, "user", member.Id)
+		require.NoError(t, err)
+		assert.EqualValues(t, 4, after.Revision)
+		assert.Empty(t, after.Items[0].ExcludedChannelIDs)
+	})
+	t.Run("the discounted catalog checks each model's own price before using its routing alias", func(t *testing.T) {
+		const variant = "A@effort:high"
+		owner := User{Username: "rt-variant", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "rt-variant"}
+		require.NoError(t, db.Create(&owner).Error)
+		ch := Channel{Name: "variant", Models: variant, Group: "default", Status: common.ChannelStatusEnabled}
+		require.NoError(t, db.Create(&ch).Error)
+		_, err := SaveRealtimePricing(root.Id, "user", owner.Id, RealtimePricingInput{Mode: "discounts", Items: []RealtimePricingItem{
+			{Scope: "model", Model: "A", Ratio: "1"},
+			{Scope: "model", Model: variant, Ratio: "0.8"},
+		}})
+		require.NoError(t, err)
+		prices, err := LoadPersonalDisplayPricings(owner.Id, []string{"A", variant})
+		require.NoError(t, err)
+		visible, err := DiscountedCatalogModels(prices, map[string]string{"default": ""})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]bool{variant: true}, visible)
+	})
 	// Conflicts leave the global switch frozen and create no partial new rules.
 	require.NoError(t, db.Model(&RealtimePricingState{}).Where("id = ?", 1).Update("phase", "frozen").Error)
 	require.NoError(t, db.Model(&ResellerModelConfig{}).Where("user_id = ?", user.Id).Update("ratio", 123456).Error)
@@ -835,6 +1182,28 @@ func createPricingTestCustomer(t *testing.T, db *gorm.DB, prefix string) (User, 
 	require.NoError(t, db.Create(&ResellerIdentity{UserID: child.Id, Kind: "agent_customer", AgentUserID: agent.Id, Activation: "active"}).Error)
 	require.NoError(t, db.Create(&ResellerAccount{UserID: agent.Id, Enabled: true, Balance: 1000}).Error)
 	return agent, child
+}
+
+func TestRealtimePricingExcludedProcurementRate(t *testing.T) {
+	snapshot := &types.PersonalPricingSnapshot{
+		AgentUserID: 1,
+		Channels: map[int]types.PersonalChannelPrice{
+			11: {AgentRatio: 800000},
+			12: {AgentRatio: 2100001},
+		},
+	}
+	rule := RealtimePricingItem{Scope: "family", Model: "gpt", Ratio: "0.6", ExcludedChannelIDs: []int{12, 13}}
+	applyRealtimeModelScope(snapshot, rule, types.PersonalChannelPrice{CustomerRatio: 600000, Source: "organization"})
+	require.True(t, snapshot.RestrictsChannels())
+	promoted, ok := snapshot.PriceForChannel(11)
+	require.True(t, ok)
+	assert.EqualValues(t, 700000, promoted.CustomerRatio, "only participating procurement rates set the floor")
+	assert.Equal(t, "organization", promoted.Source)
+	_, ok = snapshot.PriceForChannel(12)
+	assert.False(t, ok, "blocked grants cannot be used at the procurement rate")
+	assert.NotContains(t, snapshot.Channels, 12)
+	_, ok = snapshot.PriceForChannel(13)
+	assert.False(t, ok, "an exception cannot grant access")
 }
 
 func TestRealtimePricingRulePriority(t *testing.T) {

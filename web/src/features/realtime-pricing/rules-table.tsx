@@ -29,8 +29,12 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import type { PricingRule, PricingWorkspace } from './api'
+import { discountChannelIndex } from './lib/discount-channels'
+import { familyLabel } from './lib/discounts'
 import {
   PersonalPricingChannels,
   PersonalPricingRatio,
@@ -39,9 +43,16 @@ import { PricingRatioLabel } from './ratio-label'
 import { PricingRuleSwitch } from './rule-switch'
 import type { PersonalRuleEdit } from './use-personal-rule-editor'
 
+function ruleModels(rule: PricingRule, families: PricingWorkspace['families']) {
+  return rule.scope === 'family'
+    ? (families?.find((family) => family.key === rule.model)?.models ?? [])
+    : [rule.model]
+}
+
 export function PricingRulesTable(props: {
   rules: PricingRule[]
   candidates: PricingWorkspace['candidates']
+  families?: PricingWorkspace['families']
   disabled: boolean
   emptyDescription?: string
   compactEmpty?: boolean
@@ -50,9 +61,19 @@ export function PricingRulesTable(props: {
   onDelete: (model: string) => void
   onToggle?: (model: string, enabled: boolean) => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const mobile = useIsMobile()
   const candidates = props.candidates
+  const families = props.families
+  const { available: availableModels, organizationBlocks } = useMemo(
+    () => discountChannelIndex(families ?? [], candidates),
+    [families, candidates]
+  )
+  const names = useMemo(
+    () => new Map(candidates.map((c) => [c.id, c.name])),
+    [candidates]
+  )
   const disabled = props.disabled
   const inlineEdit = props.inlineEdit
   const onEdit = props.onEdit
@@ -66,15 +87,73 @@ export function PricingRulesTable(props: {
         meta: { mobileTitle: true },
         cell: ({ row }) => (
           <span className='break-all whitespace-normal'>
-            {row.original.model}
+            {row.original.scope === 'family'
+              ? t('{{name}} family', {
+                  name: familyLabel(row.original.model, t),
+                })
+              : row.original.model}
           </span>
         ),
       },
       {
         id: 'channels',
         header: t('Applicable channels'),
-        cell: ({ row }) =>
-          inlineEdit?.model === row.original.model ? (
+        cell: ({ row }) => {
+          if (row.original.scope) {
+            const excluded = row.original.excluded_channel_ids ?? []
+            const inherited = ruleModels(row.original, families).flatMap(
+              (model) =>
+                (organizationBlocks.get(model) ?? []).map((id) => (
+                  <Badge key={`${model}:${id}`} variant='outline'>
+                    {names.get(id)} #{id}
+                    {row.original.scope === 'family' && ` · ${model}`}
+                  </Badge>
+                ))
+            )
+            if (!excluded.length && !inherited.length) {
+              return <Badge variant='secondary'>{t('All channels')}</Badge>
+            }
+            return (
+              <div className='space-y-1'>
+                {excluded.length > 0 && (
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <Badge variant='secondary'>
+                      {row.original.disabled
+                        ? t('Blocked when this rule is enabled')
+                        : t('Blocked for these channels')}
+                    </Badge>
+                    <BadgeListCell
+                      expandable
+                      max={2}
+                      expandLabel={t('Blocked channels')}
+                      items={excluded.map((id) => {
+                        const name = names.get(id)
+                        return (
+                          <Badge key={id} variant='outline'>
+                            {`${name || ''} #${id}`.trim()}
+                          </Badge>
+                        )
+                      })}
+                    />
+                  </div>
+                )}
+                {inherited.length > 0 && (
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <Badge variant='secondary'>
+                      {t('Blocked by organization')}
+                    </Badge>
+                    <BadgeListCell
+                      expandable
+                      max={2}
+                      expandLabel={t('Blocked by organization')}
+                      items={inherited}
+                    />
+                  </div>
+                )}
+              </div>
+            )
+          }
+          return inlineEdit?.model === row.original.model ? (
             <PersonalPricingChannels
               edit={inlineEdit}
               candidates={candidates}
@@ -86,19 +165,22 @@ export function PricingRulesTable(props: {
               max={2}
               expandLabel={t('Applicable channels')}
               items={row.original.channel_ids.map((id) => {
-                const channel = candidates.find((c) => c.id === id)
-                const available =
-                  channel?.status === 1 &&
-                  channel.models.split(',').includes(row.original.model)
+                let hint = availableModels.get(row.original.model)?.includes(id)
+                  ? undefined
+                  : t('Unavailable')
+                if (organizationBlocks.get(row.original.model)?.includes(id)) {
+                  hint = t('Blocked by organization')
+                }
                 return (
                   <Badge key={id} variant='outline'>
-                    {channel?.name || '#'} #{id}
-                    {!available && ` · ${t('Unavailable')}`}
+                    {names.get(id) || '#'} #{id}
+                    {hint && ` · ${hint}`}
                   </Badge>
                 )
               })}
             />
-          ),
+          )
+        },
       },
       {
         id: 'ratio',
@@ -115,17 +197,28 @@ export function PricingRulesTable(props: {
         id: 'availability',
         header: t('Status'),
         cell: ({ row }) => {
-          const available = row.original.channel_ids.filter((id) =>
-            candidates.some(
-              (c) =>
-                c.id === id &&
-                c.status === 1 &&
-                c.models.split(',').includes(row.original.model)
-            )
-          ).length
+          const models = ruleModels(row.original, families)
+          const excluded = new Set(row.original.excluded_channel_ids)
+          const available = row.original.scope
+            ? models.filter((model) =>
+                availableModels.get(model)?.some((id) => !excluded.has(id))
+              ).length
+            : row.original.channel_ids.filter((id) =>
+                availableModels.get(row.original.model)?.includes(id)
+              ).length
           let availability = t('Available')
-          if (available === 0) availability = t('No available channels')
-          else if (available < row.original.channel_ids.length) {
+          if (available === 0) {
+            availability =
+              excluded.size ||
+              models.some((name) => organizationBlocks.has(name))
+                ? t('No channels available for requests')
+                : t('No available channels')
+          } else if (row.original.scope === 'family') {
+            availability = t('{{available}} of {{total}} models available', {
+              available: formatNumber(available, locale),
+              total: formatNumber(models.length, locale),
+            })
+          } else if (available < row.original.channel_ids.length) {
             availability = t('Some channels unavailable')
           }
           return (
@@ -138,7 +231,9 @@ export function PricingRulesTable(props: {
                 />
               )}
               {onToggle && row.original.disabled && <p>{t('Inherited')}</p>}
-              <p>{availability}</p>
+              {!(row.original.scope && row.original.disabled) && (
+                <p>{availability}</p>
+              )}
             </div>
           )
         },
@@ -175,7 +270,20 @@ export function PricingRulesTable(props: {
           ),
       },
     ],
-    [candidates, disabled, inlineEdit, onEdit, onDelete, onToggle, t]
+    [
+      candidates,
+      disabled,
+      inlineEdit,
+      onEdit,
+      onDelete,
+      onToggle,
+      t,
+      locale,
+      families,
+      availableModels,
+      names,
+      organizationBlocks,
+    ]
   )
   const { table } = useDataTable({
     data: props.rules,

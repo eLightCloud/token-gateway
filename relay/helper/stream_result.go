@@ -45,9 +45,7 @@ func (r *StreamResult) Stop(err error) {
 
 // ProtocolFailure records an explicit upstream failure terminal.
 func (r *StreamResult) ProtocolFailure(err error) {
-	if err != nil {
-		r.status.RecordError(err.Error())
-	}
+	r.Error(err)
 	r.status.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
 	r.status.SetUpstreamResult(relaycommon.StreamUpstreamResultProtocolFailure, err)
 	r.Accept()

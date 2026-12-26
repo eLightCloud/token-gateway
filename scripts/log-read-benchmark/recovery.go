@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -94,9 +93,9 @@ FOR EACH ROW WHEN (NEW.operation = 'settle') EXECUTE FUNCTION bench_reject_settl
 			response.status, response.accepted(), upstreamCalls.Load(), logs, len(journals), replayed, user.RequestCount, chainBalance-user.Quota, chainBalance-token.RemainQuota)
 		verify(unkeyed.err == nil && unkeyed.status == http.StatusServiceUnavailable && response.err == nil &&
 			response.status == http.StatusServiceUnavailable && !unkeyed.accepted() && !response.accepted(), "journal fault must suppress both success responses")
-		verify(retry.err == nil && retry.status == response.status && retry.id == response.id && bytes.Equal(retry.body, response.body) && upstreamCalls.Load() == 2,
-			"failed keyed operation must replay the original failure without an upstream call")
-		checkChainAccounting(tokens, channelID, nil, 0, 0)
+		verify(retry.accepted() && retry.id != response.id && upstreamCalls.Load() == 3 && logs == 0,
+			"the new request must settle once after recovery and the failed request must remain unbilled")
+		checkChainAccounting(tokens, channelID, map[string]model.Token{retry.id: second}, 0, 0)
 		return
 	}
 
@@ -108,9 +107,6 @@ FOR EACH ROW WHEN (NEW.billing_operation_id IS NOT NULL) EXECUTE FUNCTION bench_
 	gateway.idempotencyKey = "benchmark-log-delivery-fault"
 	missing := gateway.relay(first)
 	verify(missing.accepted(), "log rejection response status=%d err=%v body=%s", missing.status, missing.err, missing.body)
-	replayed := gateway.relay(first)
-	verify(replayed.accepted() && replayed.id == missing.id && bytes.Equal(replayed.body, missing.body) && upstreamCalls.Load() == 1,
-		"durable settlement with pending log did not replay the original response")
 	gateway.idempotencyKey = ""
 	must(model.LOG_DB.Exec("DROP TRIGGER bench_reject_log ON logs").Error)
 
@@ -213,18 +209,25 @@ func recoverFullChain(tokens []model.Token, channelID int) {
 
 func checkClientRetry(gateway chainGateway, tokens []model.Token, channelID int, upstreamCalls *atomic.Int64, restarted bool) {
 	gateway.idempotencyKey = "benchmark-client-retry"
+	expected := make(map[string]model.Token)
+	if restarted {
+		var previous []model.Log
+		must(model.LOG_DB.Where("channel_id = ? AND type = ?", channelID, model.LogTypeConsume).Find(&previous).Error)
+		verify(len(previous) == 3, "expected all three previous client requests after restart")
+		for _, row := range previous {
+			expected[row.RequestId] = tokens[0]
+		}
+	}
 	first := gateway.relay(tokens[0])
 	second := gateway.relay(tokens[0])
-	verify(first.accepted() && second.accepted() && bytes.Equal(first.body, second.body), "retry fixture expected the same successful response")
-	expected := map[string]model.Token{first.id: tokens[0], second.id: tokens[0]}
-	checkChainAccounting(tokens, channelID, expected, 0, 0)
 	changed := gateway.call(http.MethodPost, "/v1/chat/completions", "sk-"+tokens[0].Key, []byte(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"different"}]}`))
-	verify(changed.err == nil && changed.status == http.StatusConflict && bytes.Contains(changed.body, []byte("idempotency_key_conflict")), "different request reused the same key")
-	wantUpstream := int64(1)
-	if restarted {
-		wantUpstream = 0
+	for _, response := range []chainResponse{first, second, changed} {
+		_, duplicate := expected[response.id]
+		verify(response.accepted() && response.id != "" && !duplicate, "each client request must have its own successful exchange")
+		expected[response.id] = tokens[0]
 	}
-	fmt.Printf("CHAIN_CLIENT_RETRY restarted=%t same_idempotency_key=true same_gateway_request_id=%t upstream=%d logged=%d wallet_debit=%d conflict=%d\n",
-		restarted, first.id == second.id, upstreamCalls.Load(), len(expected), len(expected)*chainCharge, changed.status)
-	verify(len(expected) == 1 && upstreamCalls.Load() == wantUpstream, "retry of a successful HTTP request was billed twice")
+	verify(upstreamCalls.Load() == 3, "expected one upstream generation per client request")
+	checkChainAccounting(tokens, channelID, expected, 0, 0)
+	fmt.Printf("CHAIN_CLIENT_RETRY restarted=%t same_idempotency_key=true upstream=%d logged=%d wallet_debit=%d\n",
+		restarted, upstreamCalls.Load(), len(expected), len(expected)*chainCharge)
 }

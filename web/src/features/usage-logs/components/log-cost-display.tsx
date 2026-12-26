@@ -32,6 +32,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatChannelTestCharge } from '@/lib/billing-amount'
+import { formatNumber } from '@/lib/format'
 
 import { hasToolSurcharge } from '../lib/format'
 import { formatUsageRowQuota } from '../lib/seedance-usage'
@@ -79,7 +82,7 @@ function ToolSurchargeMarker() {
 }
 
 export function LogCostDisplay(props: LogCostDisplayProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const isSubscription = props.other?.billing_source === 'subscription'
   const showToolSurcharge = hasToolSurcharge(props.other)
   const quota =
@@ -101,6 +104,17 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
     source = t('Wallet')
   }
 
+  let displayed: string
+  let rawCharge: string | undefined
+  if (props.other?.channel_test === true) {
+    const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+    const raw = t('{{amount}} quota', { amount: formatNumber(quota, locale) })
+    const amount = formatChannelTestCharge(quota, locale)
+    displayed = amount ?? raw
+    if (amount && quota > 0) rawCharge = raw
+  } else {
+    displayed = formatUsageRowQuota(quota, props.other)
+  }
   return (
     <TooltipProvider>
       <div className='inline-flex w-fit items-center gap-1.5'>
@@ -133,12 +147,15 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
               <TooltipContent>{source}</TooltipContent>
             </Tooltip>
           ) : null}
-          <span className='whitespace-nowrap'>
-            {formatUsageRowQuota(quota, props.other)}
-          </span>
+          <span className='whitespace-nowrap'>{displayed}</span>
         </StatusBadge>
         {showToolSurcharge ? <ToolSurchargeMarker /> : null}
       </div>
+      {rawCharge && (
+        <span className='text-muted-foreground block text-xs tabular-nums'>
+          {rawCharge}
+        </span>
+      )}
     </TooltipProvider>
   )
 }

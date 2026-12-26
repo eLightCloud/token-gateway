@@ -8,7 +8,7 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 ## Tech Stack
 
-- **Backend**: Go 1.26 for the root module and `tokenkit/`, Go 1.25.1 for `relaykit/` and `pluginkit/` (see each module’s `go.mod`), Gin web framework, GORM v2 ORM
+- **Backend**: Go 1.26 for the root module, `tokenkit/`, and `pluginkit/`, Go 1.25.1 for `relaykit/` (see each module’s `go.mod`), Gin web framework, GORM v2 ORM
 - **Frontend**: React 19, TypeScript, Rsbuild 2, TanStack Router/Query/Table, Zustand, Base UI, Tailwind CSS 4
 - **Databases**: SQLite, MySQL, PostgreSQL for the primary database (all three must be supported); a separately configured log database also supports ClickHouse
 - **Cache**: Redis (go-redis) + in-memory cache
@@ -49,6 +49,10 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 ### Test Environment Deployment (Hard Constraint)
 
 Read [.agents/rules/deployment.md](.agents/rules/deployment.md) before updating or deploying the test environment. Edit and test code locally, commit it, and push it to Git first. The test server must pull the pushed commit with `git pull --ff-only`. Never edit source code on the test server or copy local source files or patches there. Verify the target commit and a clean working tree before building and after deployment.
+
+### Synchronizing project branches
+
+Read [the merge guide](docs/30-engineering/上游同步与冲突解决指南.md) before merging `origin/main` or an official release. Preserve Lighting UI and project extensions alongside main's billing, routing, personal and organization discount rules. Reuse local UI components for incoming actions and verify both parents, including automatic merges and new entry points.
 
 ### Local Extension Boundaries (Hard Constraints)
 

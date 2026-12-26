@@ -11,11 +11,7 @@ import (
 
 const LogAdminVideoUpstreamError = "video_upstream_error"
 
-func (log *Log) formatForViewer(visibility logOtherVisibility) {
-	log.Other = formatLogOtherJSON(log.Other, visibility)
-	if log.Type != LogTypeError {
-		return
-	}
+func (log *Log) formatVideoUpstreamError(visibility logOtherVisibility) {
 	if visibility == logOtherVisibilityUser {
 		if log.hasLegacyVideoUpstreamError() {
 			log.Content = i18n.Translate(i18n.LangEn, i18n.MsgVideoUpstreamError)

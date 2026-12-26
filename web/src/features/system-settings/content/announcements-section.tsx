@@ -142,6 +142,11 @@ export function AnnouncementsSection({
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const updateOption = useUpdateOption()
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
   const [announcements, setAnnouncements] = useState<Announcement[]>([])
   const [isEnabled, setIsEnabled] = useState(enabled)
   const [hasChanges, setHasChanges] = useState(false)
@@ -157,7 +162,7 @@ export function AnnouncementsSection({
     defaultValues: {
       ...publicationDefaults,
       content: '',
-      publishDate: new Date().toISOString(),
+      publishDate: '',
       type: 'default',
       extra: '',
     },
@@ -388,9 +393,9 @@ export function AnnouncementsSection({
                       announcement.pinned && t('Pinned'),
                       announcement.popup && t('Popup reminder'),
                       announcement.expiresAt &&
-                        Date.parse(announcement.expiresAt) <= Date.now() &&
+                        Date.parse(announcement.expiresAt) <= now &&
                         t('Expired'),
-                      Date.parse(announcement.publishDate) > Date.now() &&
+                      Date.parse(announcement.publishDate) > now &&
                         t('Scheduled'),
                     ]
                       .filter(Boolean)

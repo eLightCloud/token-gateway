@@ -38,7 +38,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useContext, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -458,9 +458,14 @@ export function OverviewDashboard() {
     faq: showFAQPanel,
     uptimeKuma: showUptimePanel,
   } = useDashboardContentVisibility()
-  const [manualSetupGuideExpanded, setManualSetupGuideExpanded] = useState<
-    boolean | null
-  >(() => getSavedSetupGuideExpanded())
+  const guideRequested = useContext(BusinessPageContext)?.guideRequested
+  const [guide, setGuide] = useState(() => ({
+    request: guideRequested,
+    expanded: guideRequested ? true : getSavedSetupGuideExpanded(),
+  }))
+  if (guideRequested && guideRequested !== guide.request) {
+    setGuide({ request: guideRequested, expanded: true })
+  }
 
   const requestCount = Number(user?.request_count ?? 0)
   const remainQuota = Number(user?.quota ?? 0)
@@ -601,18 +606,14 @@ export function OverviewDashboard() {
   const completedStepCount = startSteps.filter((step) => step.completed).length
   const setupComplete = completedStepCount === startSteps.length
   const setupStatusReady = apiKeysQuery.isFetched && Boolean(user)
-  const guideRequested = useContext(BusinessPageContext)?.guideRequested
-  useEffect(() => {
-    if (guideRequested) setManualSetupGuideExpanded(true)
-  }, [guideRequested])
   const setupGuideExpanded =
-    manualSetupGuideExpanded ?? (setupStatusReady && !setupComplete)
+    guide.expanded ?? (setupStatusReady && !setupComplete)
   const showLeftContentPanels =
     showApiInfoPanel || showAnnouncementsPanel || showFAQPanel
 
   const handleSetupGuideToggle = () => {
     const nextExpanded = !setupGuideExpanded
-    setManualSetupGuideExpanded(nextExpanded)
+    setGuide({ request: guideRequested, expanded: nextExpanded })
     saveSetupGuideExpanded(nextExpanded)
     if (!nextExpanded && setupComplete) {
       setupGuideToggleRef.current?.focus()

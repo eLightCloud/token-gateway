@@ -58,7 +58,7 @@ import { BillingAppliedRate } from '@/components/billing/billing-discount'
 import { BillingDisplayAmount } from '@/components/billing/billing-display-amount'
 import { HistoricalBillAmount } from '@/components/billing/historical-bill-amount'
 import { DetailSheet } from '@/components/lighting/detail-sheet'
-import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
@@ -74,6 +74,7 @@ import { pricingSourceLabel } from '@/features/realtime-pricing/source'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatChannelTestCharge } from '@/lib/billing-amount'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import {
   formatLogQuota,
@@ -113,6 +114,7 @@ import {
   isTimingLogType,
 } from '../../lib/utils'
 import { USAGE_BILLING_PATH, type LogOtherData } from '../../types'
+import { LogTypeBadges } from '../log-type-badges'
 import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
 import {
@@ -615,7 +617,7 @@ type DetailsDialogProps = {
 )
 
 export function DetailsDialog(props: DetailsDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const billingSummary = props.embedded ? props.billingSummary : undefined
   const billingAmountFormat = props.embedded
     ? props.billingAmountFormat
@@ -630,6 +632,21 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const isRefund = props.log.type === 6
   const recordedQuota = isRefund ? -Math.abs(props.log.quota) : props.log.quota
   const isConsume = props.log.type === 2
+  let formatRecordedAmount:
+    | ((quota: number, locale?: string) => string)
+    | undefined
+  let showAuditDetails = true
+  if (props.open && isConsume && other?.channel_test === true) {
+    const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+    const amount = formatChannelTestCharge(recordedQuota, locale)
+    formatRecordedAmount = () =>
+      amount ??
+      t('{{amount}} quota', { amount: formatNumber(recordedQuota, locale) })
+    showAuditDetails = amount != null
+  } else if (stageLabel) {
+    formatRecordedAmount = (quota, locale) =>
+      formatUsageRowQuota(quota, other, locale)
+  }
   const isTopup = props.log.type === 1
   const isManage = props.log.type === 3
   const isSubscription = other?.billing_source === 'subscription'
@@ -777,7 +794,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
       onOpenChange={props.onOpenChange}
       embedded={props.embedded}
       hideEmbeddedHeading={Boolean(billingSummary)}
-      logType={props.log.type}
+      typeConfig={getLogTypeConfig(props.log.type, other)}
       wide={isTieredBilling}
     >
       <div className='w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden py-1 sm:space-y-3'>
@@ -1371,14 +1388,9 @@ export function DetailsDialog(props: DetailsDialogProps) {
             ) : (
               <BillingDisplayAmount
                 quota={recordedQuota}
-                formatAmount={
-                  stageLabel
-                    ? (quota, locale) =>
-                        formatUsageRowQuota(quota, other, locale)
-                    : undefined
-                }
+                formatAmount={formatRecordedAmount}
                 snapshot={other?.money_snapshot}
-                showAuditDetails
+                showAuditDetails={showAuditDetails}
               />
             )}
           </DetailSection>
@@ -1598,21 +1610,15 @@ function UsageLogDetailsLayout(props: {
   onOpenChange?: (open: boolean) => void
   embedded?: boolean
   hideEmbeddedHeading?: boolean
-  logType: number
+  typeConfig: ReturnType<typeof getLogTypeConfig>
   wide: boolean
   children: ReactNode
 }) {
   const { t } = useTranslation()
-  const typeConfig = getLogTypeConfig(props.logType)
   const heading = (
     <>
       {t('Log Details')}
-      <StatusBadge
-        label={t(typeConfig.label)}
-        variant={typeConfig.color as StatusBadgeProps['variant']}
-        size='sm'
-        copyable={false}
-      />
+      <LogTypeBadges config={props.typeConfig} />
     </>
   )
   if (props.embedded) {

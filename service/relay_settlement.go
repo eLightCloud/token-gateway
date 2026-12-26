@@ -9,10 +9,8 @@ import (
 type relaySettlementKey struct{}
 
 // RelaySettlement exists only on HTTP paths that hold their success response
-// until settlement is durable. The operation is optional for unkeyed calls.
+// until settlement is durable. It belongs to a single HTTP exchange.
 type RelaySettlement struct {
-	Operation *model.RelayOperation
-	Result    func() *model.RelayOperationResult
 	Commit    func() error
 	Durable   bool
 	Uncertain bool
@@ -31,13 +29,7 @@ func RelaySettlementFor(ctx context.Context) *RelaySettlement {
 }
 
 func persistRelaySettlement(proof *RelaySettlement, journal *model.TaskSettlementJournal) (*model.TaskSettlementJournal, error) {
-	var stored *model.TaskSettlementJournal
-	var err error
-	if proof.Operation == nil {
-		stored, err = model.EnsureTaskSettlementJournal(journal)
-	} else {
-		stored, err = model.EnsureRelaySettlement(journal, *proof.Operation, proof.Result())
-	}
+	stored, err := model.EnsureTaskSettlementJournal(journal)
 	proof.Durable = err == nil
 	proof.Uncertain = err != nil && stored != nil
 	return stored, err

@@ -52,7 +52,7 @@ func ValidateResendConfiguration(apiKey, from string) error {
 // OWASP Authentication / Session Management / Forgot Password cheat sheets:
 // do not expose credentials, verification codes or reset links in errors/logs.
 // This transport does not change token expiry, single-use or session rules.
-func sendResendEmail(apiKey, from, subject, receiver, content string) error {
+func sendResendEmail(apiKey, from, systemName, subject, receiver, content string) error {
 	if err := ValidateResendConfiguration(apiKey, from); err != nil {
 		kind := EmailDeliveryConfiguration
 		if strings.TrimSpace(apiKey) == "" || strings.TrimSpace(from) == "" {
@@ -63,7 +63,7 @@ func sendResendEmail(apiKey, from, subject, receiver, content string) error {
 	apiKey = strings.TrimSpace(apiKey)
 	sender, _ := mail.ParseAddress(strings.TrimSpace(from))
 	if sender.Name == "" {
-		sender.Name = SystemName
+		sender.Name = systemName
 	}
 	to := make([]string, 0)
 	for address := range strings.SplitSeq(receiver, ";") {

@@ -90,6 +90,116 @@ func setupManageUserTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestAdminUserListOrganizations(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Organization{}, &model.OrganizationMember{}))
+	require.NoError(t, db.Create(&[]model.User{
+		{Id: 11, Username: "member", AffCode: "member", Quota: 4420000, UsedQuota: 580000},
+		{Id: 12, Username: "former", AffCode: "former"},
+		{Id: 13, Username: "agent", AffCode: "agent", ResellerKind: "agent"},
+	}).Error)
+	require.NoError(t, db.Delete(&model.User{}, 12).Error)
+	require.NoError(t, db.Create(&[]model.Organization{
+		{Id: 1, Name: "Former organization"},
+		{Id: 2, Name: "产品组", Status: model.OrganizationStatusDisabled},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.OrganizationMember{
+		{UserId: 11, OrganizationId: 1, JoinedAt: 1, LeftAt: 2},
+		{UserId: 11, OrganizationId: 2, JoinedAt: 3},
+		{UserId: 12, OrganizationId: 1, JoinedAt: 1, LeftAt: 2},
+	}).Error)
+
+	type userRow struct {
+		ID               int    `json:"id"`
+		OrganizationName string `json:"organization_name"`
+		Quota            int64  `json:"quota"`
+		UsedQuota        int64  `json:"used_quota"`
+		ResellerKind     string `json:"reseller_kind"`
+	}
+	member := userRow{ID: 11, OrganizationName: "产品组", Quota: 4420000, UsedQuota: 580000}
+	for _, tc := range []struct {
+		name     string
+		path     string
+		handler  gin.HandlerFunc
+		token    bool
+		total    int
+		expected []userRow
+	}{
+		{"list", "/api/user/", GetAllUsers, false, 3, []userRow{{ID: 13, ResellerKind: "agent"}, {ID: 12}, member}},
+		{"second page", "/api/user/?p=2&page_size=2", GetAllUsers, false, 3, []userRow{member}},
+		{"search", "/api/user/search?keyword=member", SearchUsers, false, 1, []userRow{member}},
+		{"account filter", "/api/user/search?reseller_kind=ordinary&sort_by=quota&sort_order=desc", SearchUsers, false, 2, []userRow{member, {ID: 12}}},
+		{"current organization", "/api/user/search?organization_id=2", SearchUsers, false, 1, []userRow{member}},
+		{"combined filters", "/api/user/search?organization_id=2&reseller_kind=ordinary&group=default&role=1&status=1&keyword=member", SearchUsers, false, 1, []userRow{member}},
+		{"past memberships excluded", "/api/user/search?organization_id=1", SearchUsers, false, 0, []userRow{}},
+		{"unassigned second page", "/api/user/?organization_id=0&p=2&page_size=1", GetAllUsers, false, 2, []userRow{{ID: 12}}},
+		{"unassigned ordinary users", "/api/user/search?organization_id=0&reseller_kind=ordinary", SearchUsers, false, 1, []userRow{{ID: 12}}},
+		{"unassigned deleted users", "/api/user/search?organization_id=0&status=-1", SearchUsers, false, 1, []userRow{{ID: 12}}},
+		{"unassigned enabled users", "/api/user/search?organization_id=0&status=1", SearchUsers, false, 1, []userRow{{ID: 13, ResellerKind: "agent"}}},
+		{"no matches", "/api/user/search?keyword=absent", SearchUsers, false, 0, []userRow{}},
+		{"user read token", "/api/user/search?keyword=member", SearchUsers, true, 1, []userRow{{ID: 11, Quota: 4420000, UsedQuota: 580000}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, tc.path, nil)
+			c.Set("role", common.RoleAdminUser)
+			c.Set("use_access_token", tc.token)
+			tc.handler(c)
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Total int       `json:"total"`
+					Items []userRow `json:"items"`
+				} `json:"data"`
+			}
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+			require.True(t, result.Success)
+			assert.Equal(t, tc.total, result.Data.Total)
+			assert.Equal(t, tc.expected, result.Data.Items)
+			if tc.token {
+				assert.NotContains(t, recorder.Body.String(), "organization_name")
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		id     string
+		token  bool
+		status int
+	}{
+		{"invalid organization", "abc", false, http.StatusBadRequest},
+		{"negative organization", "-1", false, http.StatusBadRequest},
+		{"user read token cannot infer members", "2", true, http.StatusForbidden},
+		{"user read token cannot infer unassigned users", "0", true, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/user/search?organization_id="+tc.id, nil)
+			c.Set("role", common.RoleAdminUser)
+			c.Set("use_access_token", tc.token)
+			SearchUsers(c)
+			assert.Equal(t, tc.status, recorder.Code)
+			assert.NotContains(t, recorder.Body.String(), `"total"`)
+			assert.NotContains(t, recorder.Body.String(), `"items"`)
+		})
+	}
+
+	t.Run("conflicting current memberships cannot be exported as one organization", func(t *testing.T) {
+		require.NoError(t, db.Create(&model.OrganizationMember{UserId: 11, OrganizationId: 1, JoinedAt: 4}).Error)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/user/", nil)
+		c.Set("role", common.RoleAdminUser)
+		GetAllUsers(c)
+		assert.Contains(t, recorder.Body.String(), `"success":false`)
+		assert.Contains(t, recorder.Body.String(), "A user belongs to multiple organizations")
+	})
+}
+
 func performManageUserRequest(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return performVerifiedManageUserRequest(t, body, service.AuthIdentity{UserID: 9999}, "")
@@ -1399,7 +1509,7 @@ func TestRealtimePricingManagementAPI(t *testing.T) {
 	require.NoError(t, db.Create(&admin).Error)
 	org := model.Organization{Name: "rt-api-org", Status: model.OrganizationStatusEnabled}
 	require.NoError(t, db.Create(&org).Error)
-	channel := model.Channel{Name: "rt-api-channel", Models: "A", Group: "default", Status: common.ChannelStatusEnabled, Key: "synthetic-private-channel-key"}
+	channel := model.Channel{Name: "rt-api-channel", Models: "A,gpt-5,openai/GPT-6,proxy-gpt", Group: "default", Status: common.ChannelStatusEnabled, Key: "synthetic-private-channel-key"}
 	require.NoError(t, db.Create(&channel).Error)
 	require.NoError(t, channel.AddAbilities(db))
 	require.NoError(t, db.Create(&model.RealtimePricingState{ID: 1, Phase: "active"}).Error)
@@ -1439,7 +1549,11 @@ func TestRealtimePricingManagementAPI(t *testing.T) {
 	fetched = request("GET", "")
 	var response struct {
 		Data struct {
-			History []struct {
+			Families []model.RealtimePricingFamily `json:"families"`
+			Config   model.RealtimePricingConfig   `json:"config"`
+			History  []struct {
+				Mode          string                      `json:"mode"`
+				PreviousMode  string                      `json:"previous_mode"`
 				Items         []model.RealtimePricingItem `json:"items"`
 				PreviousItems []model.RealtimePricingItem `json:"previous_items"`
 				OperatorName  string                      `json:"operator_name"`
@@ -1454,15 +1568,48 @@ func TestRealtimePricingManagementAPI(t *testing.T) {
 	assert.Equal(t, "1.5", latest.Items[0].Ratio)
 	assert.Equal(t, "0.8", latest.PreviousItems[0].Ratio)
 	assert.Equal(t, root.Username, latest.OperatorName)
+	assert.Contains(t, response.Data.Families, model.RealtimePricingFamily{Key: "gpt", Models: []string{"gpt-5", "openai/GPT-6"}})
+	familyDraft := fmt.Sprintf(`{"expected_revision":2,"mode":"discounts","items":[{"scope":"family","model":"gpt","ratio":"0.72","excluded_channel_ids":[%d]}]}`, channel.Id)
+	saved = request("PUT", familyDraft)
+	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+	fetched = request("GET", "")
+	response.Data.History = nil
+	response.Data.Config = model.RealtimePricingConfig{}
+	require.NoError(t, common.Unmarshal(fetched.Body.Bytes(), &response))
+	assert.Equal(t, "discounts", response.Data.Config.Mode)
+	assert.Equal(t, latest.Items, response.Data.Config.InactiveItems)
+	require.Len(t, response.Data.Config.Items, 1)
+	assert.Equal(t, []int{}, response.Data.Config.Items[0].ChannelIDs)
+	require.Len(t, response.Data.History, 3)
+	assert.Equal(t, "discounts", response.Data.History[0].Mode)
+	assert.Equal(t, "channels", response.Data.History[0].PreviousMode)
 	path += "/preview"
 	operator = admin.Id
 	assert.Equal(t, http.StatusForbidden, request("POST", `{"items":[]}`).Code)
 	operator = root.Id
-	preview := request("POST", fmt.Sprintf(`{"items":[{"model":"A","ratio":"0.7","channel_ids":[%d]}]}`, channel.Id))
+	preview := request("POST", fmt.Sprintf(`{"mode":"channels","items":[{"model":"A","ratio":"0.7","channel_ids":[%d]}]}`, channel.Id))
 	require.Equal(t, http.StatusOK, preview.Code, preview.Body.String())
 	assert.Contains(t, preview.Body.String(), `"source":"organization"`)
 	assert.Contains(t, preview.Body.String(), `"ratio":"0.7"`)
 	assert.NotContains(t, fetched.Body.String(), `"members"`)
+
+	member := model.User{Username: "rt-editor-member", AffCode: "rt-editor-member", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&member).Error)
+	require.NoError(t, db.Create(&model.OrganizationMember{OrganizationId: org.Id, UserId: member.Id, Role: model.OrganizationRoleMember}).Error)
+	path = fmt.Sprintf("/user/%d", member.Id)
+	fetched = request("GET", "")
+	require.Equal(t, http.StatusOK, fetched.Code, fetched.Body.String())
+	var workspace struct {
+		Data struct {
+			Candidates []model.RealtimePricingCandidate `json:"candidates"`
+			Config     model.RealtimePricingConfig      `json:"config"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(fetched.Body.Bytes(), &workspace))
+	require.Len(t, workspace.Data.Candidates, 1)
+	assert.ElementsMatch(t, []string{"gpt-5", "openai/GPT-6"}, workspace.Data.Candidates[0].OrganizationBlockedModels)
+	assert.Empty(t, workspace.Data.Config.Items, "organization blocks are not personal overrides")
+	assert.NotContains(t, fetched.Body.String(), channel.Key)
 }
 
 // Saving notification settings starts from what the user stored: fields the

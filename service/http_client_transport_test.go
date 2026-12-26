@@ -18,6 +18,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/http2"
@@ -316,6 +317,80 @@ func TestHTTPClientCachePolicyAndCompatibility(t *testing.T) {
 	proxyInsecure, err := GetHttpClientWithProxySettings(proxyA, dto.ChannelSettings{TLSInsecureSkipVerify: true})
 	require.NoError(t, err)
 	assert.NotSame(t, clientA, proxyInsecure)
+}
+
+func TestHTTPClientTimeoutReload(t *testing.T) {
+	initDefaultHTTPClientFixture(t)
+	configureSSRFTestFetchSetting(t)
+	t.Cleanup(func() { operation_setting.PublishRelayTimeoutSettings(nil) })
+	options := map[string]string{
+		"relay_timeout_setting.total_seconds":           "60",
+		"relay_timeout_setting.response_header_seconds": "30",
+	}
+	operation_setting.PublishRelayTimeoutSettings(options)
+	const proxyURL = "http://timeout-proxy.example:8080"
+	policy := dto.ChannelSettings{HTTP2ConnectionShards: 2}
+	oldDirect := GetHttpClient()
+	oldProtected := GetSSRFProtectedHTTPClient()
+	oldProxy, err := GetHttpClientWithProxySettings(proxyURL, policy)
+	require.NoError(t, err)
+
+	options["relay_timeout_setting.stream_idle_seconds"] = "45"
+	operation_setting.PublishRelayTimeoutSettings(options)
+	sameProxy, err := GetHttpClientWithProxySettings(proxyURL+"/", policy)
+	require.NoError(t, err)
+	assert.Same(t, oldProxy, sameProxy)
+	assert.Same(t, oldDirect, GetHttpClient())
+
+	options["relay_timeout_setting.response_header_seconds"] = "0"
+	operation_setting.PublishRelayTimeoutSettings(options)
+	newProxy, err := GetHttpClientWithProxySettings(proxyURL, policy)
+	require.NoError(t, err)
+	assert.NotSame(t, oldProxy, newProxy)
+	assert.Same(t, oldProtected, GetSSRFProtectedHTTPClient())
+	assert.Equal(t, 60*time.Second, newProxy.Timeout)
+	for i, shard := range newProxy.Transport.(*shardedRoundTripper).shards {
+		assert.Zero(t, shard.(*http.Transport).ResponseHeaderTimeout)
+		assert.Equal(t, 30*time.Second, oldProxy.Transport.(*shardedRoundTripper).shards[i].(*http.Transport).ResponseHeaderTimeout)
+	}
+	assert.Equal(t, 30*time.Second, oldDirect.Transport.(*http.Transport).ResponseHeaderTimeout)
+	assert.Zero(t, GetHttpClient().Transport.(*http.Transport).ResponseHeaderTimeout)
+
+	options["relay_timeout_setting.total_seconds"] = "0"
+	operation_setting.PublishRelayTimeoutSettings(options)
+	assert.Zero(t, GetSSRFProtectedHTTPClient().Timeout)
+	assert.Equal(t, 60*time.Second, oldProtected.Timeout)
+	assert.Equal(t, 60*time.Second, oldDirect.Timeout)
+	assert.Zero(t, GetHttpClient().Timeout)
+	unlimited, err := GetHttpClientWithProxySettings(proxyURL, policy)
+	require.NoError(t, err)
+	assert.Zero(t, unlimited.Timeout)
+	assert.Equal(t, 60*time.Second, newProxy.Timeout)
+}
+
+func TestHTTPClientTimeoutReloadKeepsActiveStream(t *testing.T) {
+	initDefaultHTTPClientFixture(t)
+	t.Cleanup(func() { operation_setting.PublishRelayTimeoutSettings(nil) })
+	operation_setting.PublishRelayTimeoutSettings(map[string]string{"relay_timeout_setting.total_seconds": "60"})
+	resume := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-resume
+		_, _ = io.WriteString(w, "finished")
+	}))
+	defer server.Close()
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	resp, err := GetHttpClient().Get(server.URL)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	operation_setting.PublishRelayTimeoutSettings(map[string]string{"relay_timeout_setting.total_seconds": "20"})
+	assert.Equal(t, 20*time.Second, GetHttpClient().Timeout)
+	finish()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "finished", string(body))
 }
 
 func TestChannelTLSInsecureSkipVerifyAcceptsUntrustedUpstream(t *testing.T) {

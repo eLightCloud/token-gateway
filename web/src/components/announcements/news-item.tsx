@@ -6,6 +6,7 @@ import {
   TriangleAlert,
   Tag,
 } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -66,6 +67,7 @@ export function NewsItem({
     category && Object.hasOwn(labels, category)
       ? labels[category]
       : t('Announcement')
+  const [currentYear] = useState(() => new Date().getFullYear())
   const date = item.publishDate ? new Date(item.publishDate) : null
   const href = item.standalone ? undefined : announcementUrl(item)
   const action = safePublicUrl(item.link)
@@ -126,10 +128,7 @@ export function NewsItem({
               {new Intl.DateTimeFormat(toIntlLocale(i18n.language), {
                 month: 'short',
                 day: 'numeric',
-                year:
-                  date.getFullYear() === new Date().getFullYear()
-                    ? undefined
-                    : 'numeric',
+                year: date.getFullYear() === currentYear ? undefined : 'numeric',
               }).format(date)}
             </time>
           )}

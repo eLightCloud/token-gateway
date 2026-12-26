@@ -48,7 +48,10 @@ const (
 const FilterPersonalAuthorization ChannelFilterKind = "personal_authorization"
 
 type ChannelFilter struct {
-	AllowedChannelIDs []int
+	// For personal authorization a non-nil allowlist is binding even if
+	// empty. Only a nonempty, sorted blocklist can be used on its own.
+	AllowedChannelIDs  []int
+	ExcludedChannelIDs []int
 
 	Kind                   ChannelFilterKind
 	RequestPath            string

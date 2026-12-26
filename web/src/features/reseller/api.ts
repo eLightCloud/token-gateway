@@ -176,10 +176,14 @@ export async function resellerRequest<T>(
 
 export async function queryResellerAdminUsers(
   params: GetUsersParams &
-    SearchUsersParams & { reseller_kind: string; agent_id: string }
+    SearchUsersParams & { reseller_kind: string; agent_id: string },
+  signal?: AbortSignal
 ): Promise<GetUsersResponse> {
-  return (await api.get('/api/user/search', { params }))
-    .data as GetUsersResponse
+  const response = await api.get<GetUsersResponse>('/api/user/search', {
+    params,
+    ...(signal && { signal, disableDuplicate: true }),
+  })
+  return response.data
 }
 
 export type AdjustmentPage = { items: Adjustment[]; next_cursor: number }

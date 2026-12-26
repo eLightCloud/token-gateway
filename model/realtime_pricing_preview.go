@@ -12,10 +12,11 @@ import (
 )
 
 type RealtimePricingCandidate struct {
-	ID     int    `json:"id"`
-	Name   string `json:"name"`
-	Status int    `json:"status"`
-	Models string `json:"models"`
+	OrganizationBlockedModels []string `json:"organization_blocked_models,omitempty"`
+	ID                        int      `json:"id"`
+	Name                      string   `json:"name"`
+	Status                    int      `json:"status"`
+	Models                    string   `json:"models"`
 }
 
 func RealtimePricingCandidates(tx *gorm.DB, operator int) ([]RealtimePricingCandidate, error) {
@@ -24,9 +25,15 @@ func RealtimePricingCandidates(tx *gorm.DB, operator int) ([]RealtimePricingCand
 		return nil, err
 	}
 	if actor.ResellerKind != "agent" {
-		var channels []RealtimePricingCandidate
-		err := tx.Model(&Channel{}).Select("id", "name", "status", "models").Order("id").Find(&channels).Error
-		return channels, err
+		var channels []Channel
+		if err := channelRoutingModelQuery(tx).Order("id").Find(&channels).Error; err != nil {
+			return nil, err
+		}
+		result := make([]RealtimePricingCandidate, 0, len(channels))
+		for _, ch := range channels {
+			result = append(result, RealtimePricingCandidate{ID: ch.Id, Name: ch.Name, Status: ch.Status, Models: strings.Join(ch.GetRoutingModels(), ",")})
+		}
+		return result, nil
 	}
 	var grants []ResellerModelConfig
 	if err := tx.Where("user_id = ? AND authorized = ?", operator, true).Find(&grants).Error; err != nil {
@@ -66,6 +73,7 @@ type RealtimePricingPreviewRow struct {
 	Ratio       string `json:"ratio"`
 	Source      string `json:"source"`
 	Unavailable bool   `json:"unavailable,omitempty"`
+	Excluded    bool   `json:"excluded,omitempty"`
 }
 type RealtimePricingPreview struct {
 	GroupStatus          []RealtimePricingGroupStatus `json:"group_status,omitempty"`
@@ -79,12 +87,17 @@ type RealtimePricingPreview struct {
 }
 
 func PreviewRealtimePricing(operator int, subject string, id int, items []RealtimePricingItem, userGroups func(string) []string) (*RealtimePricingPreview, error) {
+	return PreviewRealtimePricingDraft(operator, subject, id, RealtimePricingInput{Items: items}, userGroups)
+}
+
+func PreviewRealtimePricingDraft(operator int, subject string, id int, input RealtimePricingInput, userGroups func(string) []string) (*RealtimePricingPreview, error) {
+	items := input.Items
 	if len(items) > 10000 {
 		return nil, ErrResellerInvalid
 	}
 	seen := map[string]bool{}
 	for _, item := range items {
-		if _, err := ParseRealtimePricingRatio(item.Ratio); err != nil || item.Model == "" || seen[item.Model] || len(item.ChannelIDs) == 0 || (subject != "user" && item.Disabled) {
+		if _, err := ParseRealtimePricingRatio(item.Ratio); err != nil || item.Model == "" || len(item.Model) > 512 || seen[item.Model] || len(item.ChannelIDs) > 10000 || (subject != "user" && item.Disabled) {
 			return nil, ErrResellerInvalid
 		}
 		seen[item.Model] = true
@@ -113,15 +126,9 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 			if err != nil {
 				return err
 			}
-			var members []OrganizationMember
-			if err := tx.Where("user_id = ? AND left_at = 0", userID).Limit(2).Find(&members).Error; err != nil {
+			result.OrganizationID, err = pricingOrganizationID(tx, userID)
+			if err != nil {
 				return err
-			}
-			if len(members) > 1 {
-				return ErrResellerDataCorrupt
-			}
-			if len(members) == 1 {
-				result.OrganizationID = members[0].OrganizationId
 			}
 		}
 		if result.OrganizationID > 0 {
@@ -132,15 +139,21 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 		}
 		result.UserRevision = personal.Revision
 		result.OrganizationRevision = organization.Revision
+		target := organization
 		if subject == "user" {
-			personal.Items = items
-		} else {
-			organization.Items = items
+			target = personal
+		}
+		if err := input.validateMode(tx, subject, id, target.Mode); err != nil {
+			return err
 		}
 		candidates, err := RealtimePricingCandidates(tx, operator)
 		if err != nil {
 			return err
 		}
+		if err := input.prepareDiscountExclusions(target, candidates); err != nil {
+			return err
+		}
+		target.Mode, target.Items = input.Mode, input.Items
 		var customer User
 		if userID > 0 {
 			if err := tx.First(&customer, userID).Error; err != nil {
@@ -159,15 +172,17 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 		if err != nil {
 			return err
 		}
-		blocked := make(map[string]bool)
-		for _, config := range []*RealtimePricingConfig{personal, organization} {
-			for _, item := range config.Items {
-				if !item.Disabled {
-					blocked[item.Model] = true
-				}
+		// Preview rows include inherited pricing, but save warnings only cover
+		// enabled rules in the draft being saved.
+		draftModels := target.previewModels(candidates)
+		blocked := make(map[string]bool, len(draftModels))
+		for _, item := range draftModels {
+			if !item.Disabled {
+				blocked[item.Model] = true
 			}
 		}
 		var customerPrices map[string]*types.PersonalPricingSnapshot
+		customerExclusions := make(map[string][]int)
 		if customer.ResellerKind == "agent_customer" {
 			identity, err := GetResellerIdentity(tx, userID)
 			if err != nil {
@@ -185,22 +200,29 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 				if err != nil {
 					return err
 				}
+				for _, id := range rule.ExcludedChannelIDs {
+					if _, granted := snapshot.Channels[id]; granted && (rule.Scope != "" || slices.Contains(rule.ChannelIDs, id)) {
+						customerExclusions[name] = append(customerExclusions[name], id)
+					}
+				}
 				applyRealtimeModelScope(snapshot, rule, price)
 			}
 		}
 		for _, ch := range candidates {
-			for _, name := range strings.Split(ch.Models, ",") {
+			for name := range strings.SplitSeq(ch.Models, ",") {
 				if name == "" {
 					continue
 				}
 				var price types.PersonalChannelPrice
+				var excluded bool
 				if customer.ResellerKind == "agent_customer" {
 					snapshot := customerPrices[name]
 					if snapshot == nil {
 						continue
 					}
 					var ok bool
-					if price, ok = snapshot.Channels[ch.ID]; !ok {
+					_, excluded = slices.BinarySearch(customerExclusions[name], ch.ID)
+					if price, ok = snapshot.Channels[ch.ID]; !ok && !excluded {
 						continue
 					}
 				} else {
@@ -209,9 +231,14 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 					if err != nil {
 						return err
 					}
-					if rule.Model != "" && !slices.Contains(rule.ChannelIDs, ch.ID) {
+					if rule.Model != "" && rule.Scope == "" && !slices.Contains(rule.ChannelIDs, ch.ID) {
 						continue
 					}
+					_, excluded = slices.BinarySearch(rule.ExcludedChannelIDs, ch.ID)
+				}
+				if excluded {
+					result.Rows = append(result.Rows, RealtimePricingPreviewRow{Model: name, ChannelID: ch.ID, Unavailable: true, Excluded: true})
+					continue
 				}
 				if subject == "organization" && price.Source != "organization" {
 					continue
@@ -228,7 +255,7 @@ func PreviewRealtimePricing(operator int, subject string, id int, items []Realti
 		}
 		slices.Sort(result.UnavailableModels)
 		if subject == "organization" {
-			result.GroupStatus, err = organizationPricingGroupStatus(tx, items, candidates)
+			result.GroupStatus, err = organizationPricingGroupStatus(tx, draftModels, candidates)
 		}
 		return err
 	}, options)

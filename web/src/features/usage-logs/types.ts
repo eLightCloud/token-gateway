@@ -352,6 +352,10 @@ export interface LogOtherData {
     end_error?: string
     errors?: string[]
   }
+  // The upstream failed without returning any output. The channel decides
+  // whether such a failure is charged, so the cost shows which way it went.
+  empty_failure?: boolean
+  channel_test?: boolean
   // Violation fee fields
   violation_fee?: boolean
   violation_fee_code?: string

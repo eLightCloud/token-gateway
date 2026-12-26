@@ -196,6 +196,7 @@ func InitOptionMap() {
 	// 自动添加所有注册的模型配置
 	modelConfigs := config.GlobalConfig.ExportAllConfigs()
 	maps.Copy(common.OptionMap, modelConfigs)
+	maps.Copy(common.OptionMap, operation_setting.RelayTimeoutDefaults())
 
 	common.OptionMapRWMutex.Unlock()
 	if err := LoadOptionsFromDatabase(); err != nil {
@@ -283,6 +284,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if strings.HasPrefix(key, operation_setting.RelayTimeoutPrefix) {
+		return operation_setting.ValidateRelayTimeoutOption(key, value)
+	}
 	if strings.EqualFold(strings.TrimSpace(key), failurereport.OptionKey) {
 		return common.NewMessage("Save failure report settings separately")
 	}
@@ -303,6 +307,9 @@ func validateOptionValue(key string, value string) error {
 	}
 	if strings.EqualFold(strings.TrimSpace(key), VantageIntegrationOptionKey) {
 		return ErrVantageIntegrationOptionProtected
+	}
+	if err := operation_setting.ValidatePluginRuntimeOption(key, value); err != nil {
+		return err
 	}
 	if err := operation_setting.ValidateQuotaOption(key, value); err != nil {
 		return err
@@ -516,7 +523,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 		}
 	}
 	if policySnapshot != nil {
-		requestPolicySnapshot.Store(policySnapshot)
+		publishRequestPolicySnapshot(policySnapshot)
 	}
 	return nil
 }
@@ -882,6 +889,8 @@ func handleConfigUpdate(key, value string) bool {
 	// 特定配置的后处理
 	if configName == "performance_setting" {
 		performance_setting.UpdateAndSync()
+	} else if configName == "plugin_runtime_setting" {
+		operation_setting.PublishPluginRuntimeSetting()
 	} else if configName == "billing_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()

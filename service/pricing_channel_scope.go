@@ -40,10 +40,8 @@ func pricingScopeSelectionError(c *gin.Context, name string, channel *model.Chan
 }
 
 func checkPersonalPricingChannel(c *gin.Context, info *relaycommon.RelayInfo) *relaytypes.NewAPIError {
-	if info.ChannelMeta != nil && info.PersonalPricing.RestrictsChannels() {
-		if _, ok := info.PersonalPricing.Channels[info.ChannelId]; !ok {
-			return PricingChannelUnavailable(c, info.OriginModelName)
-		}
+	if info.ChannelMeta != nil && !info.PersonalPricing.AllowsChannel(info.ChannelId) {
+		return PricingChannelUnavailable(c, info.OriginModelName)
 	}
 	return nil
 }
@@ -59,10 +57,8 @@ func CheckLockedTaskPricing(c *gin.Context, info *relaycommon.RelayInfo, channel
 		status, code, message := personalPricingRejection(err)
 		return relaytypes.NewErrorWithStatusCode(errors.New(message), code, status, relaytypes.ErrOptionWithSkipRetry())
 	}
-	if snapshot.RestrictsChannels() {
-		if _, ok := snapshot.Channels[channelID]; !ok {
-			return PricingChannelUnavailable(c, info.OriginModelName)
-		}
+	if !snapshot.AllowsChannel(channelID) {
+		return PricingChannelUnavailable(c, info.OriginModelName)
 	}
 	return nil
 }

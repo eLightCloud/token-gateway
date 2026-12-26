@@ -10,7 +10,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-func writeOrganizationDiscountDisplayCSV(writer *csv.Writer, data *model.OrganizationInvoiceDiscounts, accounts map[int]string, amount func(int64) string, current, includeHistory bool) {
+func writeOrganizationDiscountDisplayCSV(writer *csv.Writer, invoice *model.OrganizationInvoice, data *model.OrganizationInvoiceDiscounts, accounts map[int]string, amount func(int64) string, current, includeHistory bool) error {
 	coverage := data.CustomerCoverage()
 	discount, note := service.BillingDisplayDiscountTotalCSV(*coverage, amount)
 	total := []string{"优惠金额（账单 USD）", discount}
@@ -33,9 +33,36 @@ func writeOrganizationDiscountDisplayCSV(writer *csv.Writer, data *model.Organiz
 	}
 	_ = writer.Write(header)
 	labels := map[string]string{"organization": "组织约定价", "user": "个人约定价", "system": "基础计价"}
-	for _, row := range data.Rows {
-		record := []string{accounts[row.UserID], common.BillingCSVText(row.Model), labels[row.Source],
-			decimal.NewFromInt(row.Ratio).Shift(-6).String(), amount(row.Base), amount(max(0, row.Base-row.Charged)), amount(row.Charged)}
+	rows := data.Rows
+	var rounding decimal.Decimal
+	if current {
+		var err error
+		rows, err = invoice.PricingDetails()
+		if err != nil {
+			return err
+		}
+		labels["agent"] = "代理约定价"
+		labels[""] = "计价待核对"
+		rounding, err = decimal.NewFromString(amount(invoice.GrossTotalQuota))
+		if err != nil {
+			return err
+		}
+	}
+	for _, row := range rows {
+		charge := amount(row.Charged)
+		record := []string{accounts[row.UserID], common.BillingCSVText(row.Model), labels[row.Source], "", "", "", charge}
+		if row.Source != "" || !current {
+			record[3] = decimal.NewFromInt(row.Ratio).Shift(-6).String()
+			record[4] = amount(row.Base)
+			record[5] = amount(max(0, row.Base-row.Charged))
+		}
+		if current {
+			value, err := decimal.NewFromString(charge)
+			if err != nil {
+				return err
+			}
+			rounding = rounding.Sub(value)
+		}
 		if includeHistory {
 			historicalDiscount, historicalCharge, historicalNote := "", "", "缺历史换算依据"
 			if row.HistoricalRecords > 0 {
@@ -48,6 +75,16 @@ func writeOrganizationDiscountDisplayCSV(writer *csv.Writer, data *model.Organiz
 			}
 			record = append(record, historicalDiscount, historicalCharge, historicalNote)
 		}
-		_ = writer.Write(record)
+		if err := writer.Write(record); err != nil {
+			return err
+		}
 	}
+	// The quotas already reconcile. Preserve each group's six-decimal amount
+	// and show any conversion rounding separately from actual consumption.
+	if !rounding.IsZero() {
+		record := make([]string, len(header))
+		record[2], record[6] = "舍入差额", rounding.StringFixed(6)
+		return writer.Write(record)
+	}
+	return nil
 }

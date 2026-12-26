@@ -74,6 +74,7 @@ import {
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
+import { ChannelTestChargeNotice } from './dialogs/channel-test-usage'
 
 interface DataTableRowActionsProps {
   row: Row<Channel>
@@ -89,6 +90,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((s) => s.auth.user)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const [testConfirmOpen, setTestConfirmOpen] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
 
@@ -110,8 +112,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     setOpen('test-channel')
   }
 
-  const handleDirectTest = async (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation()
+  const handleDirectTest = async () => {
+    setTestConfirmOpen(false)
     setIsTesting(true)
     try {
       await handleTestChannel(channel.id, { channelName: channel.name }, () => {
@@ -195,7 +197,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             <Button
               variant='ghost'
               size='icon-sm'
-              onClick={handleDirectTest}
+              onClick={(event) => {
+                event.stopPropagation()
+                setTestConfirmOpen(true)
+              }}
               disabled={isTesting}
               aria-label={t('Test Connection')}
             />
@@ -372,6 +377,15 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <ConfirmDialog
+        open={testConfirmOpen}
+        onOpenChange={setTestConfirmOpen}
+        title={`${t('Test Connection')} · ${channel.name}`}
+        desc={<ChannelTestChargeNotice />}
+        isLoading={isTesting}
+        handleConfirm={handleDirectTest}
+      />
 
       <ConfirmDialog
         open={deleteConfirmOpen}

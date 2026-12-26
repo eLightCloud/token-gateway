@@ -21,6 +21,7 @@ import (
 // settings API. It is rebuilt from the option map on every option write, so
 // the runtime globals updated by the same write never disagree with it.
 type RequestPolicySnapshot struct {
+	ClaudeRecovery  ClaudeRecoveryPolicy
 	Affinity        operation_setting.ChannelAffinitySetting
 	RetryTimes      int
 	RetryCodes      []operation_setting.StatusCodeRange
@@ -49,6 +50,8 @@ func requestPolicyDefaultOptions() map[string]string {
 		}
 	}
 	defaults["RetryTimes"] = strconv.Itoa(common.RetryTimes)
+	defaults[claudeRecoveryEnabled] = "false"
+	defaults[claudeRecoveryChannels] = ""
 	defaults["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
 	defaults["AutomaticDisableStatusCodes"] = operation_setting.AutomaticDisableStatusCodesToString()
 	defaults["AutomaticDisableKeywords"] = operation_setting.AutomaticDisableKeywordsToString()
@@ -59,10 +62,12 @@ func requestPolicyDefaultOptions() map[string]string {
 }
 
 func IsRequestPolicyOption(key string) bool {
-	if strings.HasPrefix(key, "channel_affinity_setting.") {
+	if strings.HasPrefix(key, "channel_affinity_setting.") || strings.HasPrefix(key, operation_setting.RelayTimeoutPrefix) {
 		return true
 	}
 	switch key {
+	case claudeRecoveryEnabled, claudeRecoveryChannels:
+		return true
 	case "AutomaticEnableChannelEnabled", "ChannelDisableThreshold", "monitor_setting.auto_test_channel_enabled", "monitor_setting.auto_test_channel_minutes", "monitor_setting.channel_test_concurrency", "monitor_setting.channel_test_mode", "RetryTimes", "AutomaticRetryStatusCodes", "AutomaticDisableChannelEnabled", "AutomaticDisableStatusCodes", "AutomaticDisableKeywords":
 		return true
 	}
@@ -84,7 +89,7 @@ func CurrentRequestPolicy() *RequestPolicySnapshot {
 func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, error) {
 	defaults := requestPolicyDefaults
 
-	raw := make(map[string]string)
+	raw := operation_setting.RelayTimeoutDefaults()
 	for key, value := range defaults {
 		if IsRequestPolicyOption(key) {
 			raw[key] = value
@@ -92,8 +97,17 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	}
 	maps.Copy(raw, options)
 	snapshot := &RequestPolicySnapshot{Options: raw}
+	if err := snapshot.ClaudeRecovery.parse(raw); err != nil {
+		return nil, err
+	}
 	affinityFields := map[string]string{}
 	for key, value := range raw {
+		if strings.HasPrefix(key, operation_setting.RelayTimeoutPrefix) {
+			if err := operation_setting.ValidateRelayTimeoutOption(key, value); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if field, ok := strings.CutPrefix(key, "channel_affinity_setting."); ok {
 			switch field {
 			case "enabled", "session_mode", "switch_on_success", "keep_on_channel_disabled", "max_entries", "default_ttl_seconds", "rules":
@@ -190,6 +204,11 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	return snapshot, nil
 }
 
+func publishRequestPolicySnapshot(snapshot *RequestPolicySnapshot) {
+	operation_setting.PublishRelayTimeoutSettings(snapshot.Options)
+	requestPolicySnapshot.Store(snapshot)
+}
+
 func refreshRequestPolicySnapshot() error {
 	common.OptionMapRWMutex.RLock()
 	options := make(map[string]string)
@@ -201,7 +220,7 @@ func refreshRequestPolicySnapshot() error {
 	common.OptionMapRWMutex.RUnlock()
 	snapshot, err := BuildRequestPolicy(options)
 	if err == nil {
-		requestPolicySnapshot.Store(snapshot)
+		publishRequestPolicySnapshot(snapshot)
 	}
 	return err
 }
@@ -242,6 +261,6 @@ func UpdateRequestPolicyOptions(values map[string]string) error {
 			return err
 		}
 	}
-	requestPolicySnapshot.Store(snapshot)
+	publishRequestPolicySnapshot(snapshot)
 	return nil
 }

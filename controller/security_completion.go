@@ -245,26 +245,6 @@ func ReplaceOwnSecurityFactor(c *gin.Context) {
 	common.ApiSuccess(c, authRotationData(bundle))
 }
 
-// Existing public reset requests keep a uniform response and never disclose
-// account existence. Enforced accounts use persistent, self-chosen recovery.
-func sendSecurityPasswordRecovery(c *gin.Context) bool {
-	email := model.NormalizeEmail(c.Query("email"))
-	if model.SecurityCompletionRequired("") {
-		// Keep SMTP latency and account existence out of the public response. The
-		// request owns no identity grant; only a delivered one-time token can act.
-		go deliverSecurityPasswordRecovery(email, securityMailLanguage(c))
-		c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
-		return true
-	}
-	user, err := model.GetUniqueUserByEmail(email)
-	if err != nil || !model.SecurityCompletionRequired(user.ResellerKind) {
-		return false
-	}
-	go deliverSecurityPasswordRecovery(email, securityMailLanguage(c))
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
-	return true
-}
-
 func AdminRequestEmailChange(c *gin.Context) {
 	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.SecurityRecover) {
 		c.AbortWithStatus(http.StatusForbidden)
@@ -381,16 +361,9 @@ func writeSecurityCompletionError(c *gin.Context, err error) {
 	c.JSON(status, gin.H{"success": false, "code": code, "message": message})
 }
 
-func deliverSecurityPasswordRecovery(email, lang string) {
-	defer func() {
-		if recover() != nil {
-			common.SysError("password recovery mail worker failed")
-		}
-	}()
-	user, err := model.GetUniqueUserByEmail(email)
-	if err == nil {
-		if err := service.SendSecurityCompletionMail(user.Id, model.SecurityPasswordPurpose, nil, lang); err != nil {
-			common.SysError("password recovery email delivery failed user_id=" + strconv.Itoa(user.Id))
-		}
+// The bounded account mail worker has already resolved the unique account.
+func deliverSecurityPasswordRecovery(userID int, lang string) {
+	if err := service.SendSecurityCompletionMail(userID, model.SecurityPasswordPurpose, nil, lang); err != nil {
+		common.SysError("password recovery email delivery failed user_id=" + strconv.Itoa(userID))
 	}
 }

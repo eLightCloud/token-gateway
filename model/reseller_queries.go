@@ -319,9 +319,11 @@ func ReadResellerAdjustments(operatorID, userID int, admin bool, after int64, li
 }
 
 type PersonalRatioRange struct {
-	Model string `json:"model"`
-	Min   string `json:"min"`
-	Max   string `json:"max"`
+	Scope    string `json:"scope,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
+	Model    string `json:"model"`
+	Min      string `json:"min"`
+	Max      string `json:"max"`
 }
 
 func PersonalRatioRanges(userID int, groups map[string]string) ([]PersonalRatioRange, error) {
@@ -351,7 +353,7 @@ func PersonalRatioRanges(userID int, groups map[string]string) ([]PersonalRatioR
 		for _, ability := range byModel[name] {
 			ratio := ResellerRatioScale
 			if snapshot != nil {
-				price, ok := snapshot.Channels[ability.ChannelId]
+				price, ok := snapshot.PriceForChannel(ability.ChannelId)
 				if !ok && snapshot.RestrictsChannels() {
 					continue
 				}

@@ -31,7 +31,7 @@ func (a *TaskAdaptor) seedanceGenerationPrice(c *gin.Context, info *relaycommon.
 		Version: 1, BaseModel: base, ChannelID: info.ChannelId, CustomerRatio: model.ResellerRatioScale,
 	}
 	if customer := customers[base]; customer != nil {
-		selected, exists := customer.Channels[info.ChannelId]
+		selected, exists := customer.PriceForChannel(info.ChannelId)
 		if !exists && customer.RestrictsChannels() {
 			return nil, 0, 0
 		}

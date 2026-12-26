@@ -642,6 +642,7 @@ func (user *User) TransferAffQuotaToQuota(quota int64) error {
 		return err
 	}
 	invalidateBillingBalanceCaches(user.Id, 0, "wallet", false)
+	rearmWalletQuotaReminderIfRecovered(user.Id)
 	return nil
 }
 
@@ -1425,22 +1426,18 @@ func IncreaseUserQuota(id int, quota int64, db bool) (err error) {
 		return errors.New("quota cannot be negative")
 	}
 	if !db && common.BatchUpdateEnabled {
-		gopool.Go(func() {
-			if err := cacheIncrUserQuota(id, quota); err != nil {
-				common.SysLog(common.LogText("failed to increase user quota: %s", err.Error()))
-			}
-		})
 		addNewRecord(BatchUpdateTypeUserQuota, id, quota)
+		if cacheErr := cacheIncrUserQuota(id, quota); cacheErr != nil {
+			common.SysLog(common.LogText("failed to increase user quota: %s", cacheErr.Error()))
+		}
 		return nil
 	}
 	if err := increaseUserQuota(id, quota); err != nil {
 		return err
 	}
-	gopool.Go(func() {
-		if err := cacheIncrUserQuota(id, quota); err != nil {
-			common.SysLog(common.LogText("failed to increase user quota: %s", err.Error()))
-		}
-	})
+	if cacheErr := cacheIncrUserQuota(id, quota); cacheErr != nil {
+		common.SysLog(common.LogText("failed to increase user quota: %s", cacheErr.Error()))
+	}
 	return nil
 }
 
@@ -1453,22 +1450,18 @@ func DecreaseUserQuota(id int, quota int64, db bool) (err error) {
 		return errors.New("quota cannot be negative")
 	}
 	if !db && common.BatchUpdateEnabled {
-		gopool.Go(func() {
-			if err := cacheDecrUserQuota(id, quota); err != nil {
-				common.SysLog("failed to decrease user quota: " + err.Error())
-			}
-		})
 		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
+		if cacheErr := cacheDecrUserQuota(id, quota); cacheErr != nil {
+			common.SysLog(common.LogText("failed to decrease user quota: %s", cacheErr.Error()))
+		}
 		return nil
 	}
 	if err := decreaseUserQuota(id, quota); err != nil {
 		return err
 	}
-	gopool.Go(func() {
-		if err := cacheDecrUserQuota(id, quota); err != nil {
-			common.SysLog("failed to decrease user quota cache: " + err.Error())
-		}
-	})
+	if cacheErr := cacheDecrUserQuota(id, quota); cacheErr != nil {
+		common.SysLog(common.LogText("failed to decrease user quota: %s", cacheErr.Error()))
+	}
 	return nil
 }
 

@@ -1394,7 +1394,10 @@ func TestPluginStreamErrors(t *testing.T) {
 
 	t.Run("a stream silent for the streaming timeout before its first output fails", func(t *testing.T) {
 		harness := newVendor(t)
-		constant.StreamingTimeout = 1
+		operation_setting.PublishRelayTimeoutSettings(map[string]string{
+			"relay_timeout_setting.stream_idle_seconds": "1",
+		})
+		t.Cleanup(func() { operation_setting.PublishRelayTimeoutSettings(nil) })
 		release := make(chan struct{})
 		t.Cleanup(func() { close(release) })
 		harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
@@ -1449,7 +1452,10 @@ func TestPluginStreamErrors(t *testing.T) {
 
 	t.Run("dropped events keep the stream alive past the streaming timeout", func(t *testing.T) {
 		harness := newVendor(t)
-		constant.StreamingTimeout = 1
+		operation_setting.PublishRelayTimeoutSettings(map[string]string{
+			"relay_timeout_setting.stream_idle_seconds": "1",
+		})
+		t.Cleanup(func() { operation_setting.PublishRelayTimeoutSettings(nil) })
 		harness.upstream.respond = slowVendor(6, 300*time.Millisecond)
 
 		outcome := harness.post(t, "/v1/chat/completions", streamBody)
@@ -1461,7 +1467,10 @@ func TestPluginStreamErrors(t *testing.T) {
 
 	t.Run("dropped events after the first output keep the stream alive past the streaming timeout", func(t *testing.T) {
 		harness := newVendor(t)
-		constant.StreamingTimeout = 1
+		operation_setting.PublishRelayTimeoutSettings(map[string]string{
+			"relay_timeout_setting.stream_idle_seconds": "1",
+		})
+		t.Cleanup(func() { operation_setting.PublishRelayTimeoutSettings(nil) })
 		harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, "data: {\"text\":\"one\"}\n\n")

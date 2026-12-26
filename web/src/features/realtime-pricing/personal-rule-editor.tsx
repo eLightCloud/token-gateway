@@ -90,14 +90,16 @@ export function PersonalPricingChannels(props: {
     const channels = props.candidates.flatMap((channel) => {
       const supportsModel = channel.models.split(',').includes(model)
       if (!supportsModel && !selected.includes(channel.id)) return []
+      let hint =
+        supportsModel && channel.status === 1 ? undefined : t('Unavailable')
+      if (channel.organization_blocked_models?.includes(model)) {
+        hint = t('Blocked by organization')
+      }
       return [
         {
           value: String(channel.id),
           label: `${channel.name || '#'} #${channel.id}`,
-          hint:
-            supportsModel && channel.status === 1
-              ? undefined
-              : t('Unavailable'),
+          hint,
         },
       ]
     })
