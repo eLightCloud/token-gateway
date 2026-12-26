@@ -575,6 +575,8 @@ func TestChannelAffinityTaskRetry(t *testing.T) {
 			}
 			var attempts []int
 			_, taskErr := executeTaskSubmissionTestWith(c, info, func(c *gin.Context, _ *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+				assert.Empty(t, c.GetString(common.UpstreamRequestIdKey))
+				c.Set(common.UpstreamRequestIdKey, "task-attempt")
 				attempts = append(attempts, c.GetInt("channel_id"))
 				return nil, &dto.TaskError{StatusCode: http.StatusTooManyRequests, LocalError: true, Message: "throttled"}
 			})

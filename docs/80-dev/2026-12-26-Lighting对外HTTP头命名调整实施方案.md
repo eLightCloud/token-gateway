@@ -175,6 +175,8 @@ task docs:check
 | [任务重试](../../controller/channel_pin_retry_test.go#L545) | 模拟前一次提交留下编号。切换渠道和锁定原渠道两种重试均以空编号进入下一次提交，尝试顺序分别保持为 10 → 20 和 10 → 10 |
 | [Claude 同渠道恢复](../../relay/claude_recovery_test.go#L285) | 模拟第一次响应被拒绝并带有编号，恢复请求发送前失败时不沿用该编号 |
 
+**整包回归。** 九个相关包均已通过，包含一次整包复跑。工作区的流式超时配置更新后，重新执行九个包的完整测试，未排除用例。八个包通过，`controller` 仅[组织发票测试](../../controller/organization_e2e_test.go#L1102)超过了[5 秒等待时限](../../controller/organization_e2e_test.go#L417)。通过 Go overlay 临时还原两处编号清理后，该用例单独运行通过，保留修复单独运行也通过。随后使用相同的隔离环境执行 `go test -mod=readonly ./controller -count=1 -v`，整包通过。未调整发票逻辑或测试时限。
+
 ### 合并 main 前的本地实施与回归记录
 
 六个响应头已集中定义在 [common/lighting_headers.go](../../common/lighting_headers.go)。OpenRouter 的两个默认值、客户接入指南、插件契约和全链路压测脚本已同步。网关、压测工具和独立 pluginkit 构建均通过，`task docs:check` 通过。

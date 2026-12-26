@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -265,6 +266,30 @@ func TestClaudeRecoveryWithReturnedToolResults(t *testing.T) {
 		data, _ := visibleClaudeHistory(unsafe.body, "", 3, 0)
 		assert.Nil(t, data)
 	}
+}
+
+type claudeRecoveryRetryAdaptor struct {
+	channel.Adaptor
+	attempts int
+}
+
+func (a *claudeRecoveryRetryAdaptor) DoRequest(c *gin.Context, _ *relaycommon.RelayInfo, _ io.Reader) (any, error) {
+	a.attempts++
+	if a.attempts == 1 {
+		c.Set(common.UpstreamRequestIdKey, "rejected-attempt")
+		return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(recoveryError))}, nil
+	}
+	return nil, io.ErrClosedPipe
+}
+
+func TestClaudeRecoveryRetryUpstreamRequestID(t *testing.T) {
+	f := recoveryFixture(t, recoveryHistory+"]}")
+	rec := claudeRecoveryForHistory(f.info, f.request)
+	adapter := &claudeRecoveryRetryAdaptor{}
+	_, apiErr := rec.send(f.c, f.info, adapter, f.body)
+	require.NotNil(t, apiErr)
+	require.Equal(t, 2, adapter.attempts)
+	assert.Empty(t, f.c.GetString(common.UpstreamRequestIdKey))
 }
 
 func TestClaudeRecoveryLimits(t *testing.T) {

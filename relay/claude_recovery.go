@@ -332,6 +332,8 @@ func (r *claudeRecovery) send(c *gin.Context, info *relaycommon.RelayInfo, adapt
 		state.ClaudeRecoveryAttempted = true
 		service.RecordPolicyFailure(c, info.ChannelId, apiErr, service.PolicyDecision{Action: "retry", Reason: "claude_recovery_retry", Source: "system"})
 		state.BeginAttempt(&model.Channel{Id: info.ChannelId}, info.UsingGroup)
+		// This retry reuses the channel without calling AppendUsedChannel.
+		c.Set(common.UpstreamRequestIdKey, "")
 		capture := failurereport.FromGin(c)
 		capture.EndAttempt("claude_invalid_thinking_signature")
 		capture.Attempt(info.RetryIndex+1, info.ChannelId)

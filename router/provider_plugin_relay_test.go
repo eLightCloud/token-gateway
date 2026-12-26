@@ -404,6 +404,78 @@ func TestRelayLogsUpstreamRequestIDFallback(t *testing.T) {
 	assert.Equal(t, "standard-id", reply.header.Get("X-Request-ID"))
 }
 
+func TestRelayRetryUpstreamRequestID(t *testing.T) {
+	previousErrors, previousRetries := constant.ErrorLogEnabled, common.RetryTimes
+	constant.ErrorLogEnabled, common.RetryTimes = true, 1
+	t.Cleanup(func() { constant.ErrorLogEnabled, common.RetryTimes = previousErrors, previousRetries })
+
+	for _, tc := range []struct {
+		name           string
+		failBeforeSend bool
+		secondID       string
+	}{
+		{name: "second request fails before dispatch", failBeforeSend: true},
+		{name: "second response has its own ID", secondID: "B001"},
+		{name: "second response has no ID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRelayHarness(t)
+			first := h.newChannel(constant.ChannelTypeOpenAI, "first-key")
+			second := h.newChannel(constant.ChannelTypeOpenAI, "second-key")
+			first.Priority = common.GetPointer(int64(10))
+			second.Priority = common.GetPointer(int64(1))
+			if tc.failBeforeSend {
+				second.BaseURL = common.GetPointer("http://[invalid")
+			}
+			h.install(t, first)
+			require.NoError(t, second.Insert())
+			model.InitChannelCache()
+			h.upstream.respond = func(w http.ResponseWriter, attempt int, req capturedRequest) {
+				if attempt == 1 {
+					w.Header().Set("X-Request-ID", "A001")
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"error":{"message":"busy","type":"server_error","code":"busy"}}`)
+					return
+				}
+				if tc.secondID != "" {
+					w.Header().Set("X-Request-ID", tc.secondID)
+				}
+				writeChat(w, req)
+			}
+
+			var before, after model.User
+			require.NoError(t, model.DB.First(&before, h.userID).Error)
+			reply := h.post(t, "/v1/chat/completions", relayTestBody)
+			require.NoError(t, model.DB.First(&after, h.userID).Error)
+			id := reply.header.Get("X-Lighting-Request-Id")
+			require.NotEmpty(t, id)
+			var logs []model.Log
+			require.NoError(t, model.LOG_DB.Where("request_id = ?", id).Order("id ASC").Find(&logs).Error)
+			require.Len(t, logs, 2)
+			assert.Equal(t, first.Id, logs[0].ChannelId)
+			assert.Equal(t, model.LogTypeError, logs[0].Type)
+			assert.Equal(t, "A001", logs[0].UpstreamRequestId)
+			assert.Equal(t, second.Id, logs[1].ChannelId)
+			assert.Equal(t, tc.secondID, logs[1].UpstreamRequestId)
+			if tc.failBeforeSend {
+				assert.Equal(t, http.StatusInternalServerError, reply.status)
+				assert.Len(t, h.upstream.captured(), 1)
+				assert.Equal(t, model.LogTypeError, logs[1].Type)
+				assert.Zero(t, reply.quota)
+				assert.Equal(t, before.Quota, after.Quota)
+				return
+			}
+			assert.Equal(t, http.StatusOK, reply.status, reply.body)
+			assert.Len(t, h.upstream.captured(), 2)
+			assert.Equal(t, model.LogTypeConsume, logs[1].Type)
+			assert.Positive(t, logs[1].Quota)
+			assert.Equal(t, logs[1].Quota, reply.quota)
+			assert.Equal(t, int64(logs[1].Quota), before.Quota-after.Quota)
+		})
+	}
+}
+
 func registerRelayPlugin(t *testing.T, source string) *jsplugin.LoadedPlugin {
 	t.Helper()
 	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
