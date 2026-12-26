@@ -101,8 +101,12 @@ func updateUserCache(user User) error {
 
 // GetUserCache gets complete user cache from hash
 func GetUserCache(userId int) (*UserBase, error) {
+	return GetUserCacheWithContext(context.Background(), userId)
+}
+
+func GetUserCacheWithContext(ctx context.Context, userId int) (*UserBase, error) {
 	// Try getting from Redis first
-	userCache, err := cacheGetUserBase(userId)
+	userCache, err := cacheGetUserBaseWithContext(ctx, userId)
 	if err == nil {
 		return userCache, nil
 	}
@@ -110,16 +114,16 @@ func GetUserCache(userId int) (*UserBase, error) {
 	// Redis misses and read failures both fall back to the shared database. A
 	// version fence newer than the database is the one exception: allowing that
 	// snapshot would re-authorize a user while a restrictive update is pending.
-	user, err := GetUserById(userId, false)
+	user, err := getUserByID(DB.WithContext(ctx), userId, false)
 	if err != nil {
 		return nil, err
 	}
 	if common.RedisEnabled {
-		floor, floorErr := getUserAuthVersionFloor(userId)
+		floor, floorErr := getUserAuthVersionFloorWithContext(ctx, userId)
 		if floorErr == nil && floor > user.AuthVersion {
 			return nil, ErrUserAuthCachePending
 		}
-		if err := populateUserCache(*user); err != nil {
+		if err := writeUserCacheWithContext(ctx, user.ToBaseUser(), true); err != nil {
 			if errors.Is(err, ErrUserAuthCachePending) {
 				return nil, err
 			}
@@ -128,7 +132,7 @@ func GetUserCache(userId int) (*UserBase, error) {
 			// Population preserves ordinary users' live quota, which may include
 			// reservations not yet flushed to the database. Return that balance
 			// rather than the database snapshot used to refresh the metadata.
-			cached, err := cacheGetUserBase(userId)
+			cached, err := cacheGetUserBaseWithContext(ctx, userId)
 			if err == nil {
 				return cached, nil
 			}
@@ -141,12 +145,16 @@ func GetUserCache(userId int) (*UserBase, error) {
 }
 
 func cacheGetUserBase(userId int) (*UserBase, error) {
+	return cacheGetUserBaseWithContext(context.Background(), userId)
+}
+
+func cacheGetUserBaseWithContext(ctx context.Context, userId int) (*UserBase, error) {
 	if !common.RedisEnabled {
 		return nil, fmt.Errorf("redis is not enabled")
 	}
 	var userCache UserBase
 	// Try getting from Redis first
-	err := common.RedisHGetObj(getUserCacheKey(userId), &userCache)
+	err := common.RedisHGetObjWithContext(ctx, getUserCacheKey(userId), &userCache)
 	if err != nil {
 		return nil, err
 	}
@@ -157,14 +165,14 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 	if err != nil || !validAuthCacheMAC(mac, userCache.CacheMAC, userCache.CacheExpiresAt) {
 		return nil, fmt.Errorf("user cache integrity check failed")
 	}
-	floor, err := getUserAuthVersionFloor(userId)
+	floor, err := getUserAuthVersionFloorWithContext(ctx, userId)
 	if err != nil {
 		return nil, err
 	}
 	if floor > userCache.AuthVersion {
 		return nil, ErrUserAuthCachePending
 	}
-	if err := loadResellerCustomerQuota(&userCache); err != nil {
+	if err := loadResellerCustomerQuota(ctx, &userCache); err != nil {
 		return nil, err
 	}
 	return &userCache, nil

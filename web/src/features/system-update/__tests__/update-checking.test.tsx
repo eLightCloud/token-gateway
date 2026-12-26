@@ -43,6 +43,7 @@ import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { ConsoleVersion } from '../console-version'
 import { useSystemUpdatePreferencesStore, useSystemUpdateStore } from '../store'
 import { SystemUpdateAction } from '../system-update-action'
 import { SYSTEM_UPDATE_INTERVAL, useSystemUpdate } from '../use-system-update'
@@ -106,6 +107,34 @@ afterEach(() => {
 })
 
 describe('administrator update entry', () => {
+  test('shows the running version to customers without querying upstream releases', () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 2, username: 'user', role: ROLE.USER })
+    client.setQueryData(STATUS_QUERY_KEY, { version: '1.0.12' })
+    render(<ConsoleVersion />, { wrapper: Wrapper })
+    expect(screen.getByTitle('1.0.12')).toHaveTextContent('1.0.12')
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  test('distinguishes the current Lighting build from a higher upstream release', async () => {
+    const current = { version: '1.0.12', version_source: 'lighting' }
+    client.setQueryData(STATUS_QUERY_KEY, current)
+    vi.mocked(api.get).mockResolvedValue({
+      data: { success: true, data: current },
+    })
+    respondWithRelease('v2.0.0')
+    render(<ConsoleVersion />, { wrapper: Wrapper })
+    await userEvent.click(screen.getByRole('button'))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(await dialog.findByText('v2.0.0')).toBeInTheDocument()
+    expect(dialog.getByText('1.0.12')).toBeInTheDocument()
+    expect(dialog.getByText('Latest upstream version')).toBeInTheDocument()
+    expect(screen.queryByText('Update available')).not.toBeInTheDocument()
+    expect(dialog.queryByText('Ignore this version')).not.toBeInTheDocument()
+  })
+
   test.each([null, ROLE.USER])(
     'hides the entry and makes no release request for role %s',
     (role) => {

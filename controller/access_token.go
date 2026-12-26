@@ -169,6 +169,10 @@ func CreateAccessToken(c *gin.Context) {
 		return
 	}
 	if err := model.CreateUserAccessToken(identity.UserID, token, service.AccessTokenMaxPerUser); err != nil {
+		if errors.Is(err, model.ErrOrganizationSummaryGrant) {
+			writeAccessTokenError(c, http.StatusForbidden, "ACCESS_TOKEN_SCOPE_FORBIDDEN", "You cannot grant one or more of these permissions.")
+			return
+		}
 		if errors.Is(err, model.ErrAccessTokenLimit) {
 			writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_LIMIT", "You can create at most {{count}} access tokens", map[string]any{"count": service.AccessTokenMaxPerUser})
 			return
@@ -239,6 +243,10 @@ func UpdateAccessToken(c *gin.Context) {
 		}
 	}
 	token, err := model.UpdateUserAccessToken(identity.UserID, id, name, scopes)
+	if errors.Is(err, model.ErrOrganizationSummaryGrant) {
+		writeAccessTokenError(c, http.StatusForbidden, "ACCESS_TOKEN_SCOPE_FORBIDDEN", "You cannot grant one or more of these permissions.")
+		return
+	}
 	if errors.Is(err, model.ErrAccessTokenNotFound) {
 		writeAccessTokenError(c, http.StatusNotFound, "ACCESS_TOKEN_NOT_FOUND", model.ErrAccessTokenNotFound.Error())
 		return

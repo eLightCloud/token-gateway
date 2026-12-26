@@ -1,3 +1,22 @@
+import { useSearch } from '@tanstack/react-router'
+import { useMemo, useCallback, useState } from 'react'
+
+import { useDebounce } from '@/hooks/use-debounce'
+
+import {
+  FILTER_ALL,
+  SORT_OPTIONS,
+  QUOTA_TYPES,
+  ENDPOINT_TYPES,
+  DEFAULT_TOKEN_UNIT,
+  VIEW_MODES,
+  type ViewMode,
+} from '../constants'
+import {
+  catalogCategory,
+  catalogPageSizes,
+  type CatalogCategory,
+} from '../lib/catalog-categories'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,24 +35,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useSearch } from '@tanstack/react-router'
-import { useMemo, useCallback, useState } from 'react'
-
-import { useDebounce } from '@/hooks/use-debounce'
-
-import {
-  FILTER_ALL,
-  SORT_OPTIONS,
-  QUOTA_TYPES,
-  ENDPOINT_TYPES,
-  DEFAULT_TOKEN_UNIT,
-  VIEW_MODES,
-  type ViewMode,
-} from '../constants'
+import type { Rate } from '../lib/catalog-prices'
 import { filterAndSortModels, extractAllTags } from '../lib/filters'
-import type { ModelOrder, PricingModel, TokenUnit } from '../types'
+import type { ModelOrder, PricingData, PricingModel, TokenUnit } from '../types'
+import { useBillingTime } from './use-billing-time'
 
 type FilterState = {
+  discounted?: boolean
+  category?: CatalogCategory
+  page?: number
+  pageSize?: (typeof catalogPageSizes)[number]
   search?: string
   sort?: string
   vendor?: string
@@ -47,27 +58,30 @@ type FilterState = {
 }
 
 function normalizeViewMode(value: unknown): ViewMode {
-  if (value === VIEW_MODES.TABLE) {
-    return VIEW_MODES.TABLE
-  }
-  return VIEW_MODES.CARD
+  return value === VIEW_MODES.CARD ? VIEW_MODES.CARD : VIEW_MODES.TABLE
 }
 
-export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
+export function useFilters(
+  models: PricingModel[],
+  modelOrder?: ModelOrder,
+  endpointMap?: PricingData['supported_endpoint'],
+  rates?: Map<string, Rate>
+) {
   const search = useSearch({ from: '/pricing/' })
-  const [filterState, setFilterState] = useState<FilterState>(() => ({
-    search: search.search,
-    sort: search.sort,
-    vendor: search.vendor,
-    group: search.group,
-    quotaType: search.quotaType,
-    endpointType: search.endpointType,
-    tag: search.tag,
-    tokenUnit: search.tokenUnit,
-    view: search.view,
-    rechargePrice: search.rechargePrice,
-  }))
-
+  const [filterState, setFilterState] = useState<FilterState>({
+    ...search,
+    group: undefined,
+    rechargePrice: undefined,
+  })
+  const clock = useBillingTime(
+    models.find((model) =>
+      /(?:hour|minute|weekday|month|day)\s*\(/.test(model.billing_expr ?? '')
+    )?.billing_expr
+  )
+  const onlyDiscounted =
+    !!filterState.discounted &&
+    models.some((m) => (rates?.get(m.model_name)?.min ?? 1) < 1)
+  const category = filterState.category
   const searchInput = filterState.search || ''
   const debouncedSearchInput = useDebounce(searchInput, 200)
   const sortBy = filterState.sort || SORT_OPTIONS.RECOMMENDED
@@ -81,16 +95,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
   const viewMode = normalizeViewMode(filterState.view)
   const showRechargePrice = filterState.rechargePrice === true
 
-  const updateFilters = useCallback((updates: Record<string, unknown>) => {
-    setFilterState((prev) => {
-      const next: Record<string, unknown> = { ...prev, ...updates }
-      for (const key of Object.keys(next)) {
-        if (next[key] === undefined || next[key] === null) {
-          delete next[key]
-        }
-      }
-      return next as FilterState
-    })
+  const updateFilters = useCallback((updates: FilterState) => {
+    setFilterState((prev) => ({ ...prev, page: undefined, ...updates }))
   }, [])
 
   const setSearchInput = useCallback(
@@ -127,18 +133,17 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     [updateFilters]
   )
   const setTokenUnit = useCallback(
-    (v: TokenUnit) =>
-      updateFilters({ tokenUnit: v === DEFAULT_TOKEN_UNIT ? undefined : v }),
-    [updateFilters]
+    (v: TokenUnit) => setFilterState((prev) => ({ ...prev, tokenUnit: v })),
+    []
   )
   const setViewMode = useCallback(
-    (v: ViewMode) =>
-      updateFilters({ view: v === VIEW_MODES.CARD ? undefined : v }),
-    [updateFilters]
+    (v: ViewMode) => setFilterState((prev) => ({ ...prev, view: v })),
+    []
   )
   const setShowRechargePrice = useCallback(
-    (v: boolean) => updateFilters({ rechargePrice: v || undefined }),
-    [updateFilters]
+    (v: boolean) =>
+      setFilterState((prev) => ({ ...prev, rechargePrice: v || undefined })),
+    []
   )
 
   const availableTags = useMemo(() => {
@@ -149,7 +154,17 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
   const filteredModels = useMemo(() => {
     if (!models || models.length === 0) return []
 
-    return filterAndSortModels(models, {
+    const scoped = category
+      ? models.filter((model) => catalogCategory(model) === category)
+      : models
+    const rateFor = (model: PricingModel) => rates?.get(model.model_name)
+    const visible = onlyDiscounted
+      ? scoped.filter((m) => (rateFor(m)?.min ?? 1) < 1)
+      : scoped
+    return filterAndSortModels(visible, {
+      now: clock ? new Date(clock) : undefined,
+      rateFor: (m) => rateFor(m)?.min ?? 1,
+      endpointMap,
       search: debouncedSearchInput,
       vendor: vendorFilter,
       group: groupFilter,
@@ -161,6 +176,11 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     })
   }, [
     models,
+    rates,
+    onlyDiscounted,
+    clock,
+    category,
+    endpointMap,
     modelOrder,
     debouncedSearchInput,
     vendorFilter,
@@ -193,6 +213,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
 
   const clearFilters = useCallback(() => {
     updateFilters({
+      category: undefined,
+      discounted: undefined,
       vendor: undefined,
       group: undefined,
       quotaType: undefined,
@@ -206,6 +228,18 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
   }, [updateFilters])
 
   return {
+    filterState,
+    onlyDiscounted,
+    setOnlyDiscounted: (value: boolean) =>
+      updateFilters({ discounted: value || undefined }),
+    setPagination: (page: number, pageSize: number) =>
+      setFilterState((prev) => ({
+        ...prev,
+        page,
+        pageSize: catalogPageSizes.find((size) => size === pageSize),
+      })),
+    setCategory: (value?: CatalogCategory) =>
+      updateFilters({ category: value }),
     searchInput,
     sortBy,
     vendorFilter,
@@ -227,7 +261,7 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     setViewMode,
     setShowRechargePrice,
     filteredModels,
-    hasActiveFilters,
+    hasActiveFilters: hasActiveFilters || Boolean(category) || onlyDiscounted,
     activeFilterCount,
     availableTags,
     clearFilters,

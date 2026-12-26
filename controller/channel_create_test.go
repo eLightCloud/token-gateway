@@ -37,7 +37,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	model.LOG_DB = database
 	common.SetLogDatabaseType(common.MainDatabaseType())
-	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.User{}, &model.Log{}, &model.AuditLog{}))
+	require.NoError(t, database.AutoMigrate(&model.Option{}, &model.Channel{}, &model.Ability{}, &model.User{}, &model.Log{}, &model.AuditLog{}))
 	root := &model.User{Username: "channel-create-review-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
 	require.NoError(t, database.Create(root).Error)
 	t.Cleanup(func() { require.NoError(t, database.Unscoped().Delete(root).Error) })
@@ -108,7 +108,7 @@ func TestAddChannelReturnsCreatedIDs(t *testing.T) {
 			}
 			request, err := common.Marshal(AddChannelRequest{Mode: tc.mode, Channel: channel})
 			require.NoError(t, err)
-			response := postAddChannel(t, rootID, common.RoleRootUser, string(request))
+			response := postAddChannel(t, rootID, common.RoleRootUser, channelCreationWithSupplier(t, string(request), "https://create.example"))
 			require.Equal(t, http.StatusOK, response.Code)
 			var result struct {
 				Success bool   `json:"success"`
@@ -177,7 +177,7 @@ func TestAddChannelInvalidVertexBatchDoesNotReturnResults(t *testing.T) {
 					Models: "test-model", Group: "default", Other: `{"default":"us-central1"}`,
 				}})
 				require.NoError(t, err)
-				response := postAddChannel(t, rootID, common.RoleRootUser, string(request))
+				response := postAddChannel(t, rootID, common.RoleRootUser, channelCreationWithSupplier(t, string(request), "https://create.example"))
 				assert.Equal(t, http.StatusOK, response.Code)
 				var result map[string]any
 				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
@@ -212,7 +212,7 @@ func TestAddChannelRollbackDoesNotReturnIDs(t *testing.T) {
 		Name: "created-id-rollback", Type: 1, Key: strings.Join(keys, "\n"), Models: "test-model", Group: "default",
 	}})
 	require.NoError(t, err)
-	response := postAddChannel(t, rootID, common.RoleRootUser, string(request))
+	response := postAddChannel(t, rootID, common.RoleRootUser, channelCreationWithSupplier(t, string(request), "https://create.example"))
 	assert.Equal(t, http.StatusOK, response.Code)
 	var result map[string]any
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
@@ -249,7 +249,7 @@ func TestAddChannelPanicRollsBackWithoutSuccess(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	require.PanicsWithValue(t, "second channel chunk failed", func() {
-		postAddChannel(t, rootID, common.RoleRootUser, string(request))
+		postAddChannel(t, rootID, common.RoleRootUser, channelCreationWithSupplier(t, string(request), "https://create.example"))
 	}, "a rolled-back transaction must not reach the success response")
 	assert.Equal(t, 2, channelCreates)
 	var channels, abilities int64
@@ -257,4 +257,140 @@ func TestAddChannelPanicRollsBackWithoutSuccess(t *testing.T) {
 	require.NoError(t, database.Model(&model.Ability{}).Count(&abilities).Error)
 	assert.Zero(t, channels)
 	assert.Zero(t, abilities)
+}
+
+func TestChannelSupplyAtomicEdit(t *testing.T) {
+	for _, tc := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			dsn := os.Getenv(tc.env)
+			if tc.env != "" && dsn == "" {
+				t.Skip(tc.env + " is not configured")
+			}
+			db := modelManagementDB(t, tc.kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			checkChannelSupplyAtomicEdit(t)
+		})
+	}
+}
+
+func checkChannelSupplyAtomicEdit(t *testing.T) {
+	const rootID = 1
+	original := "https://legacy.example"
+	ch := model.Channel{Name: "manual", Type: 1, BaseURL: &original, Key: "old-key", Models: "old-model", Group: "default", Status: 1}
+	require.NoError(t, ch.Insert())
+	edit := func(channel model.Channel, success bool) {
+		t.Helper()
+		body, err := common.Marshal(map[string]any{
+			"id": channel.Id, "name": channel.Name, "type": channel.Type,
+			"models": channel.Models, "group": channel.Group,
+			"base_url": channel.BaseURL, "supply": channel.Supply, "key": channel.Key,
+		})
+		require.NoError(t, err)
+		res := putUpdateChannel(t, rootID, common.RoleRootUser, string(body))
+		require.Contains(t, res.Body.String(), fmt.Sprintf("\"success\":%t", success), res.Body.String())
+	}
+	newURL := "https://new.example"
+	changed := ch
+	changed.BaseURL = &newURL
+	changed.Key = "replacement"
+	changed.Models = "new-model"
+	body, err := common.Marshal(AddChannelRequest{Mode: "single", Channel: &changed})
+	require.NoError(t, err)
+	res := postAddChannel(t, rootID, common.RoleRootUser, string(body))
+	assert.Contains(t, res.Body.String(), "\"success\":false")
+	edit(changed, false)
+	changed.Supply = channelTestSupply(t, newURL)
+	before, err := model.LoadSuppliers(model.DB, false)
+	require.NoError(t, err)
+	// Fail at the last write, after the new binding, key and URL were staged.
+	const callback = "test:fail-channel-abilities"
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "abilities" {
+			tx.AddError(fmt.Errorf("ability write rejected"))
+		}
+	}))
+	edit(changed, false)
+	require.NoError(t, model.DB.Callback().Create().Remove(callback))
+	saved, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, original, saved.GetBaseURL())
+	assert.Equal(t, ch.Key, saved.Key)
+	assert.Equal(t, ch.Models, saved.Models)
+	after, err := model.LoadSuppliers(model.DB, false)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	var abilities []model.Ability
+	require.NoError(t, model.DB.Where("channel_id = ?", ch.Id).Find(&abilities).Error)
+	require.Len(t, abilities, 1)
+	assert.Equal(t, ch.Models, abilities[0].Model)
+	edit(changed, true)
+	saved, err = model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, newURL, saved.GetBaseURL())
+	assert.Equal(t, changed.Key, saved.Key)
+	after, err = model.LoadSuppliers(model.DB, false)
+	require.NoError(t, err)
+	assert.Equal(t, *changed.Supply, after.Bindings[ch.Id])
+
+	// Another administrator commits a shared address change after the edit
+	// reads the directory, before it can take the directory lock.
+	const concurrentChange = "test:shared-address-change"
+	const movedURL = "https://moved.example"
+	moved := false
+	require.NoError(t, model.DB.Callback().Query().After("gorm:query").Register(concurrentChange, func(tx *gorm.DB) {
+		if moved || tx.Statement.Table != "options" {
+			return
+		}
+		moved = true
+		supplier := after.Suppliers[0]
+		supplier.Addresses[0].URL = movedURL
+		require.NoError(t, model.SaveSupplier(model.SupplierChange{Supplier: supplier, Revision: after.Revision, Confirm: []int{ch.Id}}))
+	}))
+	stale := changed
+	stale.Key = "stale-replacement"
+	edit(stale, false)
+	require.NoError(t, model.DB.Callback().Query().Remove(concurrentChange))
+	require.True(t, moved)
+	saved, err = model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, movedURL, saved.GetBaseURL())
+	assert.Equal(t, changed.Key, saved.Key)
+}
+
+func channelTestSupply(t *testing.T, endpoint string) *model.SupplyBinding {
+	t.Helper()
+	d, err := model.LoadSuppliers(model.DB, false)
+	require.NoError(t, err)
+	for _, s := range d.Suppliers {
+		for _, a := range s.Addresses {
+			if a.URL == endpoint {
+				return &model.SupplyBinding{Supplier: s.ID, Address: a.ID}
+			}
+		}
+	}
+	require.NoError(t, model.SaveSupplier(model.SupplierChange{Revision: d.Revision, Supplier: model.Supplier{Name: endpoint, Addresses: []model.SupplierAddress{{Name: "primary", URL: endpoint}}}}))
+	d, err = model.LoadSuppliers(model.DB, false)
+	require.NoError(t, err)
+	s := d.Suppliers[len(d.Suppliers)-1]
+	return &model.SupplyBinding{Supplier: s.ID, Address: s.Addresses[0].ID}
+}
+
+// Supply a real registered address for creation tests that exercise other fields.
+// A plugin can still fill its own default when the selected address matches.
+func channelCreationWithSupplier(t *testing.T, body, endpoint string) string {
+	t.Helper()
+	var request map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(body, &request))
+	channel := request["channel"].(map[string]any)
+	address, _ := channel["base_url"].(string)
+	if address == "" {
+		address = endpoint
+		if channel["type"] != float64(constant.ChannelTypeTaskPlugin) {
+			channel["base_url"] = endpoint
+		}
+	}
+	channel["supply"] = channelTestSupply(t, address)
+	raw, err := common.Marshal(request)
+	require.NoError(t, err)
+	return string(raw)
 }

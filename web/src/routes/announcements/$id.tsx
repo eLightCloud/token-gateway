@@ -9,7 +9,7 @@ import {
 } from '@/components/announcements/announcement-detail-content'
 import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
-import { Button } from '@/components/ui/button'
+import { translatedPublication } from '@/lib/platform-news'
 import { activePublications, getAnnouncementKey } from '@/lib/publications'
 import { statusQueryOptions } from '@/lib/status-query'
 import { formatDateTimeObject } from '@/lib/time'
@@ -21,45 +21,39 @@ export const Route = createFileRoute('/announcements/$id')({
 
 function AnnouncementPage() {
   const { id } = Route.useParams()
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { data, isLoading, isError, refetch } = useQuery({
     ...statusQueryOptions,
   })
-  const item = activePublications(data).find(
+  const raw = activePublications(data).find(
     (announcement) => getAnnouncementKey(announcement) === id
   )
+  const item = raw && translatedPublication(raw, i18n.language)
   const mark = useNotificationStore((s) => s.markAnnouncementsRead)
   useEffect(() => {
-    if (item) mark([id])
-  }, [id, item, mark])
+    if (raw) mark([id])
+  }, [id, raw, mark])
   return (
-    <PublicLayout>
-      <article className='mx-auto max-w-4xl space-y-7 px-5 py-10 wrap-anywhere sm:py-14'>
-        <Button
-          role='link'
-          variant='ghost'
-          size='sm'
-          className='-ml-2'
-          render={<a href='/' />}
-        >
-          ← {t('Home')}
-        </Button>
+    <PublicLayout className='portal-announcement-page'>
+      <article className='portal-announcement-article'>
         {item ? (
           <>
-            <header className='space-y-4'>
-              <div className='flex flex-wrap items-center gap-3'>
+            <header className='portal-announcement-header'>
+              <div className='portal-announcement-meta'>
                 <AnnouncementTypeBadge announcement={item} />
                 {item.publishDate && (
-                  <time className='text-muted-foreground text-sm'>
+                  <time>
                     {formatDateTimeObject(new Date(item.publishDate))}
                   </time>
                 )}
               </div>
-              <h1 className='text-3xl leading-tight font-semibold text-balance sm:text-4xl'>
-                {item.title || t('Announcement Details')}
-              </h1>
+              <h1>{item.title || item.summary || t('Announcement Details')}</h1>
             </header>
-            <AnnouncementDetailContent announcement={item} showAction />
+            <AnnouncementDetailContent
+              announcement={item}
+              showAction
+              showSummary={Boolean(item.title)}
+            />
           </>
         ) : null}
         {!item && isLoading ? <p>{t('Loading...')}</p> : null}

@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>平台公告 V2 · Lighting 交互评审</title>
+    <link rel="icon" href="../../../web/public/lighting-mark.svg" />
+    <link rel="stylesheet" href="./lighting-select.css" />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        height: 100dvh;
+        display: grid;
+        grid-template-rows: minmax(0, 1fr) auto;
+        background: #edf1f7;
+        color: #12213d;
+        font:
+          14px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+      }
+      main {
+        display: grid;
+        min-height: 0;
+        place-items: center;
+        background-image: radial-gradient(#c6d1e1 0.85px, transparent 1px);
+        background-size: 16px 16px;
+      }
+      iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: white;
+      }
+      main.narrow iframe {
+        width: min(390px, 100%);
+        height: min(844px, 100%);
+        box-shadow: 0 2px 30px #162f5815;
+      }
+      footer {
+        background: white;
+        border-top: 1px solid #cad5e6;
+        box-shadow: 0 -2px 16px #203b6d08;
+        padding: 10px max(16px, 3vw) calc(10px + env(safe-area-inset-bottom));
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+      }
+      b {
+        font-size: 14px;
+        letter-spacing: 0.2px;
+      }
+      small {
+        color: #5e6f88;
+        font-size: 12px;
+      }
+      button,
+      label,
+      .devices,
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        white-space: nowrap;
+      }
+      .brand {
+        margin-right: auto;
+      }
+      .brand span {
+        color: #2557d6;
+        background: #edf3ff;
+        font-weight: 700;
+        font-size: 11px;
+        letter-spacing: 0.3px;
+        border-radius: 5px;
+        padding: 3px 6px;
+      }
+      button {
+        background: white;
+        font: inherit;
+        font-weight: 500;
+        color: #455675;
+        min-height: 34px;
+        cursor: pointer;
+        border: 0;
+        padding: 6px 9px;
+        border-radius: 6px;
+      }
+      button[aria-pressed="true"],
+      button:hover {
+        color: #174ed2;
+        background: #edf3ff;
+      }
+      label {
+        color: #566781;
+        font-size: 13px;
+      }
+      .devices {
+        gap: 3px;
+        border-inline: 1px solid #dae2ee;
+        padding-inline: 12px;
+      }
+      svg {
+        width: 18px;
+        height: 18px;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        fill: none;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      :focus-visible {
+        outline: 3px solid #7ca3ff;
+        outline-offset: 2px;
+      }
+      @media (max-width: 950px) {
+        .brand small,
+        label span,
+        button span {
+          display: none;
+        }
+        footer {
+          gap: 10px;
+        }
+      }
+      @media (max-width: 600px) {
+        .devices {
+          display: none;
+        }
+        footer {
+          padding-inline: 8px;
+          gap: 6px;
+        }
+        .brand b {
+          font-size: 12px;
+        }
+        .brand span {
+          display: none;
+        }
+      }
+      @media (max-width: 530px) {
+        .brand b {
+          display: none;
+        }
+        .brand small {
+          display: block;
+          font-size: 11px;
+        }
+        .brand {
+          white-space: normal;
+        }
+        footer select.lighting-select[data-size="sm"] {
+          padding-left: 8px;
+          padding-right: 28px;
+          font-size: 12px;
+          background-position: right 7px center;
+        }
+        button {
+          padding: 6px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main><iframe title="Lighting 平台公告交互预览" id="preview"></iframe></main>
+    <footer aria-label="原型评审工具">
+      <div class="brand"><b>平台公告</b><span>V2</span><small>演示环境</small></div>
+      <label
+        ><span>页面</span
+        ><select class="lighting-select" data-size="sm" aria-label="评审页面" id="page">
+          <option value="home">默认主页</option>
+          <option value="news">产品动态</option>
+          <option value="bell">公告列表</option>
+          <option value="login">登录页面</option>
+          <option value="console">控制台</option>
+          <option value="model">模型详情</option>
+        </select></label
+      >
+      <label
+        ><span>场景</span
+        ><select class="lighting-select" data-size="sm" aria-label="公告场景" id="scene">
+          <option value="priority">重要公告</option>
+          <option value="urgent">紧急维护</option>
+          <option value="normal">普通更新</option>
+          <option value="read">全部已读</option>
+          <option value="empty">暂无公告</option>
+        </select></label
+      >
+      <div class="devices" role="group" aria-label="预览尺寸">
+        <button aria-label="桌面预览" aria-pressed="true" title="桌面预览" data-width="wide">
+          <svg viewBox="0 0 24 24">
+            <rect x="2" y="3" width="20" height="14" rx="2" />
+            <path d="M8 21h8m-4-4v4" />
+          </svg>
+        </button>
+        <button aria-label="手机预览" aria-pressed="false" title="手机预览" data-width="narrow">
+          <svg viewBox="0 0 24 24">
+            <rect x="5.5" y="2" width="13" height="20" rx="2" />
+            <path d="M11 18.5h2" />
+          </svg>
+        </button>
+      </div>
+      <button id="reset" aria-label="重置场景" title="重置当前场景及已读状态">
+        <svg viewBox="0 0 24 24"><path d="M3 4v6h6M3.6 9A9 9 0 1 1 4 16" /></svg><span>重置</span>
+      </button>
+    </footer>
+    <script>
+      const page = document.querySelector("#page");
+      const scene = document.querySelector("#scene");
+      const frame = document.querySelector("#preview");
+      const pages = {
+        home: "默认主页-V2.html",
+        news: "默认主页-V2.html",
+        bell: "默认主页-V2.html",
+        login: "登录-V2.html",
+        console: "控制台总览.html",
+        model: "模型与价格-V2.html",
+      };
+      const initial = new URLSearchParams(location.search);
+      for (const select of [page, scene]) {
+        if ([...select.options].some((o) => o.value === initial.get(select.id)))
+          select.value = initial.get(select.id);
+      }
+      let run;
+      let lang = initial.get("lang") === "en" ? "en" : "zh";
+      let member = false;
+      function render(reset) {
+        if (reset) {
+          run = String(Date.now());
+          member = false;
+        }
+        const url = new URL(pages[page.value], location.href);
+        url.searchParams.set("scene", scene.value);
+        url.searchParams.set("review", run);
+        if (page.value === "model") url.searchParams.set("model", "DeepSeek-V4.1-Flash");
+        if (page.value === "news") url.hash = "news";
+        if (page.value === "bell") url.searchParams.set("preview", "open");
+        if (page.value === "login") member = false;
+        if (page.value === "console") member = true;
+        url.searchParams.set("lang", lang);
+        url.searchParams.set("member", member ? "1" : "0");
+        if (page.value === "model") url.searchParams.set("account", member ? "personal" : "guest");
+        frame.src = url.href;
+      }
+      window.addEventListener("message", (event) => {
+        if (event.source !== frame.contentWindow || event.data?.review !== run) return;
+        if (Object.hasOwn(pages, event.data.view)) page.value = event.data.view;
+        if (event.data.lang) lang = event.data.lang;
+        if (typeof event.data.member === "boolean") member = event.data.member;
+      });
+      scene.onchange = () => {
+        if (page.value === "login") page.value = "home";
+        render(true);
+      };
+      page.onchange = () => render(false);
+      document.querySelector("#reset").onclick = () => render(true);
+      document.querySelectorAll("[data-width]").forEach(
+        (button) =>
+          (button.onclick = () => {
+            const pinNews = page.value === "news";
+            document
+              .querySelector("main")
+              .classList.toggle("narrow", button.dataset.width === "narrow");
+            if (pinNews)
+              frame.contentWindow.postMessage(
+                { review: run, pinNews: true },
+                location.protocol === "file:" ? "*" : location.origin,
+              );
+            document
+              .querySelectorAll("[data-width]")
+              .forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
+          }),
+      );
+      render(true);
+    </script>
+  </body>
+</html>

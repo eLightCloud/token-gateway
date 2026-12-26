@@ -41,11 +41,13 @@ import {
 import { ListContext } from '@/components/lighting/list-context'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { NativeSelect } from '@/components/ui/native-select'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useDirectory } from '@/features/models/directory/data'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { hasPermission } from '@/lib/admin-permissions'
@@ -53,7 +55,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getChannels, searchChannels, getGroups } from '../api'
+import { getChannel, getChannels, searchChannels, getGroups } from '../api'
 import {
   DEFAULT_PAGE_SIZE,
   CHANNEL_STATUS,
@@ -108,6 +110,8 @@ function isDisabledChannelRow(channel: Channel) {
 export function ChannelsTable() {
   const { t } = useTranslation()
   const {
+    setCurrentRow,
+    setOpen,
     enableTagMode,
     sorting,
     setSorting,
@@ -118,6 +122,24 @@ export function ChannelsTable() {
   } = useChannels()
   const isMobile = useMediaQuery('(max-width: 640px)')
 
+  const directory = useDirectory()
+  const [supplier, setSupplier] = useState('')
+  const { edit } = route.useSearch()
+  const navigate = route.useNavigate()
+  const requested = useQuery({
+    queryKey: channelsQueryKeys.detail(edit || 0),
+    enabled: !!edit,
+    queryFn: async () => requireServerSuccess(await getChannel(edit || 0)),
+  })
+  useEffect(() => {
+    if (!edit || requested.data?.data?.id !== edit) return
+    setCurrentRow(requested.data.data)
+    setOpen('update-channel')
+    void navigate({
+      search: (prev) => ({ ...prev, edit: undefined }),
+      replace: true,
+    })
+  }, [edit, requested.data, navigate, setCurrentRow, setOpen])
   const idSort = sorting[0]?.id === 'id'
 
   // URL state management
@@ -195,7 +217,9 @@ export function ChannelsTable() {
   })
 
   // Determine whether to use search or regular list API
-  const shouldSearch = Boolean(globalFilter?.trim() || modelFilter.trim())
+  const shouldSearch = Boolean(
+    supplier || globalFilter?.trim() || modelFilter.trim()
+  )
 
   const sortParams = useMemo(() => {
     const activeSort = sorting[0]
@@ -238,6 +262,7 @@ export function ChannelsTable() {
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   const { data, isPlaceholderData, isLoading, isFetching, refetch } = useQuery({
     queryKey: channelsQueryKeys.list({
+      supplier,
       keyword: globalFilter,
       model: modelFilter,
       group:
@@ -262,6 +287,7 @@ export function ChannelsTable() {
       if (shouldSearch) {
         return requireServerSuccess(
           await searchChannels({
+            supplier,
             keyword: globalFilter,
             model: modelFilter,
             group:
@@ -415,7 +441,10 @@ export function ChannelsTable() {
     totalCount,
     sorting,
     initialColumnVisibility: {
-      models: false,
+      models: true,
+      test_time: false,
+      response_time: false,
+      balance: false,
       tag: false,
     },
     columnVisibilityStorageKey: CHANNELS_COLUMN_VISIBILITY_STORAGE_KEY,
@@ -567,20 +596,40 @@ export function ChannelsTable() {
           afterTable={<ChannelPriorityStatus order={priorityOrder} />}
           toolbarProps={{
             collapsibleOnMobile: true,
-            searchPlaceholder: t('Filter by name, ID, or key...'),
+            searchPlaceholder: t('Search channels, suppliers or API addresses'),
             searchDebounceMs: 500,
             onReset: () => {
               resetModelFilterInput()
+              setSupplier('')
             },
             additionalSearch: (
-              <Input
-                placeholder={t('Filter by model...')}
-                value={modelFilterInput}
-                onChange={onModelFilterInputChange}
-                onCompositionStart={onModelFilterCompositionStart}
-                onCompositionEnd={onModelFilterCompositionEnd}
-                className='w-full sm:w-[150px] lg:w-[180px]'
-              />
+              <>
+                <NativeSelect
+                  className='max-w-44'
+                  aria-label={t('Supplier')}
+                  value={supplier}
+                  onChange={(e) => {
+                    setSupplier(e.target.value)
+                    onPaginationChange({ ...pagination, pageIndex: 0 })
+                  }}
+                >
+                  <option value=''>{t('All suppliers')}</option>
+                  <option value='unassigned'>{t('Unassigned')}</option>
+                  {directory.data?.supply.suppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </NativeSelect>
+                <Input
+                  placeholder={t('Filter by model...')}
+                  value={modelFilterInput}
+                  onChange={onModelFilterInputChange}
+                  onCompositionStart={onModelFilterCompositionStart}
+                  onCompositionEnd={onModelFilterCompositionEnd}
+                  className='w-full sm:w-[150px] lg:w-[180px]'
+                />
+              </>
             ),
             filters: [
               {

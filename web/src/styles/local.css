@@ -28,4 +28,6 @@ For commercial licensing, please contact support@quantumnous.com
 @import './lighting/overlays.css';
 @import './lighting/configuration.css';
 @import './lighting/portal-redesign.css';
+@import './lighting/announcements.css';
 @import './lighting/gateway.css';
+@import './lighting/visitor.css';

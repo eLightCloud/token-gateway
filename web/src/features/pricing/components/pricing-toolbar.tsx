@@ -28,6 +28,7 @@ import {
 } from '@/components/drawer-layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -44,6 +45,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import {
@@ -62,6 +64,9 @@ export interface PricingToolbarProps {
   onSortChange: (value: string) => void
   tokenUnit: TokenUnit
   onTokenUnitChange: (value: TokenUnit) => void
+  personal?: boolean
+  discounted?: boolean
+  onDiscountedChange?: (value: boolean) => void
   showRechargePrice: boolean
   onRechargePriceChange: (value: boolean) => void
   viewMode: ViewMode
@@ -103,7 +108,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
   ]
 
   return (
-    <div className='bg-card rounded-xl border p-3'>
+    <div className='catalog-toolbar'>
       <div className='flex flex-wrap items-center justify-between gap-3'>
         <div className='flex items-center gap-2'>
           <Button
@@ -111,7 +116,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
             variant='outline'
             size='sm'
             onClick={() => setMobileFiltersOpen(true)}
-            className='gap-1.5 xl:hidden'
+            className='gap-1.5 min-[1001px]:hidden'
           >
             <Filter className='size-4' />
             {t('Filter')}
@@ -124,33 +129,52 @@ export function PricingToolbar(props: PricingToolbarProps) {
 
           <div className='text-muted-foreground flex items-baseline gap-1 text-sm'>
             <span className='text-foreground font-semibold tabular-nums'>
-              {props.filteredCount.toLocaleString()}
+              {formatNumber(props.filteredCount)}
             </span>
             <span>{props.filteredCount === 1 ? t('model') : t('models')}</span>
             {props.totalCount != null &&
               props.filteredCount !== props.totalCount && (
                 <span className='text-muted-foreground/60 text-xs'>
-                  / {props.totalCount.toLocaleString()}
+                  / {formatNumber(props.totalCount)}
                 </span>
               )}
+            <span className='catalog-price-caption'>
+              · {props.personal ? t('My price') : t('Standard price')} / 1
+              {props.tokenUnit} Token
+            </span>
           </div>
         </div>
 
         <div className='flex min-w-0 flex-wrap items-center gap-2'>
-          <ToggleGroup
-            value={[props.showRechargePrice ? 'recharge' : 'standard']}
-            onValueChange={(values) => {
-              if (values.length > 0) {
-                props.onRechargePriceChange(values[0] === 'recharge')
-              }
-            }}
-            variant='outline'
-            size='sm'
-            aria-label={t('Price display mode')}
-          >
-            <ToggleGroupItem value='standard'>{t('Standard')}</ToggleGroupItem>
-            <ToggleGroupItem value='recharge'>{t('Recharge')}</ToggleGroupItem>
-          </ToggleGroup>
+          {props.onDiscountedChange && props.personal && (
+            <label className='flex cursor-pointer items-center gap-2 text-sm'>
+              <Checkbox
+                checked={props.discounted}
+                onCheckedChange={props.onDiscountedChange}
+              />
+              {t('Discounted only')}
+            </label>
+          )}
+          {!props.onDiscountedChange && (
+            <ToggleGroup
+              value={[props.showRechargePrice ? 'recharge' : 'standard']}
+              onValueChange={(values) => {
+                if (values.length > 0) {
+                  props.onRechargePriceChange(values[0] === 'recharge')
+                }
+              }}
+              variant='outline'
+              size='sm'
+              aria-label={t('Price display mode')}
+            >
+              <ToggleGroupItem value='standard'>
+                {t('Standard')}
+              </ToggleGroupItem>
+              <ToggleGroupItem value='recharge'>
+                {t('Recharge')}
+              </ToggleGroupItem>
+            </ToggleGroup>
+          )}
           <ToggleGroup
             value={[props.tokenUnit]}
             onValueChange={(values) => {
@@ -221,7 +245,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
           <SheetHeader className={sideDrawerHeaderClassName()}>
             <SheetTitle>{t('Filter')}</SheetTitle>
             <SheetDescription>
-              {t('Filter models by provider, group, type, endpoint, and tags.')}
+              {t('Filter models by provider, type, endpoint, and tags.')}
             </SheetDescription>
           </SheetHeader>
           <div className={sideDrawerFormClassName('gap-0')}>
@@ -245,6 +269,14 @@ export function PricingToolbar(props: PricingToolbarProps) {
               onClearFilters={props.onClearFilters}
               className='border-0 bg-transparent p-0 shadow-none'
             />
+          </div>
+          <div className='border-t p-4'>
+            <Button
+              className='w-full'
+              onClick={() => setMobileFiltersOpen(false)}
+            >
+              {t('View models')} ({formatNumber(props.filteredCount)})
+            </Button>
           </div>
         </SheetContent>
       </Sheet>

@@ -27,6 +27,7 @@ import { useAnnouncements } from '@/features/dashboard/hooks/use-status-data'
 import { getPreviewText } from '@/features/dashboard/lib'
 import type { AnnouncementItem } from '@/features/dashboard/types'
 import { getAnnouncementColorClass } from '@/lib/colors'
+import { translatedPublication } from '@/lib/platform-news'
 import { getAnnouncementKey } from '@/lib/publications'
 import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -49,7 +50,7 @@ const AnnouncementStatusDot = memo(function AnnouncementStatusDot(props: {
 })
 
 export function AnnouncementsPanel() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { items: list, loading } = useAnnouncements()
   const [selectedKey, setSelectedKey] = useState<string>()
   const selectedAnnouncement = list.find(
@@ -84,6 +85,7 @@ export function AnnouncementsPanel() {
       <ScrollArea className='h-72'>
         <div>
           {list.map((item: AnnouncementItem, idx: number) => {
+            const local = translatedPublication(item, i18n.language)
             const key = item.id ?? `announcement-${idx}`
             return (
               <Button
@@ -100,7 +102,7 @@ export function AnnouncementsPanel() {
                   <AnnouncementStatusDot type={item.type} />
                   <div className='flex min-w-0 flex-1 flex-col gap-1'>
                     <p className='line-clamp-1 text-sm font-medium'>
-                      {item.title || getPreviewText(item.content)}
+                      {local.title || getPreviewText(local.content ?? '')}
                     </p>
                     <div className='flex items-center justify-between'>
                       {item.publishDate && (

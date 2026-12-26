@@ -149,6 +149,14 @@ test('a featured announcement appears once and keeps its detail link alongside t
   )
 })
 
+test('a legacy announcement uses its first line once and keeps its detail link', () => {
+  render(<Banner item={{ id: 42, content: 'Pricing update\n\nNew rates' }} />)
+  const banner = screen.getByRole('link', { name: /Pricing update/ })
+  expect(banner).toHaveAttribute('href', '/announcements/id%3A42')
+  expect(banner.textContent?.match(/Pricing update/g)).toHaveLength(1)
+  expect(screen.getByText('Pricing update')).toBeVisible()
+})
+
 test('an ordinary announcement is visible in the top banner without requiring a click', () => {
   render(
     <Banner
@@ -182,6 +190,7 @@ test('tool setup and test commands share the model without injecting shell code'
     </QueryClientProvider>
   )
   const user = userEvent.setup()
+  expect(screen.getByText(/output\[\].*output_text.*\.text/)).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Qoder' }))
   expect(screen.getByText('Connect a custom model in Qoder')).toBeVisible()
   const field = screen.getByLabelText('Model ID for this protocol')
@@ -194,6 +203,27 @@ test('tool setup and test commands share the model without injecting shell code'
   expect(container.querySelector('#test pre')).toHaveTextContent(
     'https://gateway.example.com/v1/chat/completions'
   )
+  expect(screen.getByRole('link', { name: 'Usage Logs' })).toHaveAttribute(
+    'href',
+    '/usage-logs'
+  )
+  expect(screen.getByRole('link', { name: 'Personal wallet' })).toHaveAttribute(
+    'href',
+    '/wallet'
+  )
+  expect(container.querySelector('#test')).toHaveTextContent('/api/usage/cost/')
+  expect(container.querySelector('#test')).toHaveTextContent(
+    '/api/billing/self/balance'
+  )
+  expect(screen.getByText(/read -rs LIGHTING_BALANCE_PAT/)).toHaveTextContent(
+    '-H @- "https://gateway.example.com/api/billing/self/balance"'
+  )
+  expect(screen.getByText(/Read-Host "PAT"/)).toHaveTextContent(
+    "Invoke-RestMethod -Uri 'https://gateway.example.com/api/billing/self/balance'"
+  )
+  expect(screen.getByText(/Invoke-RestMethod .*usage\/cost/)).toHaveTextContent(
+    '$env:LIGHTING_API_KEY'
+  )
   await user.click(screen.getByRole('button', { name: 'Claude Code' }))
   expect(container.querySelector('#test pre')).toHaveTextContent(
     'anthropic-version'
@@ -202,6 +232,20 @@ test('tool setup and test commands share the model without injecting shell code'
   fireEvent.change(field, { target: { value: '$(untrusted)' } })
   expect(container.querySelector('#test pre')).toHaveTextContent(
     'YOUR_MODEL_ID'
+  )
+  const address = screen.getByLabelText('Gateway root URL without /v1')
+  fireEvent.change(address, { target: { value: 'https://api.example.test' } })
+  expect(container.querySelector('#test')).toHaveTextContent(
+    'https://api.example.test/api/usage/cost/'
+  )
+  fireEvent.change(address, {
+    target: { value: 'https://api.example.test/v1' },
+  })
+  expect(container.querySelector('#test')).not.toHaveTextContent(
+    '/api/usage/cost/'
+  )
+  expect(container.querySelector('#test')).not.toHaveTextContent(
+    '/api/billing/self/balance'
   )
   expect(container.querySelector('#guide')).not.toHaveTextContent('untrusted')
   expect(container.querySelector('#news')).toBeNull()

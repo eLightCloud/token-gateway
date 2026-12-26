@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>模型与供应商 · Lighting 企业控制台</title>
+<a href="./控制台总览.html#/models">打开模型与供应商</a>
+<script>
+  const url = new URL("./控制台总览.html#/models", location.href);
+  url.search = location.search;
+  if (url.searchParams.get("tab") === "suppliers") url.hash = "/models?tab=suppliers";
+  if (url.searchParams.get("tab") === "channels") url.hash = "/channels";
+  if (!url.searchParams.has("review")) url.searchParams.set("review", "models");
+  if (!url.searchParams.has("scene")) url.searchParams.set("scene", "normal");
+  location.replace(url);
+</script>
+</html>

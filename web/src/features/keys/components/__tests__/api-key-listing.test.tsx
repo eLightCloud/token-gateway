@@ -50,6 +50,7 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
+import { ApiKeys } from '../..'
 import { apiKeySchema, type ApiKey } from '../../types'
 import { ApiKeyQuotaCell } from '../api-key-quota-cell'
 import { useApiKeysColumns } from '../api-keys-columns'
@@ -213,6 +214,13 @@ it('shows unlimited with cumulative usage and explains it on demand', async () =
   )
 })
 
+it('shows the USD amounts from a small model request without rounding up', () => {
+  renderQuota({ ...key, remain_quota: 499987, used_quota: 13 })
+  const button = screen.getByRole('button')
+  expect(button).toHaveTextContent('0.999974')
+  expect(button).toHaveTextContent('0.000026')
+})
+
 it('keeps small custom-currency amounts exact and shows full values in the detail', async () => {
   useSystemConfigStore.getState().setConfig({
     currency: {
@@ -232,6 +240,8 @@ it('keeps small custom-currency amounts exact and shows full values in the detai
   const detail = await screen.findByRole('dialog')
   expect(within(detail).getByText('0.0022')).toBeInTheDocument()
   expect(within(detail).getByText('0.006')).toBeInTheDocument()
+  expect(detail).toHaveTextContent('Remaining (USD)')
+  expect(detail).toHaveTextContent('Used amount (USD)')
 })
 
 it.each([
@@ -305,7 +315,11 @@ function KeysPage() {
   )
 }
 
-async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
+async function renderKeysPage(
+  status = 1,
+  overrides: Partial<ApiKey> = {},
+  connection?: string
+) {
   let currentKey = { ...key, status, ...overrides }
   vi.mocked(api.get).mockImplementation(async (url) => {
     if (url.startsWith('/api/token/')) {
@@ -333,11 +347,17 @@ async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
   const keysRoute = createRoute({
     getParentRoute: () => auth,
     path: 'keys/',
-    component: KeysPage,
+    component: connection ? ApiKeys : KeysPage,
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([keysRoute])]),
-    history: createMemoryHistory({ initialEntries: ['/keys/'] }),
+    history: createMemoryHistory({
+      initialEntries: [
+        connection
+          ? `/keys/?connection=${encodeURIComponent(connection)}`
+          : '/keys/',
+      ],
+    }),
   })
   await router.load()
   render(
@@ -350,6 +370,15 @@ async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
   await screen.findByText(currentKey.name)
   return { post, put }
 }
+
+it('keeps the return link visible in the API key page actions', async () => {
+  const target =
+    '/?protocol=Chat+Completions&tool=workbuddy&model=qwen3.7-flash#test'
+  await renderKeysPage(1, {}, target)
+  expect(
+    screen.getByRole('link', { name: 'Return to connection tests' })
+  ).toHaveAttribute('href', target)
+})
 
 it.each(['row', 'selection'])(
   'explains asset retention before deleting a key from the %s',

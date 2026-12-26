@@ -33,8 +33,9 @@ func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
 		return false
 	}
 	if strings.EqualFold(k, common.RequestIdKey) {
-		if c != nil && len(v) > 0 {
-			c.Set(common.UpstreamRequestIdKey, common.BoundedUpstreamRequestID(v[0]))
+		// An empty or invalid value must not erase the transport's fallback ID.
+		if id := firstValidUpstreamRequestID(v); c != nil && id != "" {
+			c.Set(common.UpstreamRequestIdKey, id)
 		}
 		return false
 	}

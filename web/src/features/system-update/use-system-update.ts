@@ -154,10 +154,14 @@ export function useSystemUpdate() {
       ? undefined
       : version || undefined
   const release = query.data?.release ?? null
-  const comparison = compareSystemVersions(currentVersion, release?.tag_name)
+  const isLightingBuild = status?.version_source === 'lighting'
+  const comparison = isLightingBuild
+    ? null
+    : compareSystemVersions(currentVersion, release?.tag_name)
   const hasUpdate = comparison === -1
   const isIgnored = useSyncExternalStore(subscribeSystemUpdatePreferences, () =>
     Boolean(
+      !isLightingBuild &&
       user &&
       release &&
       useSystemUpdatePreferencesStore
@@ -183,6 +187,7 @@ export function useSystemUpdate() {
 
   return {
     currentVersion,
+    isLightingBuild,
     release,
     comparison,
     hasUpdate,

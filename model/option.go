@@ -239,7 +239,7 @@ func LoadOptionsFromDatabase() error {
 			continue
 		}
 		// Vantage reads its protected record directly, outside the general option cache.
-		if strings.EqualFold(strings.TrimSpace(option.Key), VantageIntegrationOptionKey) {
+		if privateDirectoryKey(option.Key) || strings.EqualFold(strings.TrimSpace(option.Key), VantageIntegrationOptionKey) {
 			continue
 		}
 		if option.Key == common.EmailDeliveryOptionKey {
@@ -297,6 +297,9 @@ func validateOptionValue(key string, value string) error {
 	}
 	if IsEmailDeliveryOption(key) || IsResendDeliveryOption(key) {
 		return fmt.Errorf("email settings require the dedicated email configuration endpoint")
+	}
+	if privateDirectoryKey(key) {
+		return common.NewMessage("Invalid parameters")
 	}
 	if strings.EqualFold(strings.TrimSpace(key), VantageIntegrationOptionKey) {
 		return ErrVantageIntegrationOptionProtected

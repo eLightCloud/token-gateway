@@ -26,8 +26,10 @@ import {
 } from '@tanstack/react-router'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { rememberGuestLanguage, takeGuestLanguage } from '@/i18n/guest-language'
 import { api } from '@/lib/api'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
 
@@ -273,4 +275,27 @@ it('rejects submission after the five-minute challenge deadline without sending 
   )
   expect(post).not.toHaveBeenCalled()
   expect(useAuthStore.getState().auth.user).toBeNull()
+})
+
+it('keeps the explicit visitor language for the first login only and returns to pricing', async () => {
+  const language = i18next.language
+  try {
+    rememberGuestLanguage('en')
+    const { router } = renderLoginVerification(false, {
+      ...bundle,
+      user: { ...bundle.user, language: 'zhCN' },
+    })
+    await userEvent.click(
+      await screen.findByRole('button', {
+        name: 'Primary authentication succeeded',
+      })
+    )
+    await waitFor(() =>
+      expect(router.state.location.href).toBe('/pricing?view=grid')
+    )
+    expect(i18next.language).toBe('en')
+    expect(takeGuestLanguage()).toBeUndefined()
+  } finally {
+    await act(() => i18next.changeLanguage(language))
+  }
 })

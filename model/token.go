@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -284,22 +285,26 @@ func GetTokenById(id int) (*Token, error) {
 }
 
 func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
+	return GetTokenByKeyWithContext(context.Background(), key, fromDB)
+}
+
+func GetTokenByKeyWithContext(ctx context.Context, key string, fromDB bool) (token *Token, err error) {
 	if !fromDB && common.RedisEnabled {
 		// Try Redis first
-		token, err := cacheGetTokenByKey(key)
+		token, err := cacheGetTokenByKeyWithContext(ctx, key)
 		if err == nil {
 			return token, nil
 		}
 		// Don't return error - fall through to DB
 	}
 	token = &Token{}
-	if err = DB.Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: key}).First(token).Error; err != nil {
+	if err = DB.WithContext(ctx).Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: key}).First(token).Error; err != nil {
 		return nil, err
 	}
 	if common.RedisEnabled {
 		// 用数据库快照初始化或修复元数据，Lua 保留正在使用的额度计数。
 		// 初始化失败不影响本次读取。
-		if _, cacheErr := cacheInitToken(*token); cacheErr != nil {
+		if _, cacheErr := cacheInitTokenWithContext(ctx, *token); cacheErr != nil {
 			common.SysLog(common.LogText("failed to init token cache: %s", cacheErr.Error()))
 		}
 	}

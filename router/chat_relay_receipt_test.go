@@ -247,7 +247,14 @@ func TestChatRelayReceipt(t *testing.T) {
 	}))
 
 	engine := gin.New()
-	engine.Use(middleware.PanicRecover(), middleware.RequestId())
+	engine.Use(middleware.PanicRecover(), middleware.RequestId(), middleware.Version())
+	engine.Use(func(c *gin.Context) {
+		id := c.GetString(common.RequestIdKey)
+		assert.NotEmpty(t, id)
+		assert.Equal(t, id, c.Request.Context().Value(common.RequestIdKey))
+		assert.Equal(t, id, c.Writer.Header().Get("X-Lighting-Request-Id"))
+		c.Next()
+	})
 	SetRelayRouter(engine)
 	call := func(token model.Token, key, payload string) *chatReceiptRecorder {
 		recorder := &chatReceiptRecorder{ResponseRecorder: httptest.NewRecorder()}
@@ -286,14 +293,22 @@ func TestChatRelayReceipt(t *testing.T) {
 		t.Fatal("first request did not complete")
 	}
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	assert.Equal(t, common.Version, first.Header().Get("X-Lighting-Version"))
+	assert.Empty(t, first.Header().Get("X-New-Api-Version"))
+	assert.Empty(t, first.Header().Get("X-Oneapi-Request-Id"))
+	assert.Empty(t, first.Header().Get("X-Lighting-Attempt-Id"))
 	replay := call(firstToken, "same-key", request)
 	assert.Equal(t, http.StatusOK, replay.Code)
+	assert.NotEmpty(t, replay.Header().Get("X-Lighting-Attempt-Id"))
+	assert.Empty(t, replay.Header().Get("X-Oneapi-Attempt-Id"))
 	assert.Equal(t, first.Body.String(), replay.Body.String())
-	assert.Equal(t, first.Header().Get(common.RequestIdKey), replay.Header().Get(common.RequestIdKey))
-	assert.Equal(t, first.Header().Get(common.RequestIdKey), pending.Header().Get(common.RequestIdKey))
+	assert.Equal(t, first.Header().Get(common.LightingRequestIDHeader), replay.Header().Get(common.LightingRequestIDHeader))
+	assert.Equal(t, first.Header().Get(common.LightingRequestIDHeader), pending.Header().Get(common.LightingRequestIDHeader))
 	conflict := call(firstToken, "same-key", streamRequest)
 	assert.Equal(t, http.StatusConflict, conflict.Code)
 	assert.Contains(t, conflict.Body.String(), "idempotency_key_conflict")
+	assert.Empty(t, conflict.Header().Get("X-Lighting-Attempt-Id"))
+	assert.NotEqual(t, first.Header().Get("X-Lighting-Request-Id"), conflict.Header().Get("X-Lighting-Request-Id"))
 	assert.EqualValues(t, 1, upstreamCalls.Load())
 
 	require.NoError(t, model.DB.Model(&firstToken).Updates(map[string]any{
@@ -312,7 +327,7 @@ func TestChatRelayReceipt(t *testing.T) {
 
 	other := call(secondToken, "same-key", request)
 	require.Equal(t, http.StatusOK, other.Code, other.Body.String())
-	assert.NotEqual(t, first.Header().Get(common.RequestIdKey), other.Header().Get(common.RequestIdKey))
+	assert.NotEqual(t, first.Header().Get(common.LightingRequestIDHeader), other.Header().Get(common.LightingRequestIDHeader))
 
 	stream := call(firstToken, "stream-key", streamRequest)
 	require.Equal(t, http.StatusOK, stream.Code, stream.Body.String())
@@ -320,7 +335,7 @@ func TestChatRelayReceipt(t *testing.T) {
 	assert.GreaterOrEqual(t, stream.writeDeadlines, 2, "stream data and terminal frame must reach the connection write budget")
 	streamReplay := call(firstToken, "stream-key", streamRequest)
 	assert.Equal(t, stream.Body.String(), streamReplay.Body.String())
-	assert.Equal(t, stream.Header().Get(common.RequestIdKey), streamReplay.Header().Get(common.RequestIdKey))
+	assert.Equal(t, stream.Header().Get(common.LightingRequestIDHeader), streamReplay.Header().Get(common.LightingRequestIDHeader))
 	assert.Equal(t, "no", streamReplay.Header().Get("X-Accel-Buffering"))
 	assert.Positive(t, streamReplay.writeDeadlines)
 
@@ -344,14 +359,14 @@ func TestChatRelayReceipt(t *testing.T) {
 			}
 			assert.Equal(t, tc.done, bytes.Contains(response.Body.Bytes(), []byte("data: [DONE]")))
 			var log model.Log
-			require.NoError(t, model.LOG_DB.First(&log, "request_id = ? AND type = ?", response.Header().Get(common.RequestIdKey), model.LogTypeConsume).Error)
+			require.NoError(t, model.LOG_DB.First(&log, "request_id = ? AND type = ?", response.Header().Get(common.LightingRequestIDHeader), model.LogTypeConsume).Error)
 			assert.Equal(t, 10, log.Quota)
 			calls := upstreamCalls.Load()
 			retry := call(firstToken, tc.key, tc.payload)
 			assert.Equal(t, http.StatusConflict, retry.Code)
 			assert.Contains(t, retry.Body.String(), "idempotency_response_unavailable")
 			assert.Empty(t, retry.Header().Get("Retry-After"))
-			assert.Equal(t, response.Header().Get(common.RequestIdKey), retry.Header().Get(common.RequestIdKey))
+			assert.Equal(t, response.Header().Get(common.LightingRequestIDHeader), retry.Header().Get(common.LightingRequestIDHeader))
 			assert.Equal(t, calls, upstreamCalls.Load())
 		})
 	}
@@ -361,18 +376,18 @@ func TestChatRelayReceipt(t *testing.T) {
 	require.Equal(t, http.StatusOK, noReplay.Code, noReplay.Body.String())
 	assert.Equal(t, first.Body.String(), noReplay.Body.String())
 	var settled model.Log
-	require.NoError(t, model.LOG_DB.First(&settled, "request_id = ? AND type = ?", noReplay.Header().Get(common.RequestIdKey), model.LogTypeConsume).Error)
+	require.NoError(t, model.LOG_DB.First(&settled, "request_id = ? AND type = ?", noReplay.Header().Get(common.LightingRequestIDHeader), model.LogTypeConsume).Error)
 	assert.Equal(t, 10, settled.Quota)
 	missingReplay := call(firstToken, "no-replay-body", request)
 	assert.Equal(t, http.StatusConflict, missingReplay.Code)
 	assert.Contains(t, missingReplay.Body.String(), "idempotency_response_unavailable")
 	for _, conflict := range []*chatReceiptRecorder{pending, missingReplay} {
-		id := conflict.Header().Get("X-Oneapi-Attempt-Id")
+		id := conflict.Header().Get(common.LightingAttemptIDHeader)
 		require.NotEmpty(t, id)
-		assert.NotEqual(t, conflict.Header().Get(common.RequestIdKey), id)
+		assert.NotEqual(t, conflict.Header().Get(common.LightingRequestIDHeader), id)
 		_, archived := archivedClientResponse(t, spool, id)
 		assert.Equal(t, conflict.Body.String(), archived)
-		_, _, _, err := failurereporttest.OpenSpool(spool, conflict.Header().Get(common.RequestIdKey))
+		_, _, _, err := failurereporttest.OpenSpool(spool, conflict.Header().Get(common.LightingRequestIDHeader))
 		assert.ErrorIs(t, err, os.ErrNotExist)
 	}
 	rejectReplayBody.Store(false)
@@ -385,11 +400,11 @@ func TestChatRelayReceipt(t *testing.T) {
 	failedReplay := call(firstToken, "fault-key", request)
 	assert.Equal(t, failed.Code, failedReplay.Code)
 	assert.Equal(t, failed.Body.String(), failedReplay.Body.String())
-	assert.Equal(t, failed.Header().Get(common.RequestIdKey), failedReplay.Header().Get(common.RequestIdKey))
+	assert.Equal(t, failed.Header().Get(common.LightingRequestIDHeader), failedReplay.Header().Get(common.LightingRequestIDHeader))
 	assert.Equal(t, failedCalls, upstreamCalls.Load())
 	var failedConsumeCount int64
 	require.NoError(t, model.LOG_DB.Model(&model.Log{}).
-		Where("request_id = ? AND type = ?", failed.Header().Get(common.RequestIdKey), model.LogTypeConsume).
+		Where("request_id = ? AND type = ?", failed.Header().Get(common.LightingRequestIDHeader), model.LogTypeConsume).
 		Count(&failedConsumeCount).Error)
 	assert.Zero(t, failedConsumeCount)
 	failedStream := call(firstToken, "", streamRequest)
@@ -434,23 +449,23 @@ func TestChatRelayReceipt(t *testing.T) {
 	assert.EqualValues(t, 11, upstreamCalls.Load())
 	assert.False(t, leakedKey.Load())
 	var operation model.RelayOperation
-	require.NoError(t, model.DB.First(&operation, "request_id = ?", first.Header().Get(common.RequestIdKey)).Error)
+	require.NoError(t, model.DB.First(&operation, "request_id = ?", first.Header().Get(common.LightingRequestIDHeader)).Error)
 	assert.NotContains(t, string(operation.Result), "test reply")
 
-	report, body := archivedClientResponse(t, spool, failed.Header().Get(common.RequestIdKey))
+	report, body := archivedClientResponse(t, spool, failed.Header().Get(common.LightingRequestIDHeader))
 	assert.Equal(t, failed.Body.String(), body)
 	for _, part := range report.Parts {
 		if part.Direction == failurereport.Delivered {
 			assert.Equal(t, http.StatusServiceUnavailable, part.HTTPStatus)
 		}
 	}
-	_, body = archivedClientResponse(t, spool, failedStream.Header().Get(common.RequestIdKey))
+	_, body = archivedClientResponse(t, spool, failedStream.Header().Get(common.LightingRequestIDHeader))
 	assert.Equal(t, failedStream.Body.String(), body)
 	rejectSettlement.Store(false)
 	jsonSuccess := call(secondToken, "", request)
 	assert.Equal(t, first.Code, jsonSuccess.Code)
 	assert.Equal(t, first.Body.String(), jsonSuccess.Body.String())
-	_, _, _, err := failurereporttest.OpenSpool(spool, jsonSuccess.Header().Get(common.RequestIdKey))
+	_, _, _, err := failurereporttest.OpenSpool(spool, jsonSuccess.Header().Get(common.LightingRequestIDHeader))
 	assert.ErrorIs(t, err, os.ErrNotExist)
 
 	gateway := httptest.NewServer(engine)
@@ -473,7 +488,7 @@ func TestChatRelayReceipt(t *testing.T) {
 		streamRelease <- struct{}{}
 		rest, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
-		return string(prefix) + string(rest), resp.Header.Get(common.RequestIdKey)
+		return string(prefix) + string(rest), resp.Header.Get(common.LightingRequestIDHeader)
 	}
 	got, successID := readStream()
 	assert.Contains(t, got, "data: [DONE]")
@@ -545,7 +560,7 @@ func TestFailureReportRecordsRecoveryResponse(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/fixture", strings.NewReader("input")))
 	require.Equal(t, http.StatusInternalServerError, recorder.Code)
-	report, body := archivedClientResponse(t, spool, recorder.Header().Get(common.RequestIdKey))
+	report, body := archivedClientResponse(t, spool, recorder.Header().Get(common.LightingRequestIDHeader))
 	assert.Equal(t, recorder.Body.String(), body)
 	assert.Contains(t, report.Reasons, "gateway_panic")
 	for _, route := range []string{"/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations", "/v1/realtime"} {

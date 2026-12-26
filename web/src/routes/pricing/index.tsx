@@ -20,20 +20,26 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import z from 'zod'
 
 import { Pricing } from '@/features/pricing'
+import {
+  catalogCategories,
+  catalogPageSizes,
+} from '@/features/pricing/lib/catalog-categories'
 import { getModuleAccessForGuard } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
 const pricingSearchSchema = z.object({
+  category: z.enum(catalogCategories).optional().catch(undefined),
+  page: z.number().int().positive().optional().catch(undefined),
+  pageSize: z.literal(catalogPageSizes).optional().catch(undefined),
   search: z.string().optional(),
   sort: z.string().optional(),
   vendor: z.string().optional(),
-  group: z.string().optional(),
+  discounted: z.boolean().optional().catch(undefined),
   quotaType: z.string().optional(),
   endpointType: z.string().optional(),
   tag: z.string().optional(),
   tokenUnit: z.enum(['M', 'K']).optional(),
   view: z.enum(['card', 'table']).optional().catch(undefined),
-  rechargePrice: z.boolean().optional(),
 })
 
 export const Route = createFileRoute('/pricing/')({

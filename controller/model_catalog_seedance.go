@@ -10,6 +10,7 @@ import (
 )
 
 type modelCatalogEntry struct {
+	DisplayName string `json:"display_name,omitempty"`
 	model.Pricing
 	EndpointDisplay *modelCatalogEndpointDisplay `json:"catalog_endpoint_display,omitempty"`
 }

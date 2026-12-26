@@ -201,6 +201,27 @@ function formatBreakdownConditionSummary(
   )
 }
 
+export function PricingTierCondition({
+  tier,
+  count,
+}: {
+  tier: BreakdownTier
+  count: number
+}) {
+  const { t, i18n } = useTranslation()
+  return (
+    formatBreakdownConditionSummary(
+      tier,
+      t,
+      undefined,
+      i18n.resolvedLanguage || i18n.language,
+      count
+    ) ||
+    tier.label ||
+    t('See pricing rules')
+  )
+}
+
 function formatBreakdownPrice(
   value: number,
   field: BreakdownPriceField,

@@ -49,6 +49,7 @@ import {
 } from '../lib/mock-stats'
 import { replaceModelInPath } from '../lib/model-helpers'
 import type { PricingModel } from '../types'
+import { CatalogConnectionLinks } from './catalog-connection-links'
 
 // ---------------------------------------------------------------------------
 // Code-sample registry
@@ -769,6 +770,7 @@ export function ModelDetailsApi(props: {
   const paths = display?.endpoints ?? display?.additional_endpoints
   return (
     <div className='space-y-6'>
+      <CatalogConnectionLinks model={props.model} />
       {!display?.status && !display?.endpoints && (
         <CodeSamplesSection
           model={props.model}

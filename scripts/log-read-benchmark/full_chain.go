@@ -86,7 +86,7 @@ func (gateway chainGateway) call(method, path, credential string, body []byte) c
 	if err == nil {
 		result.body, err = io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		result.id = resp.Header.Get(common.RequestIdKey)
+		result.id = resp.Header.Get(common.LightingRequestIDHeader)
 		result.status = resp.StatusCode
 	}
 	result.err = err

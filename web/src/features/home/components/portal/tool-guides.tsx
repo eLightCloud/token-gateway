@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { AccessActions } from '../access-actions'
-import { slugs, toolProtocols, initialTool } from './connection'
+import { protocols, slugs, toolProtocols } from './connection'
 import { Choices } from './samples'
 import { Snippet } from './snippet'
 
@@ -20,15 +20,22 @@ export function ToolGuides({
   host,
   model,
   onProtocol,
+  tool,
+  setTool,
+  protocol,
+  returnTo,
   isAuthenticated,
 }: {
   host: string
   model: string
   onProtocol: (n: number) => void
+  tool: number
+  setTool: (index: number) => void
+  protocol: number
+  returnTo: string
   isAuthenticated?: boolean
 }) {
   const { t } = useTranslation()
-  const [tool, setTool] = useState(initialTool)
   const tools = [
     'Codex CLI',
     'Claude Code',
@@ -235,7 +242,7 @@ export function ToolGuides({
         }\nModel ID              ${model}`}
       />,
       t(
-        'In Qoder CLI use /model → Custom. Available providers depend on your account. Avoid editing settings.json for BYOK.'
+        'In Qoder CLI use /model → Custom. Enterprise accounts need permission to add custom endpoints.'
       ),
     ],
     [
@@ -273,13 +280,14 @@ export function ToolGuides({
           <h2>{t('Choose your tool and follow the steps')}</h2>
           <p className='lead'>
             {t(
-              'Create a personal key under API Keys in the console. Check the model ID and protocols in the model catalog. A base URL can differ from the full endpoint.'
+              'Sign in and create a key under API Keys. Check Models and pricing for the model ID and protocols available to your account. The public catalog may show fewer models.'
             )}
           </p>
         </div>
         <div className='tool-actions flex'>
           <AccessActions
-            registrationLabel={t('Create an account')}
+            destination='/keys'
+            returnTo={returnTo}
             isAuthenticated={isAuthenticated}
             showCatalog
           />
@@ -290,7 +298,7 @@ export function ToolGuides({
             current={tool}
             onSelect={(i) => {
               setTool(i)
-              onProtocol(toolProtocols[i])
+              if (i !== slugs.length - 1) onProtocol(toolProtocols[i])
             }}
           />
           <article id='guide' className='article'>
@@ -314,8 +322,21 @@ export function ToolGuides({
             </ol>
             {block}
             <p className='note'>{note}</p>
+            {tool !== slugs.length - 1 && protocol !== toolProtocols[tool] && (
+              <p role='status'>
+                {t(
+                  'This guide uses {{protocol}}. Check the model before switching.',
+                  { protocol: protocols[toolProtocols[tool]] }
+                )}
+              </p>
+            )}
             <div className='row'>
-              <a href='#test' onClick={() => onProtocol(toolProtocols[tool])}>
+              <a
+                href='#test'
+                onClick={() => {
+                  if (tool !== slugs.length - 1) onProtocol(toolProtocols[tool])
+                }}
+              >
                 {t('Set the URL and model, then copy the test code')} ↓
               </a>
               <a className='small' href={`/?tool=${slugs[tool]}#tools`}>

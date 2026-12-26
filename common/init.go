@@ -33,7 +33,7 @@ func InitEnv() {
 	flag.Parse()
 
 	envVersion := os.Getenv("VERSION")
-	if envVersion != "" {
+	if envVersion != "" && !IsLightingBuild() {
 		Version = envVersion
 	}
 

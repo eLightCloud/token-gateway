@@ -35,10 +35,12 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { StaticDataTable } from '@/components/data-table'
-import { sideDrawerContentClassName } from '@/components/drawer-layout'
+import {
+  sideDrawerContentClassName,
+  sideDrawerHeaderClassName,
+} from '@/components/drawer-layout'
 import { ErrorState } from '@/components/error-state'
 import { GroupBadge } from '@/components/group-badge'
-import { PublicLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import {
   Sheet,
@@ -56,6 +58,7 @@ import {
   formatUptimePct,
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
+import { CatalogLayout } from '@/features/pricing/components/catalog-layout'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -65,6 +68,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import { useCanViewModelPerformance } from '../hooks/use-can-view-model-performance'
+import { useCatalogPrices } from '../hooks/use-catalog-prices'
 import { useModelCatalog } from '../hooks/use-model-catalog'
 import type { ParsedTaskTier, ParsedTier } from '../lib/billing-expr'
 import { formatBillingCondition } from '../lib/billing-expression/condition-display'
@@ -108,6 +112,7 @@ import type {
   PricingModel,
   TokenUnit,
 } from '../types'
+import { CatalogDetail } from './catalog-detail'
 import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelDetailsApi } from './model-details-api'
@@ -1631,19 +1636,30 @@ export function ModelDetailsDrawer(props: ModelDetailsDrawerProps) {
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side='right'
-        className={sideDrawerContentClassName(
-          'sm:max-w-2xl lg:max-w-3xl xl:max-w-4xl 2xl:max-w-5xl'
-        )}
+        className={sideDrawerContentClassName('catalog-drawer sm:max-w-2xl')}
       >
-        <SheetHeader className='sr-only'>
-          <SheetTitle>{props.model.model_name}</SheetTitle>
-          <SheetDescription>{t('Model details')}</SheetDescription>
+        <SheetHeader className={sideDrawerHeaderClassName()}>
+          <SheetTitle>{t('Model details')}</SheetTitle>
+          <SheetDescription className='sr-only'>
+            {props.model.model_name}
+          </SheetDescription>
         </SheetHeader>
-        <div className='flex-1 overflow-y-auto px-4 pt-11 pb-5 sm:px-6 sm:pt-12 sm:pb-6'>
+        <div className='flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6'>
           <ModelDetailsContent {...contentProps} />
         </div>
       </SheetContent>
     </Sheet>
+  )
+}
+
+export function CatalogDrawer(
+  props: React.ComponentProps<typeof CatalogDetail>
+) {
+  return (
+    <CatalogDetail {...props}>
+      <ModelBackendSignalsSection model={props.model} />
+      <ModelBackendQuickStats model={props.model} />
+    </CatalogDetail>
   )
 }
 
@@ -1653,18 +1669,8 @@ export function ModelDetails() {
   const search = useSearch({ from: '/pricing/$modelId/' })
   const navigate = useNavigate()
 
-  const {
-    models,
-    groupRatio,
-    usableGroup,
-    endpointMap,
-    autoGroups,
-    isLoading,
-    error,
-    refetch,
-    priceRate,
-    usdExchangeRate,
-  } = useModelCatalog()
+  const prices = useCatalogPrices()
+  const { models, endpointMap, isLoading, error, refetch } = useModelCatalog()
 
   const tokenUnit: TokenUnit =
     search.tokenUnit === 'K' ? 'K' : DEFAULT_TOKEN_UNIT
@@ -1680,7 +1686,7 @@ export function ModelDetails() {
 
   if (isLoading) {
     return (
-      <PublicLayout>
+      <CatalogLayout detail>
         <div className='mx-auto max-w-5xl px-4 sm:px-6'>
           <Skeleton className='mb-4 h-5 w-16' />
           <div className='space-y-2'>
@@ -1699,24 +1705,24 @@ export function ModelDetails() {
             ))}
           </div>
         </div>
-      </PublicLayout>
+      </CatalogLayout>
     )
   }
 
   if (!model && error) {
     return (
-      <PublicLayout>
+      <CatalogLayout detail>
         <ErrorState
           title={t('Failed to load models')}
           onRetry={() => void refetch()}
         />
-      </PublicLayout>
+      </CatalogLayout>
     )
   }
 
   if (!model) {
     return (
-      <PublicLayout>
+      <CatalogLayout detail>
         <div className='mx-auto max-w-2xl px-4 text-center sm:px-6'>
           <h2 className='mb-1 text-base font-semibold'>
             {t('Model not found')}
@@ -1728,12 +1734,12 @@ export function ModelDetails() {
             {t('Back to Models')}
           </Button>
         </div>
-      </PublicLayout>
+      </CatalogLayout>
     )
   }
 
   return (
-    <PublicLayout>
+    <CatalogLayout detail>
       <div className='mx-auto max-w-5xl px-4 sm:px-6'>
         <Button
           variant='ghost'
@@ -1745,23 +1751,16 @@ export function ModelDetails() {
           {t('Back')}
         </Button>
 
-        <ModelDetailsContent
+        <CatalogDrawer
+          key={model.model_name}
           model={model}
-          groupRatio={groupRatio || {}}
-          usableGroup={usableGroup || {}}
-          autoGroups={autoGroups || []}
-          priceRate={priceRate ?? 1}
-          usdExchangeRate={usdExchangeRate ?? 1}
+          endpointMap={endpointMap}
           tokenUnit={tokenUnit}
-          showRechargePrice={search.rechargePrice ?? false}
-          endpointMap={
-            (endpointMap as Record<
-              string,
-              { path?: string; method?: string }
-            >) || {}
-          }
+          prices={prices}
+          initialTab={search.tab}
+          initialEndpoint={search.endpointType}
         />
       </div>
-    </PublicLayout>
+    </CatalogLayout>
   )
 }

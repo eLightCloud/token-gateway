@@ -936,7 +936,7 @@ func TestFailureReportTaskProtocolObservation(t *testing.T) {
 			engine.ServeHTTP(recorder, request)
 			require.Equal(t, http.StatusOK, recorder.Code)
 			require.Contains(t, recorder.Body.String(), `"status":"`+tc.wireStatus+`"`)
-			id := recorder.Header().Get(common.RequestIdKey)
+			id := recorder.Header().Get(common.LightingRequestIDHeader)
 			if tc.cancelled {
 				cancelledIDs = append(cancelledIDs, id)
 				return

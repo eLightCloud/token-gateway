@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { getUserAgreement } from './api'
+import { userAgreementText } from './default-documents'
 import { LegalDocument } from './legal-document'
 
 export function UserAgreement() {
@@ -28,9 +29,7 @@ export function UserAgreement() {
       title={t('User Agreement')}
       queryKey='user-agreement'
       fetchDocument={getUserAgreement}
-      emptyMessage={t(
-        'The administrator has not configured a user agreement yet.'
-      )}
+      defaultContent={userAgreementText(t)}
     />
   )
 }

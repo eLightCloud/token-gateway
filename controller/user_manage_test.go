@@ -501,7 +501,7 @@ func TestManageUserQuotaMiddlewareKeepsOneOperationPerRequest(t *testing.T) {
 		router.ServeHTTP(recorder, request)
 		assert.Equal(t, http.StatusOK, recorder.Code)
 		assert.Contains(t, recorder.Body.String(), fmt.Sprintf(`"success":%t`, tc.success))
-		requestID := recorder.Header().Get(common.RequestIdKey)
+		requestID := recorder.Header().Get(common.LightingRequestIDHeader)
 		require.NotEmpty(t, requestID)
 		var audits []model.AuditLog
 		require.NoError(t, model.LOG_DB.Where("request_id = ?", requestID).Find(&audits).Error)

@@ -72,6 +72,49 @@ func TestChannelBillHTTPDispatchRecordsObservedAttempts(t *testing.T) {
 	assert.Equal(t, "upstream_error", recorded[0].Outcome)
 	assert.Equal(t, "wire-attempt", recorded[0].Upstream)
 
+	for _, tc := range []struct {
+		name                     string
+		oneAPI, standard, amazon []string
+		want                     string
+	}{
+		{"three competing IDs", []string{"one", "other"}, []string{"standard"}, []string{"aws"}, "one"},
+		{"empty OneAPI falls back to standard", []string{""}, []string{"standard"}, []string{"aws"}, "standard"},
+		{"later OneAPI value wins", []string{"", "one"}, []string{"standard"}, []string{"aws"}, "one"},
+		{"invalid OneAPI and repeated standard", []string{strings.Repeat("x", 129)}, []string{"", "standard"}, []string{"aws"}, "standard"},
+		{"invalid and empty IDs fall back to Amazon", []string{"\xff"}, []string{""}, []string{"", "aws"}, "aws"},
+		{"empty retry clears previous ID", []string{""}, []string{""}, []string{""}, ""},
+		{"missing retry IDs clear previous ID", nil, nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := make(http.Header)
+			for _, value := range tc.oneAPI {
+				headers.Add("x-OnEaPi-ReQuEsT-iD", value)
+			}
+			for _, value := range tc.standard {
+				headers.Add("X-Request-ID", value)
+			}
+			for _, value := range tc.amazon {
+				headers.Add("X-Amzn-RequestId", value)
+			}
+			client, ctx := newClient(channelBillFixtureClient(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: http.NoBody}, nil
+			}))
+			ctx.Set(common.UpstreamRequestIdKey, "previous-attempt")
+			resp, err := client.Do(request)
+			require.NoError(t, err)
+			attempts, _ := ctx.Get(channelBillTestDispatch)
+			require.IsType(t, []model.ChannelBillAttempt{}, attempts)
+			records := attempts.([]model.ChannelBillAttempt)
+			require.Len(t, records, 1)
+			assert.Equal(t, tc.want, records[0].Upstream)
+			assert.Equal(t, tc.want, ctx.GetString(common.UpstreamRequestIdKey))
+
+			IOCopyBytesGracefully(ctx, resp, []byte("{}"))
+			assert.Equal(t, tc.want, ctx.GetString(common.UpstreamRequestIdKey))
+			assert.Nil(t, ctx.Writer.Header().Values("X-Oneapi-Request-Id"))
+		})
+	}
+
 	t.Run("paused snapshots still retain failed diagnostics", func(t *testing.T) {
 		const option = operation_setting.ChannelBillSnapshotOptionKey
 		common.OptionMapRWMutex.Lock()

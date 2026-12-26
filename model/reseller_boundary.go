@@ -37,7 +37,11 @@ func GuardResellerProfile(current, changed *User, password bool) error {
 
 // Dashboard access is scoped separately from relay admission and API-key use.
 func ResellerDashboardAllowed(userID int, path string) error {
-	kind, err := ResellerUserKind(DB, userID)
+	return ResellerDashboardAllowedWithDB(DB, userID, path)
+}
+
+func ResellerDashboardAllowedWithDB(db *gorm.DB, userID int, path string) error {
+	kind, err := ResellerUserKind(db, userID)
 	if err != nil {
 		return err
 	}
@@ -47,7 +51,7 @@ func ResellerDashboardAllowed(userID int, path string) error {
 	if kind == "" {
 		return nil
 	}
-	identity, err := GetResellerIdentity(DB, userID)
+	identity, err := GetResellerIdentity(db, userID)
 	if err != nil {
 		return err
 	}
@@ -65,11 +69,11 @@ func ResellerDashboardAllowed(userID int, path string) error {
 	}
 	if kind == "agent" {
 		var user User
-		if err := DB.First(&user, userID).Error; err != nil {
+		if err := db.First(&user, userID).Error; err != nil {
 			return err
 		}
 		var account ResellerAccount
-		if err := DB.First(&account, "user_id = ?", userID).Error; err != nil {
+		if err := db.First(&account, "user_id = ?", userID).Error; err != nil {
 			return err
 		}
 		if !account.Enabled || user.Status != common.UserStatusEnabled {

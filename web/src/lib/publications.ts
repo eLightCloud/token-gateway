@@ -1,3 +1,5 @@
+import type { PublicationCopy } from './platform-news'
+
 export const categories = [
   'product',
   'model',
@@ -5,7 +7,8 @@ export const categories = [
   'maintenance',
 ] as const
 
-export type Publication = {
+export type Publication = PublicationCopy & {
+  standalone?: boolean
   id?: number | string
   content?: string
   extra?: string
@@ -24,7 +27,7 @@ export type Publication = {
 }
 
 export function safePublicUrl(value?: string) {
-  if (!value || /[\s\\]/.test(value)) return ''
+  if (typeof value !== 'string' || !value || /[\s\\]/.test(value)) return ''
   if (/^\/(?!\/)/.test(value)) return value
   if (!value.startsWith('https://')) return ''
   try {
@@ -44,7 +47,13 @@ export function activePublications(
   }
   return status.announcements.filter(
     (item: Publication) =>
-      item?.content &&
+      typeof item?.content === 'string' &&
+      item.content.trim() &&
+      !item.standalone &&
+      (!item.category || categories.includes(item.category)) &&
+      [item.title, item.extra, item.summary, item.action, item.link].every(
+        (value) => value == null || typeof value === 'string'
+      ) &&
       (!item.publishDate || new Date(item.publishDate).getTime() <= now) &&
       (!item.expiresAt || now < Date.parse(item.expiresAt))
   )

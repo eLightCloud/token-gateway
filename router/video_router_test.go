@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -19,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestVideoSubmissionUpstreamErrors(t *testing.T) {
@@ -126,7 +129,7 @@ func TestVideoSubmissionUpstreamErrors(t *testing.T) {
 				}
 				assert.Equal(t, wantCode, code)
 				assert.Contains(t, strings.ToLower(message), "upstream video service")
-				requestID := recorder.Header().Get(common.RequestIdKey)
+				requestID := recorder.Header().Get(common.LightingRequestIDHeader)
 				require.NotEmpty(t, requestID)
 				assert.Contains(t, message, requestID)
 				filter := model.LogFilter{Type: model.LogTypeError, RequestId: requestID}
@@ -268,13 +271,133 @@ func TestVideoSubmissionUpstreamErrors(t *testing.T) {
 				assert.NotContains(t, recorder.Body.String(), "SQLSTATE")
 				assert.NotContains(t, recorder.Body.String(), "vendor-private")
 				if tc.httpStatus == http.StatusInternalServerError {
-					requestID := recorder.Header().Get(common.RequestIdKey)
+					requestID := recorder.Header().Get(common.LightingRequestIDHeader)
 					require.NotEmpty(t, requestID)
 					assert.Contains(t, response.Base.Message, requestID)
 				}
 			})
 		}
 	})
+}
+
+func TestGetOpenAIVideoRouteContinuesLegacySubmission(t *testing.T) {
+	const videoModel = "doubao-seedance-2-0-260128"
+	h := newRelayHarness(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SeedanceEnhanceConfig{}))
+	prices := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+videoModel+`":0.01}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(prices)) })
+	ch := h.newChannel(constant.ChannelTypeDoubaoVideo, "test-video-key")
+	ch.Models = videoModel
+	h.install(t, ch)
+	h.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"vendor-video-job"}`)
+	}
+
+	// Reproduce the pre-switch request ID contract on submission only.
+	legacy := gin.New()
+	legacy.Use(func(c *gin.Context) {
+		const key = "X-Oneapi-Request-Id"
+		id := common.NewRequestId()
+		c.Set(key, id)
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), key, id))
+		c.Header(key, id)
+		c.Next()
+	})
+	SetVideoRouter(legacy)
+	SetTaskPluginProtocolRouter(legacy)
+	var initial model.User
+	require.NoError(t, model.DB.First(&initial, h.userID).Error)
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"`+videoModel+`","prompt":"Lighthouse at dawn"}`))
+	req.Header.Set("Authorization", "Bearer "+relayTestToken)
+	req.Header.Set("Content-Type", "application/json")
+	receipt := httptest.NewRecorder()
+	legacy.ServeHTTP(receipt, req)
+	h.waitIdle(t)
+	require.Equal(t, http.StatusOK, receipt.Code, receipt.Body.String())
+	require.Len(t, h.upstream.captured(), 1)
+	originalID := receipt.Header().Get("X-Oneapi-Request-Id")
+	taskID := gjson.Get(receipt.Body.String(), "id").String()
+	require.NotEmpty(t, originalID)
+	require.NotEmpty(t, taskID)
+	require.NotEqual(t, "vendor-video-job", taskID)
+	var paid model.Log
+	require.NoError(t, model.LOG_DB.First(&paid, "type = ? AND request_id = ?", model.LogTypeConsume, originalID).Error)
+	require.Positive(t, paid.Quota)
+	var before model.User
+	require.NoError(t, model.DB.First(&before, h.userID).Error)
+	require.Equal(t, int64(paid.Quota), initial.Quota-before.Quota)
+
+	// Reopen the same isolated SQLite file before serving the new routes.
+	db, err := model.DB.DB()
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	require.NoError(t, model.InitDB())
+	model.LOG_DB = model.DB
+	model.InitChannelCache()
+	current := gin.New()
+	current.Use(middleware.RequestId())
+	SetVideoRouter(current)
+	SetTaskRouter(current)
+	SetTaskPluginProtocolRouter(current)
+	current.GET("/api/log/self", func(c *gin.Context) {
+		c.Set("id", h.userID)
+		c.Set("role", common.RoleCommonUser)
+		controller.GetUserLogs(c)
+	})
+	seen := map[string]bool{originalID: true}
+	get := func(path string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		rec := httptest.NewRecorder()
+		current.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		id := rec.Header().Get("X-Lighting-Request-Id")
+		require.NotEmpty(t, id)
+		assert.False(t, seen[id], "reused request ID on %s", path)
+		seen[id] = true
+		assert.Nil(t, rec.Header().Values("X-Oneapi-Request-Id"))
+		return rec.Body.String()
+	}
+	path := "/v1/videos/" + taskID
+	queued := get(path)
+	require.Equal(t, taskID, gjson.Get(queued, "id").String())
+	require.Equal(t, "queued", gjson.Get(queued, "status").String())
+	assert.Equal(t, taskID, gjson.Get(get("/v1/video/generations/"+taskID), "data.task_id").String())
+	assert.Equal(t, taskID, gjson.Get(get("/v1/tasks/"+taskID), "task_id").String())
+	history := get("/api/log/self?request_id=" + originalID)
+	assert.Equal(t, originalID, gjson.Get(history, "data.items.0.request_id").String())
+	unrelated := get("/api/log/self?request_id=" + common.NewRequestId())
+	assert.True(t, gjson.Get(unrelated, "success").Bool(), unrelated)
+	assert.Empty(t, gjson.Get(unrelated, "data.items").Array())
+
+	// Simulate the poller finishing this same task.
+	var task model.Task
+	require.NoError(t, model.DB.First(&task, "task_id = ?", taskID).Error)
+	task.Status = model.TaskStatusSuccess
+	task.Progress = "100%"
+	task.PrivateData.ResultURL = "data:video/mp4;base64,ZGF0YQ=="
+	require.NoError(t, model.DB.Save(&task).Error)
+	completed := get(path)
+	assert.Equal(t, taskID, gjson.Get(completed, "id").String())
+	assert.Equal(t, "completed", gjson.Get(completed, "status").String())
+	assert.Equal(t, "data", get(path+"/content"))
+	h.waitIdle(t)
+	assert.Len(t, h.upstream.captured(), 1)
+	var after model.User
+	require.NoError(t, model.DB.First(&after, h.userID).Error)
+	assert.Equal(t, before.Quota, after.Quota)
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Task{}).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
+	var charges []model.Log
+	require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Find(&charges).Error)
+	require.Len(t, charges, 1)
+	assert.Equal(t, paid.Id, charges[0].Id)
+	assert.Equal(t, originalID, charges[0].RequestId)
+	assert.Equal(t, paid.Quota, charges[0].Quota)
 }
 
 func TestGetOpenAIVideoRouteRendersJimengTask(t *testing.T) {
@@ -358,8 +481,33 @@ func TestGetOpenAIVideoRouteRendersJimengTask(t *testing.T) {
 	require.NoError(t, database.Create(task).Error)
 
 	engine := gin.New()
+	engine.Use(middleware.RequestId())
 	SetVideoRouter(engine)
 	SetTaskPluginProtocolRouter(engine)
+	t.Run("continue a submitted video by public task ID", func(t *testing.T) {
+		pending := *task
+		pending.ID = 0
+		pending.TaskID = "task_before_switch"
+		pending.Status = model.TaskStatusSubmitted
+		pending.Progress = "0%"
+		pending.PrivateData.ResultURL = ""
+		pending.SetData(map[string]any{"code": 10000, "data": map[string]any{"status": "queued"}})
+		require.NoError(t, database.Create(&pending).Error)
+		req := httptest.NewRequest(http.MethodGet, "/v1/videos/"+pending.TaskID, nil)
+		req.Header.Set("Authorization", "Bearer sk-jimengfetch")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var result struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &result))
+		assert.Equal(t, pending.TaskID, result.ID)
+		assert.Equal(t, "queued", result.Status)
+		assert.NotEmpty(t, rec.Header().Get("X-Lighting-Request-Id"))
+		assert.Empty(t, rec.Header().Get("X-Oneapi-Request-Id"))
+	})
 	request := httptest.NewRequest(http.MethodGet, "/v1/videos/task_jimeng_public", nil)
 	request.Header.Set("Authorization", "Bearer sk-jimengfetch")
 	recorder := httptest.NewRecorder()

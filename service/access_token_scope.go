@@ -53,6 +53,15 @@ func accessTokenEdit(description string) authz.ActionDefinition {
 // Casbin permission. Casbin resources come from authz.Catalog() at runtime and
 // must never be duplicated here.
 var accessTokenStaticResources = []AccessTokenResource{
+	{Resource: "balance", LabelKey: "Personal balance", group: AccessTokenGroupPersonal, minRole: common.RoleCommonUser, Actions: []authz.ActionDefinition{
+		accessTokenView("Read your current wallet balance in USD."),
+	}},
+	{Resource: "billing_summary", LabelKey: "Personal consumption summary", group: AccessTokenGroupPersonal, minRole: common.RoleCommonUser, Actions: []authz.ActionDefinition{
+		accessTokenView("Read your daily confirmed consumption total."),
+	}},
+	{Resource: "organization_billing_summary", LabelKey: "Organization consumption summary", group: AccessTokenGroupPersonal, minRole: common.RoleCommonUser, Actions: []authz.ActionDefinition{
+		accessTokenView("Read the daily consumption total for your current organization."),
+	}},
 	{Resource: "profile", LabelKey: "Profile", group: AccessTokenGroupPersonal, minRole: common.RoleCommonUser, Actions: []authz.ActionDefinition{
 		accessTokenView("View your profile, groups, and available models."),
 		accessTokenEdit("Change your display name and personal settings."),
@@ -127,6 +136,14 @@ func AccessTokenCatalog(userID, role int) []AccessTokenCatalogGroup {
 	for _, resource := range accessTokenStaticResources {
 		if role < resource.minRole {
 			continue
+		}
+		if resource.Resource == "organization_billing_summary" {
+			if role >= common.RoleAdminUser {
+				continue
+			}
+			if _, err := model.OrganizationSummaryBinding(model.DB, userID); err != nil {
+				continue
+			}
 		}
 		resource.Actions = slices.Clone(resource.Actions)
 		resources[resource.group] = append(resources[resource.group], resource)

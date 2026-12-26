@@ -77,6 +77,7 @@ export const channelSchema = z.object({
   created_time: z.number(),
   test_time: z.number(),
   response_time: z.number(), // in milliseconds
+  supply: z.object({ supplier: z.string(), address: z.string() }).optional(),
   base_url: z.string().nullish(),
   other: z.string().default(''),
   balance: z.number().default(0), // in USD
@@ -340,6 +341,7 @@ export interface GetChannelsParams {
 }
 
 export interface SearchChannelsParams {
+  supplier?: string
   keyword?: string
   group?: string
   model?: string

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { getPrivacyPolicy } from './api'
+import { privacyPolicyText } from './default-documents'
 import { LegalDocument } from './legal-document'
 
 export function PrivacyPolicy() {
@@ -28,9 +29,7 @@ export function PrivacyPolicy() {
       title={t('Privacy Policy')}
       queryKey='privacy-policy'
       fetchDocument={getPrivacyPolicy}
-      emptyMessage={t(
-        'The administrator has not configured a privacy policy yet.'
-      )}
+      defaultContent={privacyPolicyText(t)}
     />
   )
 }

@@ -199,11 +199,31 @@ func TestTaskPluginDeleteBusinessLifecycle(t *testing.T) {
 }
 
 func TestTaskDeliveryGapDoesNotAlterModelArkBody(t *testing.T) {
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	task := &model.Task{UsagePending: true, PrivateData: model.TaskPrivateData{PluginState: []byte(`{"delivery":{"status":"unavailable","code":"upstream_url_requires_access_contract"}}`)}}
-	applyTaskDeliveryHeaders(c, []*model.Task{task})
-	assert.Equal(t, "pending", recorder.Header().Get("X-NewAPI-Usage-Reconciliation"))
-	assert.Equal(t, "unavailable", recorder.Header().Get("X-NewAPI-Media-Delivery"))
-	assert.Empty(t, recorder.Body.String())
+	gap := model.TaskPrivateData{PluginState: []byte(`{"delivery":{"status":"unavailable","code":"upstream_url_requires_access_contract"}}`)}
+	discarded := gap
+	discarded.ResultDiscarded = true
+	for _, tc := range []struct {
+		name                 string
+		tasks                []*model.Task
+		wantUsage, wantMedia []string
+	}{
+		{"normal", []*model.Task{{}}, nil, nil},
+		{"usage only", []*model.Task{{UsagePending: true}}, []string{"pending"}, nil},
+		{"media only", []*model.Task{{PrivateData: gap}}, nil, []string{"unavailable"}},
+		{"both on one task", []*model.Task{{UsagePending: true, PrivateData: gap}}, []string{"pending"}, []string{"unavailable"}},
+		{"split across tasks", []*model.Task{{UsagePending: true}, {PrivateData: gap}}, []string{"pending"}, []string{"unavailable"}},
+		{"discarded", []*model.Task{{UsagePending: true, PrivateData: discarded}}, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			applyTaskDeliveryHeaders(c, tc.tasks)
+			header := recorder.Header()
+			assert.Equal(t, tc.wantUsage, header.Values("X-Lighting-Usage-Reconciliation"))
+			assert.Equal(t, tc.wantMedia, header.Values("X-Lighting-Media-Delivery"))
+			assert.Nil(t, header.Values("X-NewAPI-Usage-Reconciliation"))
+			assert.Nil(t, header.Values("X-NewAPI-Media-Delivery"))
+			assert.Empty(t, recorder.Body.String())
+		})
+	}
 }

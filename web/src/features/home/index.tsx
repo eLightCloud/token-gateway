@@ -20,7 +20,6 @@ import { useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
-import { Brand } from '@/components/lighting/brand'
 import { RichContent } from '@/components/rich-content'
 import { useTheme } from '@/context/theme-provider'
 import { DEFAULT_FAVICON } from '@/lib/constants'
@@ -30,7 +29,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { HomeFooter } from './components'
 import { EnterpriseHome } from './components/enterprise-home'
-import { HomeNavigation } from './components/home-navigation'
+import { PortalLayout } from './components/portal-layout'
 import { useHomePageContent } from './hooks'
 
 export function Home() {
@@ -138,18 +137,7 @@ export function Home() {
   }
 
   return (
-    <PublicLayout
-      showMainContainer={false}
-      className='pt-0'
-      navContent={<HomeNavigation />}
-      headerProps={{
-        variant: 'reference',
-        logo: <Brand name='Lighting' />,
-        siteName: '',
-        className: 'portal-header',
-        showMobileMenu: false,
-      }}
-    >
+    <PortalLayout>
       <a className='home-skip-link' href='#main'>
         {t('Skip to main content')}
       </a>
@@ -157,6 +145,6 @@ export function Home() {
         <EnterpriseHome isAuthenticated={isAuthenticated} />
       </main>
       <HomeFooter />
-    </PublicLayout>
+    </PortalLayout>
   )
 }

@@ -11,7 +11,7 @@ import (
 )
 
 func allowResellerDashboard(c *gin.Context, userID int) bool {
-	err := model.ResellerDashboardAllowed(userID, c.Request.URL.Path)
+	err := model.ResellerDashboardAllowedWithDB(model.DB.WithContext(c.Request.Context()), userID, c.Request.URL.Path)
 	if err == nil {
 		return true
 	}

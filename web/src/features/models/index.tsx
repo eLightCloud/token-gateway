@@ -37,6 +37,7 @@ import { ModelsPrimaryButtons } from './components/models-primary-buttons'
 import { ModelsProvider, useModels } from './components/models-provider'
 import { ModelsTable } from './components/models-table'
 import { VendorsTable } from './components/vendors-table'
+import { DirectoryPage } from './directory/page'
 import { useModelDeploymentSettings } from './hooks/use-model-deployment-settings'
 import { deploymentsQueryKeys } from './lib'
 import {
@@ -187,6 +188,8 @@ function DeploymentsSection() {
 }
 
 export function Models() {
+  const { section } = route.useParams()
+  if (section !== 'deployments') return <DirectoryPage />
   return (
     <ModelsProvider>
       <ModelsContent />

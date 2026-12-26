@@ -1,34 +1,24 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
 import { expect, test, vi } from 'vitest'
 
+import { VisibilitySettings } from '@/features/models/directory/model-editor'
 import { api } from '@/lib/api'
 
-import { SettingsPageProvider } from '../../components/settings-page-context'
-import { SystemBehaviorSection } from '../system-behavior-section'
-
 function Fixture() {
-  const [actions, setActions] = useState<HTMLDivElement | null>(null)
   return (
-    <>
-      <div ref={setActions} />
-      <SettingsPageProvider actionsContainer={actions}>
-        <SystemBehaviorSection
-          defaultValues={{
-            DefaultCollapseSidebar: false,
-            DemoSiteEnabled: false,
-            SelfUseModeEnabled: false,
-            domesticModelsOnly: true,
-            discountedModelsOnly: true,
-          }}
-        />
-      </SettingsPageProvider>
-    </>
+    <VisibilitySettings
+      root
+      close={() => {}}
+      data={{
+        visibility: { domestic_only: true, discounted_only: true },
+        catalog: { channels: [], models: {}, manufacturers: [] },
+        supply: { bindings: {}, suppliers: [], revision: '' },
+      }}
+    />
   )
 }
-
 test.each([
   [
     'Show domestic models only',

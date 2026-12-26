@@ -53,6 +53,11 @@ export default defineConfig(({ envMode }) => {
       },
     },
     source: {
+      define: {
+        'import.meta.env.VITE_REACT_APP_VERSION': JSON.stringify(
+          process.env.VITE_REACT_APP_VERSION ?? ''
+        ),
+      },
       entry: {
         index: './src/main.tsx',
       },
@@ -95,6 +100,9 @@ export default defineConfig(({ envMode }) => {
             // Dev: avoid per-route async chunks (reduces white flash on navigation + faster HMR feedback).
             // Prod: keep route-based code splitting.
             autoCodeSplitting: isProd,
+            // Route tests live in __tests__/ under src/routes/ (see web/AGENTS.md 3.14); exclude them from route generation.
+            // Note: the pattern is matched against each entry's name only, not its full path.
+            routeFileIgnorePattern: '__tests__',
           }),
         ],
       },

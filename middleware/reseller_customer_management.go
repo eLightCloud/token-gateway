@@ -24,7 +24,7 @@ func allowAgentDashboardAccount(c *gin.Context, userID int, activation string) b
 		return false
 	}
 	var account model.ResellerAccount
-	err := model.DB.First(&account, "user_id = ?", userID).Error
+	err := model.DB.WithContext(c.Request.Context()).First(&account, "user_id = ?", userID).Error
 	if customerManagement && err != nil {
 		abortWithWebMessage(c, http.StatusServiceUnavailable, "RESELLER_PERSISTENCE_UNAVAILABLE", common.NewMessage("Database error, please contact the administrator"))
 		return false

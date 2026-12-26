@@ -31,6 +31,15 @@ const portalStyles = readFileSync(
 )
 
 describe('Lighting homepage style entry', () => {
+  test('the gateway address wraps next to its copy button on small screens', () => {
+    const css = readFileSync(resolve('src/styles/lighting/gateway.css'), 'utf8')
+    assert.match(
+      css,
+      /\.base-url\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) auto/
+    )
+    assert.match(css, /\.base-url b\s*\{[^}]*grid-column:\s*1 \/ -1/)
+  })
+
   test('loads local styles after the upstream global stylesheet', () => {
     const upstreamIndex = mainSource.indexOf("import './styles/index.css'")
     const localIndex = mainSource.indexOf("import './styles/local.css'")
@@ -63,6 +72,30 @@ describe('Lighting homepage style entry', () => {
     )
   })
 
+  test('loads focused announcement polish with readable type and touch-friendly controls', () => {
+    assert.match(
+      localStyles,
+      /@import ['"]\.\/lighting\/announcements\.css['"];/
+    )
+    assert.ok(
+      localStyles.indexOf('announcements.css') >
+        localStyles.indexOf('portal-redesign.css')
+    )
+
+    const announcementStyles = readFileSync(
+      resolve('src/styles/lighting/announcements.css'),
+      'utf8'
+    )
+    assert.match(
+      announcementStyles,
+      /\.announcement-detail-body\s*\{[^}]*line-height:\s*1\.9/s
+    )
+    assert.match(
+      announcementStyles,
+      /\.portal-notifications \[data-slot='tabs-trigger'\]\s*\{[^}]*min-height:\s*44px/s
+    )
+  })
+
   test('keeps mobile layouts and reduced-motion fallbacks for all redesigned surfaces', () => {
     for (const selector of [
       '.portal-home .home-hero-layout',
@@ -74,4 +107,18 @@ describe('Lighting homepage style entry', () => {
       assert.ok(portalStyles.includes(selector), `missing ${selector}`)
     }
   })
+})
+
+test('narrow screens keep the account controls and sign-in fields without the desktop illustration', () => {
+  const css = readFileSync(resolve('src/styles/lighting/visitor.css'), 'utf8')
+  assert.match(localStyles, /lighting\/visitor\.css/)
+  assert.match(
+    css,
+    /@media \(max-width: 850px\)[\s\S]*?\.login-showcase\s*\{\s*display: none/
+  )
+  assert.match(
+    css,
+    /@media \(max-width: 767px\)[\s\S]*?div\.bulletin-feed\s*\{\s*width: 100%/
+  )
+  assert.match(css, /\.bulletin-feed[^{]*\{[^}]*max-height: min\(78dvh/)
 })

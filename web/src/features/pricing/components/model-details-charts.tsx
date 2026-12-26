@@ -95,6 +95,7 @@ function stripUptimePointSuffix(value: string): string {
 
 export function LatencyTrendChart(props: {
   series: LatencyTimePoint[]
+  showDate?: boolean
   className?: string
 }) {
   const { t } = useTranslation()
@@ -104,7 +105,10 @@ export function LatencyTrendChart(props: {
   const spec = useMemo(() => {
     if (props.series.length === 0) return null
     const data = props.series.map((point) => ({
-      time: formatHourLabel(point.timestamp),
+      time:
+        props.series.length > 24 || props.showDate
+          ? formatDayLabel(point.timestamp)
+          : formatHourLabel(point.timestamp),
       group: point.group,
       ttft: point.ttft_ms,
     }))
@@ -155,7 +159,7 @@ export function LatencyTrendChart(props: {
         },
       ],
     }
-  }, [gridColor, props.series, t, textColor])
+  }, [gridColor, props.showDate, props.series, t, textColor])
 
   if (props.series.length === 0) {
     return (
@@ -192,7 +196,8 @@ export function LatencyTrendChart(props: {
 // ---------------------------------------------------------------------------
 
 export function UptimeTrendChart(props: {
-  series: UptimeDayPoint[]
+  series: (Pick<UptimeDayPoint, 'date' | 'uptime_pct'> &
+    Partial<UptimeDayPoint>)[]
   className?: string
 }) {
   const { t } = useTranslation()
@@ -243,17 +248,25 @@ export function UptimeTrendChart(props: {
           },
           content: [
             {
-              key: t('Uptime'),
+              key:
+                props.series[0].incidents == null
+                  ? t('Success rate')
+                  : t('Uptime'),
               value: (d: { uptime: number }) => `${d.uptime.toFixed(2)}%`,
             },
-            {
-              key: t('Incidents'),
-              value: (d: { incidents: number }) => `${d.incidents}`,
-            },
-            {
-              key: t('Outage'),
-              value: (d: { outage: number }) => `${d.outage} ${t('minutes')}`,
-            },
+            ...(props.series[0].incidents == null
+              ? []
+              : [
+                  {
+                    key: t('Incidents'),
+                    value: (d: { incidents: number }) => `${d.incidents}`,
+                  },
+                  {
+                    key: t('Outage'),
+                    value: (d: { outage: number }) =>
+                      `${d.outage} ${t('minutes')}`,
+                  },
+                ]),
           ],
         },
       },

@@ -16,14 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
-import { useState, useMemo } from 'react'
+import { queryOptions, useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 
 import { getNotice } from '@/lib/api'
-import { activePublications, getAnnouncementKey } from '@/lib/publications'
+import { noticeFeed, unreadPublication } from '@/lib/platform-news'
+import { activePublications } from '@/lib/publications'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { statusQueryOptions } from '@/lib/status-query'
 import { useNotificationStore } from '@/stores/notification-store'
+
+export const noticeQueryOptions = queryOptions({
+  queryKey: ['notice'],
+  queryFn: async () => requireServerSuccess(await getNotice()),
+  select: (response) =>
+    typeof response?.data === 'string' ? response.data.trim() : '',
+  staleTime: 60000,
+})
 
 /**
  * Hook to manage notifications (Notice + Announcements)
@@ -31,102 +40,42 @@ import { useNotificationStore } from '@/stores/notification-store'
  */
 export function useNotifications() {
   const [popoverOpen, setPopoverOpen] = useState(false)
-  const [activeTab, setActiveTab] = useState<'notice' | 'announcements'>(
-    'notice'
-  )
-
   // Fetch Notice from API
   const {
-    data: noticeResponse,
+    data: noticeContent = '',
     isLoading: noticeLoading,
-    refetch: refetchNotice,
+    isError: noticeError,
   } = useQuery({
-    queryKey: ['notice'],
-    queryFn: async () => requireServerSuccess(await getNotice()),
-    staleTime: 1000 * 60 * 5, // 5 minutes
+    ...noticeQueryOptions,
+    refetchInterval: 60000,
   })
 
   // Fetch Announcements from status
-  const { data: status, isLoading: statusLoading } = useQuery({
+  const {
+    data: status,
+    isLoading: statusLoading,
+    isError: statusError,
+  } = useQuery({
     ...statusQueryOptions,
     refetchInterval: 60000,
-    notifyOnChangeProps: ['data', 'dataUpdatedAt', 'isLoading'],
+    notifyOnChangeProps: ['data', 'dataUpdatedAt', 'isLoading', 'isError'],
   })
   const announcements = activePublications(status)
 
   // Notification store
-  const { lastReadNotice, markNoticeRead, readAnnouncementKeys } =
-    useNotificationStore()
+  const { lastReadNotice, readAnnouncementKeys } = useNotificationStore()
 
-  // Extract notice content
-  const noticeContent = noticeResponse?.success
-    ? (noticeResponse.data || '').trim()
-    : ''
-
-  // Calculate unread counts
-  const unreadCounts = useMemo(() => {
-    const noticeUnread =
-      noticeContent && noticeContent !== lastReadNotice ? 1 : 0
-
-    const announcementsUnread = announcements.filter((item) => {
-      const key = getAnnouncementKey(item)
-      return !readAnnouncementKeys.includes(key)
-    }).length
-
-    return {
-      notice: noticeUnread,
-      announcements: announcementsUnread,
-      total: noticeUnread + announcementsUnread,
-    }
-  }, [noticeContent, lastReadNotice, announcements, readAnnouncementKeys])
-
-  // Handle popover open
-  const handleOpenPopover = (tab?: 'notice' | 'announcements') => {
-    const nextTab =
-      tab ??
-      (unreadCounts.announcements && !unreadCounts.notice
-        ? 'announcements'
-        : activeTab)
-
-    if (nextTab === 'notice' && noticeContent) markNoticeRead(noticeContent)
-    setActiveTab(nextTab)
-    setPopoverOpen(true)
-  }
-
-  const handlePopoverOpenChange = (open: boolean) => {
-    if (open) {
-      handleOpenPopover()
-      return
-    }
-
-    setPopoverOpen(false)
-  }
-
-  const handleTabChange = (tab: 'notice' | 'announcements') => {
-    setActiveTab(tab)
-    if (tab === 'notice' && noticeContent) markNoticeRead(noticeContent)
-  }
-
+  const feed = noticeFeed(announcements, noticeContent)
+  const unreadCount = feed.filter((item) =>
+    unreadPublication(item, readAnnouncementKeys, lastReadNotice)
+  ).length
   return {
-    // Data
     notice: noticeContent,
     announcements,
-    loading: noticeLoading || statusLoading,
-
-    // Unread counts
-    unreadCount: unreadCounts.total,
-    unreadNoticeCount: unreadCounts.notice,
-    unreadAnnouncementsCount: unreadCounts.announcements,
-
-    // Popover state
+    unreadCount,
     popoverOpen,
-    setPopoverOpen: handlePopoverOpenChange,
-    activeTab,
-    setActiveTab: handleTabChange,
-
-    // Actions
-    openPopover: handleOpenPopover,
-    closePopover: () => setPopoverOpen(false),
-    refetchNotice,
+    setPopoverOpen,
+    loading: noticeLoading || statusLoading,
+    failed: noticeError || statusError,
   }
 }

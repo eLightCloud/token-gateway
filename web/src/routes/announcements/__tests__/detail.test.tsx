@@ -37,8 +37,16 @@ vi.mock('@/components/layout/components/public-header', () => ({
 }))
 vi.mock('@/components/announcements/announcement-detail-content', () => ({
   AnnouncementDetailContent: (props: {
-    announcement: { content?: string }
-  }) => <p>{props.announcement.content}</p>,
+    announcement: { summary?: string; content?: string }
+    showSummary?: boolean
+  }) => (
+    <>
+      {props.showSummary !== false && props.announcement.summary && (
+        <p>{props.announcement.summary}</p>
+      )}
+      <p>{props.announcement.content}</p>
+    </>
+  ),
   AnnouncementTypeBadge: () => <span>Announcement</span>,
 }))
 
@@ -93,6 +101,34 @@ test('an announcement status failure offers retry and does not claim expiration'
   ).not.toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByText('Service restored')).toBeVisible()
+})
+
+test('an announcement without a title uses its summary and omits redundant home navigation', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        announcements_enabled: true,
+        announcements: [
+          {
+            id: 42,
+            summary: 'GPT-5.6 API pricing update',
+            content: 'Input and output pricing has changed.',
+          },
+        ],
+      },
+    },
+  })
+  await renderAnnouncement()
+
+  expect(
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'GPT-5.6 API pricing update',
+    })
+  ).toBeVisible()
+  expect(screen.getAllByText('GPT-5.6 API pricing update')).toHaveLength(1)
+  expect(screen.queryByRole('link', { name: /Home/ })).not.toBeInTheDocument()
 })
 
 test('an expired announcement stays an unavailable state without retry', async () => {

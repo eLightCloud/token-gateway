@@ -20,13 +20,13 @@ import { ChevronDown, RotateCcw } from 'lucide-react'
 import { memo, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import { formatNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
@@ -37,6 +37,7 @@ import {
   getEndpointTypeLabels,
   getQuotaTypeLabels,
 } from '../constants'
+import { getBillingModeLabelKey } from '../lib/billing-mode'
 import { getCatalogEndpointTypes } from '../lib/catalog-endpoints'
 import { getModelQuotaType, parseTags } from '../lib/filters'
 import type { PricingModel, PricingVendor } from '../types'
@@ -113,7 +114,7 @@ function FilterChip(props: {
               : 'bg-muted text-muted-foreground'
           )}
         >
-          {props.option.suffix ?? props.option.count}
+          {props.option.suffix ?? formatNumber(props.option.count)}
         </span>
       )}
     </Button>
@@ -156,7 +157,7 @@ export const PricingSidebar = memo(function PricingSidebar(
     const vendors = new Map<string, number>()
     const tags = new Map<string, number>()
     const endpoints = new Map<string, number>()
-    const quotas = { token: 0, request: 0, task: 0 }
+    const quotas = { token: 0, request: 0, task: 0, dynamic: 0 }
     for (const model of props.models) {
       if (model.vendor_name) {
         vendors.set(
@@ -174,6 +175,7 @@ export const PricingSidebar = memo(function PricingSidebar(
       }
       const quotaType = getModelQuotaType(model)
       if (quotaType) quotas[quotaType]++
+      if (getBillingModeLabelKey(model) === 'Dynamic Pricing') quotas.dynamic++
     }
     return { vendors, tags, endpoints, quotas }
   }, [props.models])
@@ -191,7 +193,7 @@ export const PricingSidebar = memo(function PricingSidebar(
         value: vendor.name,
         label: vendor.name,
         count: counts.vendors.get(vendor.name) ?? 0,
-        icon: vendor.icon ? getLobeIcon(vendor.icon, 14) : undefined,
+        icon: vendor.icon ? getLobeIcon(vendor.icon, 20) : undefined,
       }))
       .filter((vendor) => vendor.count > 0),
   ]
@@ -213,6 +215,11 @@ export const PricingSidebar = memo(function PricingSidebar(
       value: QUOTA_TYPES.ALL,
       label: quotaTypeLabels[QUOTA_TYPES.ALL],
       count: props.models.length,
+    },
+    {
+      value: 'dynamic',
+      label: t('Dynamic Pricing'),
+      count: counts.quotas.dynamic,
     },
     {
       value: QUOTA_TYPES.TOKEN,
@@ -260,13 +267,15 @@ export const PricingSidebar = memo(function PricingSidebar(
   ]
 
   return (
-    <aside className={cn('bg-card rounded-xl border p-3', props.className)}>
+    <aside
+      className={cn(
+        'catalog-facets bg-card rounded-xl border p-3',
+        props.className
+      )}
+    >
       <div className='mb-2.5 flex items-center justify-between gap-2'>
         <div>
           <h2 className='text-foreground text-sm font-bold'>{t('Filter')}</h2>
-          <p className='text-muted-foreground mt-1 text-xs'>
-            {t('Refine models by provider, group, type, and tags.')}
-          </p>
         </div>
         <Button
           type='button'
@@ -281,30 +290,12 @@ export const PricingSidebar = memo(function PricingSidebar(
         </Button>
       </div>
 
-      {props.hasActiveFilters && (
-        <Badge variant='secondary' className='mb-3'>
-          {t('Filters active')}
-        </Badge>
-      )}
-
       <div className='space-y-1'>
         <FilterSection
-          title={t('Groups')}
-          value={props.groupFilter}
-          options={groupOptions}
-          onChange={props.onGroupChange}
-        />
-        <FilterSection
-          title={t('All Vendors')}
+          title={t('Vendor')}
           value={props.vendorFilter}
           options={vendorOptions}
           onChange={props.onVendorChange}
-        />
-        <FilterSection
-          title={t('Model Tags')}
-          value={props.tagFilter}
-          options={tagOptions}
-          onChange={props.onTagChange}
         />
         <FilterSection
           title={t('Pricing Type')}
@@ -312,11 +303,25 @@ export const PricingSidebar = memo(function PricingSidebar(
           options={quotaOptions}
           onChange={props.onQuotaTypeChange}
         />
+        {props.groups.length > 0 && (
+          <FilterSection
+            title={t('Groups')}
+            value={props.groupFilter}
+            options={groupOptions}
+            onChange={props.onGroupChange}
+          />
+        )}
         <FilterSection
           title={t('Endpoint Type')}
           value={props.endpointTypeFilter}
           options={endpointOptions}
           onChange={props.onEndpointTypeChange}
+        />
+        <FilterSection
+          title={t('Model Tags')}
+          value={props.tagFilter}
+          options={tagOptions}
+          onChange={props.onTagChange}
         />
       </div>
     </aside>

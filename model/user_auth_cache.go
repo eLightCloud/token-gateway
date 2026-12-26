@@ -46,6 +46,10 @@ func userAuthFenceTTLSeconds() int {
 }
 
 func writeUserCache(user *UserBase, includeQuota bool) error {
+	return writeUserCacheWithContext(context.Background(), user, includeQuota)
+}
+
+func writeUserCacheWithContext(ctx context.Context, user *UserBase, includeQuota bool) error {
 	if user == nil || user.Id <= 0 || !common.RedisEnabled {
 		return nil
 	}
@@ -92,7 +96,7 @@ elseif ARGV[10] == '1' and not string.match(redis.call('HGET', KEYS[1], 'Quota')
 end
 redis.call('EXPIRE', KEYS[1], ARGV[12])
 return 1`
-	result, err := common.RDB.Eval(context.Background(), script,
+	result, err := common.RDB.Eval(ctx, script,
 		[]string{getUserCacheKey(user.Id), getUserAuthFenceKey(user.Id), getUserAuthVersionKey(user.Id)},
 		user.AuthVersion, user.Id, user.Group, user.Email, user.Status, user.Role,
 		user.Username, user.Setting, user.CacheSchema, includeQuotaArg, user.Quota, ttl,
@@ -108,10 +112,14 @@ return 1`
 }
 
 func getUserAuthVersionFloor(userId int) (int64, error) {
+	return getUserAuthVersionFloorWithContext(context.Background(), userId)
+}
+
+func getUserAuthVersionFloorWithContext(ctx context.Context, userId int) (int64, error) {
 	if !common.RedisEnabled {
 		return 0, nil
 	}
-	values, err := common.RDB.MGet(context.Background(), getUserAuthFenceKey(userId), getUserAuthVersionKey(userId)).Result()
+	values, err := common.RDB.MGet(ctx, getUserAuthFenceKey(userId), getUserAuthVersionKey(userId)).Result()
 	if err != nil {
 		return 0, err
 	}

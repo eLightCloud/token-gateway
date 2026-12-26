@@ -51,6 +51,9 @@ export function VendorCatalogRegionsDialog() {
     },
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey })
+      void client.invalidateQueries({
+        queryKey: ['channels', 'list', 'directory'],
+      })
       void client.invalidateQueries({ queryKey: MODEL_CATALOG_QUERY_KEY })
       toast.success(t('Vendor region saved'))
       setDraft(null)

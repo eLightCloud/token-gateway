@@ -31,7 +31,7 @@ func setupTaskPluginBindChannelTest(t *testing.T) {
 	sqlDB, err := database.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.Log{}, &model.AuditLog{}, &model.User{}))
+	require.NoError(t, database.AutoMigrate(&model.Option{}, &model.Channel{}, &model.Ability{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.Log{}, &model.AuditLog{}, &model.User{}))
 	model.DB = database
 	model.LOG_DB = database
 	require.NoError(t, authz.Init(database))
@@ -56,6 +56,11 @@ func postAddChannel(t *testing.T, userID, role int, body string) *httptest.Respo
 	return recorder
 }
 
+func postAddBoundChannel(t *testing.T, userID, role int, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return postAddChannel(t, userID, role, channelCreationWithSupplier(t, body, "http://10.0.0.5:8000"))
+}
+
 func TestAddChannelTaskPluginRequiresBindPermission(t *testing.T) {
 	setupTaskPluginBindChannelTest(t)
 	const key = "channel-bind"
@@ -73,15 +78,15 @@ export function parseTaskResult() { return {}; }
 	taskPluginBody := `{"mode":"single","channel":{"type":61,"name":"plugin-channel","key":"sk","models":"doc","group":"default","base_url":"https://example.com","setting":"{\"task_plugin_key\":\"channel-bind\"}"}}`
 	openaiBody := `{"mode":"single","channel":{"type":1,"name":"openai-channel","key":"sk","models":"gpt","group":"default"}}`
 
-	adminDenied := postAddChannel(t, 2, common.RoleAdminUser, taskPluginBody)
+	adminDenied := postAddBoundChannel(t, 2, common.RoleAdminUser, taskPluginBody)
 	assert.Contains(t, adminDenied.Body.String(), "task plugin channels require the task_plugin.bind permission")
 	assert.Contains(t, adminDenied.Body.String(), `"success":false`)
 
-	rootAllowed := postAddChannel(t, 1, common.RoleRootUser, taskPluginBody)
+	rootAllowed := postAddBoundChannel(t, 1, common.RoleRootUser, taskPluginBody)
 	assert.Contains(t, rootAllowed.Body.String(), `"success":true`)
 	assert.NotContains(t, rootAllowed.Body.String(), "task_plugin.bind")
 
-	adminOtherType := postAddChannel(t, 2, common.RoleAdminUser, openaiBody)
+	adminOtherType := postAddBoundChannel(t, 2, common.RoleAdminUser, openaiBody)
 	assert.Contains(t, adminOtherType.Body.String(), `"success":true`)
 	assert.NotContains(t, adminOtherType.Body.String(), "task_plugin.bind")
 }
@@ -148,10 +153,10 @@ export function parseTaskResult() { return {}; }
 		return fmt.Sprintf(`{"mode":"single","channel":{"type":61,"name":"%s","key":"sk","models":"doc","group":"default","setting":"{\"task_plugin_key\":\"%s\"}"}}`, pluginKey, pluginKey)
 	}
 
-	noDefault := postAddChannel(t, 1, common.RoleRootUser, body("bind-no-default"))
+	noDefault := postAddBoundChannel(t, 1, common.RoleRootUser, body("bind-no-default"))
 	assert.Contains(t, noDefault.Body.String(), "base URL is required for task plugin channels")
 
-	filled := postAddChannel(t, 1, common.RoleRootUser, body("bind-default-url"))
+	filled := postAddBoundChannel(t, 1, common.RoleRootUser, body("bind-default-url"))
 	require.Contains(t, filled.Body.String(), `"success":true`)
 	var created model.Channel
 	require.NoError(t, model.DB.Where("name = ?", "bind-default-url").First(&created).Error)
@@ -194,11 +199,11 @@ export function parseTaskResult() { return {}; }
 
 	bound := `{"mode":"single","channel":{"type":60,"name":"gateway","key":"sk","models":"gateway-doc","group":"default","base_url":"https://gateway.example","setting":"{\"task_extend_plugin_keys\":[\"gateway-bind\"]}"}}`
 	unbound := `{"mode":"single","channel":{"type":60,"name":"plain-gateway","key":"sk","models":"gpt","group":"default","base_url":"https://gateway.example"}}`
-	adminDenied := postAddChannel(t, 2, common.RoleAdminUser, bound)
+	adminDenied := postAddBoundChannel(t, 2, common.RoleAdminUser, bound)
 	assert.Contains(t, adminDenied.Body.String(), "task plugin channels require the task_plugin.bind permission")
-	rootAllowed := postAddChannel(t, 1, common.RoleRootUser, bound)
+	rootAllowed := postAddBoundChannel(t, 1, common.RoleRootUser, bound)
 	assert.Contains(t, rootAllowed.Body.String(), `"success":true`)
-	adminUnbound := postAddChannel(t, 2, common.RoleAdminUser, unbound)
+	adminUnbound := postAddBoundChannel(t, 2, common.RoleAdminUser, unbound)
 	assert.Contains(t, adminUnbound.Body.String(), `"success":true`, "a gateway channel without plugin bindings needs no bind permission")
 
 	baseURL := "https://gateway.example"

@@ -26,6 +26,7 @@ import {
 } from 'react'
 
 import { BusinessPageContext } from '@/components/lighting/business-page-context'
+import { ConsoleHeading } from '@/components/lighting/console-heading'
 import { PageTitle } from '@/components/lighting/page-title'
 import { cn } from '@/lib/utils'
 
@@ -100,19 +101,23 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
             <div className='mb-2 sm:mb-3'>{breadcrumb}</div>
           )}
           <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:gap-x-4'>
-            <div
-              data-slot='section-heading'
-              className={
-                props.stackActionsOnMobile
-                  ? 'min-w-0 flex-1 max-sm:basis-full'
-                  : 'min-w-0 flex-1'
-              }
-            >
-              <PageTitle>{title}</PageTitle>
-              {page?.description && (
-                <p className='lighting-page-description'>{page.description}</p>
-              )}
-            </div>
+            <ConsoleHeading>
+              <div
+                data-slot='section-heading'
+                className={
+                  props.stackActionsOnMobile
+                    ? 'min-w-0 flex-1 max-sm:basis-full'
+                    : 'min-w-0 flex-1'
+                }
+              >
+                <PageTitle>{title}</PageTitle>
+                {page?.description && (
+                  <p className='lighting-page-description'>
+                    {page.description}
+                  </p>
+                )}
+              </div>
+            </ConsoleHeading>
             {actions != null && (
               <div
                 data-slot='section-actions'

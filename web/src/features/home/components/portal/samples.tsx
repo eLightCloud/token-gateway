@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 
 import { paths, protocols } from './connection'
+import { connectionSamples } from './connection-samples'
 import { Snippet } from './snippet'
 
 export function Choices({
@@ -34,10 +35,12 @@ export function Samples({
   host,
   model,
   protocol,
+  tool,
 }: {
   host: string
   model: string
   protocol: number
+  tool: number
 }) {
   const { t } = useTranslation()
   const [lang, setLang] = useState(0)
@@ -62,94 +65,67 @@ export function Samples({
     ver = i === 2
   const out = [
     'choices[0].message.content',
-    'output → message → content → output_text',
-    'content[0].text',
-    'candidates[0].content.parts[0].text',
+    'output[] (type=message) → content[] (type=output_text) → .text',
+    'content[] (type=text) → .text',
+    'candidates[0].content.parts[].text',
   ][i]
-  const get = `${host}/v1/models`
-
+  const sample = connectionSamples({
+    host,
+    model,
+    protocol,
+    tool,
+    url,
+    body: json,
+    headers: {
+      [h]: `${pre}$KEY`,
+      ...(ver ? { 'anthropic-version': '2023-06-01' } : {}),
+      'Content-Type': 'application/json',
+    },
+  })
   const sh =
     'printf "Gateway Key: " >&2\nIFS= read -rs LIGHTING_API_KEY </dev/tty\nprintf "\\n"\nexport LIGHTING_API_KEY'
   const ps =
     '$secret = Read-Host "Gateway Key" -AsSecureString\n$env:LIGHTING_API_KEY = [System.Net.NetworkCredential]::new("", $secret).Password'
-  const s1 = [
-    <Snippet
-      key='Setup · Bash or Zsh'
-      title={t('Setup · Bash or Zsh')}
-      code={sh}
-    />,
-    <Snippet
-      key='01 · List models without generating content'
-      title={t('01 · List models without generating content')}
-      code={`curl -sS -i --max-time 30 "${
-        get
-      }" \\\n  -H "Authorization: Bearer $LIGHTING_API_KEY"`}
-    />,
-    <Snippet
-      key='02 · Generate a reply, charges may apply'
-      title={t('02 · Generate a reply, charges may apply')}
-      code={`curl -sS -i --max-time 60 "${url}" \\\n  -H "${h}: ${
-        pre
-      }$LIGHTING_API_KEY" \\\n${
-        ver ? '  -H "anthropic-version: 2023-06-01" \\\n' : ''
-      }  -H "Content-Type: application/json" \\\n  --data '${json}'`}
-    />,
-  ]
-  const s2 = [
-    <Snippet
-      key='Setup · PowerShell'
-      title={t('Setup · PowerShell')}
-      code={ps}
-    />,
-    <Snippet
-      key='01 · List models without generating content'
-      title={t('01 · List models without generating content')}
-      code={`$auth = @{ Authorization = "Bearer $env:LIGHTING_API_KEY" }\n(Invoke-RestMethod -Uri '${
-        get
-      }' -Headers $auth -TimeoutSec 30).data | Select-Object id`}
-    />,
-    <Snippet
-      key='02 · Generate a reply, charges may apply'
-      title={t('02 · Generate a reply, charges may apply')}
-      code={`$headers = @{ '${h}' = "${pre}$env:LIGHTING_API_KEY"${
-        ver ? "; 'anthropic-version' = '2023-06-01'" : ''
-      } }\n$body = '${json}'\nInvoke-RestMethod -Uri '${
-        url
-      }' -Method Post -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 60 | ConvertTo-Json -Depth 20`}
-    />,
-  ]
-  const py = (
-    <Snippet
-      title={t('Python 3 · Standard library only')}
-      code={`import json, os, urllib.request\n\nkey = os.environ["LIGHTING_API_KEY"]\nheaders = {\n    "${
-        h
-      }": "${pre}" + key,\n${
-        ver ? '    "anthropic-version": "2023-06-01",\n' : ''
-      }    "Content-Type": "application/json",\n}\nbody = ${JSON.stringify(
-        body,
-        null,
-        4
-      )}\nreq = urllib.request.Request(\n    "${
-        url
-      }", data=json.dumps(body).encode(), headers=headers\n)\nwith urllib.request.urlopen(req, timeout=60) as response:\n    print(json.load(response))`}
-      filename='lighting-test.py'
-    />
-  )
-  const js = (
-    <Snippet
-      title={t('Node.js · Save as .mjs and run')}
-      code={`const key = process.env.LIGHTING_API_KEY\nif (!key) throw new Error("Missing LIGHTING_API_KEY")\nconst res = await fetch("${
-        url
-      }", {\n  method: "POST",\n  redirect: "error",\n  signal: AbortSignal.timeout(60000),\n  headers: {\n    "${
-        h
-      }": "${pre}" + key,\n${
-        ver ? '    "anthropic-version": "2023-06-01",\n' : ''
-      }    "Content-Type": "application/json"\n  },\n  body: JSON.stringify(${
-        json
-      })\n})\nif (!res.ok) throw new Error("HTTP " + res.status)\nconsole.log(await res.json())`}
-      filename='lighting-test.mjs'
-    />
-  )
+  const setup = lang === 0 ? sh : ps
+  const file = lang === 2 ? 'lighting-test.py' : 'lighting-test.mjs'
+  const run = lang === 2 ? 'python3' : 'node'
+  const listTitle = t('01 · List models without generating content')
+  const generateTitle = t('02 · Generate a reply, charges may apply')
+  const examples =
+    lang < 2 ? (
+      <>
+        <Snippet
+          title={
+            lang === 0 ? t('Setup · Bash or Zsh') : t('Setup · PowerShell')
+          }
+          code={setup}
+        />
+        <Snippet
+          title={listTitle}
+          code={lang === 0 ? sample.listShell : sample.listPS}
+        />
+        <Snippet
+          title={generateTitle}
+          code={lang === 0 ? sample.generateShell : sample.generatePS}
+        />
+      </>
+    ) : (
+      <>
+        <Snippet
+          title={
+            lang === 2
+              ? t('Python 3 · Standard library only')
+              : t('Node.js · Save as .mjs and run')
+          }
+          code={lang === 2 ? sample.python : sample.node}
+          filename={file}
+        />
+        <Snippet title={t('Setup · Bash or Zsh')} code={sh} />
+        <Snippet title={t('Setup · PowerShell')} code={ps} />
+        <Snippet title={listTitle} code={`${run} ${file}`} />
+        <Snippet title={generateTitle} code={`${run} ${file} --generate`} />
+      </>
+    )
 
   return (
     <div className='panel'>
@@ -176,10 +152,22 @@ export function Samples({
               'Follow the terminal setup for your OS to set LIGHTING_API_KEY first. Run the program on the server.'
             )}
       </p>
-      {[s1, s2, py, js][lang]}
+      {examples}
       <p className='note'>
         {t(
-          'Look for HTTP 200 and OK in {{field}}. Verify the time and model in usage logs. If only listing models works, check protocol and key permissions.',
+          'Check the model ID in the list before generating. A completed reply must include OK and the protocol’s completion signal.'
+        )}
+      </p>
+      {lang >= 2 && (
+        <p className='note'>
+          {t(
+            'Save the script first. Run it without arguments to list models. Use --generate only when you are ready to send a paid request.'
+          )}
+        </p>
+      )}
+      <p className='note'>
+        {t(
+          'Look for OK in {{field}}. Check the request status, time and model in Usage Logs. If only listing models works, check the protocol and key permissions.',
           { field: out }
         )}
       </p>

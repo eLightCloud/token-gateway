@@ -136,7 +136,7 @@ func TestVideoContentUpstreamError(t *testing.T) {
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
-	id := rec.Header().Get(common.RequestIdKey)
+	id := rec.Header().Get(common.LightingRequestIDHeader)
 	require.NotEmpty(t, id)
 	assert.Contains(t, rec.Body.String(), common.MessageWithRequestId("Upstream video service error", id))
 	assert.NotContains(t, rec.Body.String(), "SQLSTATE")

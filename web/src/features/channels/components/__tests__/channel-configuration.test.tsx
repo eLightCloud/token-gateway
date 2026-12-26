@@ -38,7 +38,6 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
 import { api } from '@/lib/api'
-import { createAppQueryClient } from '@/lib/query-client'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -148,6 +147,7 @@ beforeEach(() => {
     models: 'custom-model',
     group: 'default',
     base_url: 'https://saved.example',
+    supply: { supplier: 'multi', address: 'saved' },
   })
   client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -176,15 +176,30 @@ beforeEach(() => {
     if (url === '/api/channel/models') {
       return { data: { success: true, data: [{ id: 'custom-model' }] } }
     }
-    if (url === '/api/channel/default_base_urls') {
+    if (url === '/api/channel/directory') {
       return {
         data: {
           success: true,
           data: {
-            22: 'https://fastgpt.server.example/api/openapi',
-            24: 'https://gemini.server.example',
-            43: 'https://deepseek.server.example',
-            45: 'https://volcengine.server.example',
+            catalog: {},
+            supply: {
+              suppliers: [
+                {
+                  id: 'single',
+                  name: 'Single supplier',
+                  addresses: [
+                    { id: 'a', name: 'Main', url: 'https://a.example' },
+                  ],
+                },
+                {
+                  id: 'multi',
+                  name: 'Multi supplier',
+                  addresses: ['saved', 'draft', 'custom', 'channel'].map(
+                    (id) => ({ id, name: id, url: `https://${id}.example` })
+                  ),
+                },
+              ],
+            },
           },
         },
       }
@@ -233,129 +248,118 @@ function useWideScreen() {
   } as DOMRect)
 }
 
-test('changing built-in providers updates server-provided URL placeholders without replacing the draft address', async () => {
+async function chooseAddress(id = 'a') {
+  const supplier = await screen.findByRole('combobox', { name: 'Supplier' })
+  await screen.findByRole('option', { name: 'Single supplier' })
+  fireEvent.change(supplier, {
+    target: { value: id === 'a' ? 'single' : 'multi' },
+  })
+  if (id !== 'a') {
+    fireEvent.change(screen.getByRole('combobox', { name: 'API address' }), {
+      target: { value: id },
+    })
+  }
+}
+test('only a single supplier address is automatic and switching suppliers clears the previous URL', async () => {
   const user = userEvent.setup()
   render(<ConfigurationHarness />)
   await user.click(screen.getByRole('option', { name: /^DeepSeek / }))
-  const address = screen.getByRole('textbox', { name: 'Base URL' })
-  await waitFor(() =>
-    expect(address).toHaveAttribute(
-      'placeholder',
-      'https://deepseek.server.example'
-    )
+  await chooseAddress()
+  const address = screen.getByRole('combobox', { name: 'API address' })
+  expect(address).toHaveValue('a')
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Supplier' }),
+    'multi'
   )
   expect(address).toHaveValue('')
-  await user.type(address, 'https://custom.example')
-
+  expect(
+    screen.queryByRole('textbox', { name: 'Base URL' })
+  ).not.toBeInTheDocument()
+  await user.selectOptions(address, 'custom')
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(screen.getByRole('option', { name: /^Gemini / }))
-  const geminiAddress = screen.getByRole('textbox', { name: 'Base URL' })
-  expect(geminiAddress).toHaveAttribute(
-    'placeholder',
-    'https://gemini.server.example'
-  )
-  expect(geminiAddress).toHaveValue('https://custom.example')
-  await user.clear(geminiAddress)
-  expect(geminiAddress).toHaveValue('')
-
-  await user.click(screen.getByRole('button', { name: 'Change provider' }))
-  await user.click(screen.getByRole('option', { name: /^New API / }))
-  expect(screen.getByRole('textbox', { name: 'Base URL' })).toHaveAttribute(
-    'placeholder',
-    'Leave empty to use default'
+  expect(screen.getByRole('combobox', { name: 'API address' })).toHaveValue(
+    'custom'
   )
 })
 
-test.each([
-  {
-    type: 43,
-    label: /^Base URL$/,
-    url: 'https://deepseek.server.example',
-    savedUrl: '',
-  },
-  {
-    type: 22,
-    label: /^Private Deployment URL$/,
-    url: 'https://fastgpt.server.example/api/openapi',
-    savedUrl: '',
-  },
-  {
-    type: 45,
-    label: /^API Base URL/,
-    url: 'https://volcengine.server.example',
-    savedUrl: 'https://custom.example',
-  },
-  {
-    type: CHANNEL_TYPE_VLLM,
-    label: /^Base URL/,
-    url: 'vLLM server address, without /v1',
-    savedUrl: 'http://localhost:8000',
-  },
-  {
-    type: CHANNEL_TYPE_SGLANG,
-    label: /^Base URL/,
-    url: 'SGLang server address, without /v1',
-    savedUrl: 'http://localhost:30000',
-  },
-])(
-  'editing type $type keeps the URL placeholder out of the saved address',
-  async ({ type, label, url, savedUrl }) => {
-    editingChannel.type = type
+test.each([43, 22, 45, CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG])(
+  'editing type %i saves the selected supplier and URL',
+  async (type) => {
+    editingChannel = { ...editingChannel, type }
     const put = vi
       .spyOn(api, 'put')
       .mockResolvedValue({ data: { success: true } })
     const user = userEvent.setup()
     render(<ConfigurationHarness currentRow={editingChannel} />)
     await screen.findByDisplayValue('Existing channel')
-    if (type === 45) {
-      const addressLabel = screen.getByText('API Base URL')
-      for (let click = 0; click < 10; click++) {
-        fireEvent.click(addressLabel)
-      }
-    }
-    const address = screen.getByRole('textbox', { name: label })
-    await waitFor(() => expect(address).toHaveAttribute('placeholder', url))
-    expect(address).toHaveValue('https://saved.example')
-    await user.clear(address)
-    expect(address).toHaveValue('')
-    if (savedUrl) await user.type(address, savedUrl)
+    await screen.findByRole('option', { name: 'Single supplier' })
+    expect(screen.getByRole('combobox', { name: 'API address' })).toHaveValue(
+      'saved'
+    )
+    await chooseAddress('draft')
     await user.click(screen.getByRole('button', { name: 'Update Channel' }))
     await waitFor(() => expect(put).toHaveBeenCalled())
-    expect(put.mock.calls[0]?.[1]).toMatchObject({ id: 42, base_url: savedUrl })
+    expect(put.mock.calls[0]?.[1]).toMatchObject({
+      id: 42,
+      base_url: 'https://draft.example',
+      supply: { supplier: 'multi', address: 'draft' },
+    })
   }
 )
-
-test('an unavailable default URL endpoint keeps the fallback placeholder and allows saving a custom address', async () => {
-  const onInternalServerError = vi.fn()
-  client = createAppQueryClient(onInternalServerError)
-  const originalGet = vi.mocked(api.get).getMockImplementation()
-  vi.mocked(api.get).mockImplementation(async (url, config) => {
-    if (url === '/api/channel/default_base_urls') {
-      throw Object.assign(new Error('Endpoint unavailable'), {
-        response: { status: 500 },
-      })
-    }
-    return originalGet?.(url, config)
-  })
+test('legacy channel edits keep the exact manual URL unless a supplier is explicitly selected', async () => {
+  editingChannel = {
+    ...editingChannel,
+    supply: undefined,
+    base_url: 'https://saved.example/v1/',
+  }
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
-  const address = screen.getByRole('textbox', { name: 'Base URL' })
-  expect(address).toHaveAttribute('placeholder', 'Leave empty to use default')
-  expect(address).toHaveValue('https://saved.example')
-  await user.clear(address)
-  await user.type(address, 'https://custom.example')
+  expect(
+    (await screen.findAllByText('https://saved.example/v1/'))[0]
+  ).toBeVisible()
+  const supplier = screen.getByRole('combobox', { name: 'Supplier' })
+  expect(supplier).toHaveValue('')
+  await chooseAddress('draft')
+  await user.selectOptions(supplier, '')
+  expect(
+    screen.getByRole('combobox', { name: 'API address' })
+  ).toHaveTextContent('https://saved.example/v1/')
+  fireEvent.change(screen.getByLabelText('Name *'), {
+    target: { value: 'Updated legacy channel' },
+  })
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
   await waitFor(() => expect(put).toHaveBeenCalled())
-  expect(put.mock.calls[0]?.[1]).toMatchObject({
-    id: 42,
-    base_url: 'https://custom.example',
+  expect(put.mock.calls[0][1]).toMatchObject({ name: 'Updated legacy channel' })
+  expect(put.mock.calls[0][1]).not.toHaveProperty('base_url')
+  expect(put.mock.calls[0][1]).not.toHaveProperty('supply', expect.anything())
+})
+test('legacy URLs with credentials are masked and can be replaced by an explicit supplier binding', async () => {
+  editingChannel = {
+    ...editingChannel,
+    supply: undefined,
+    base_url: 'https://user:secret@old.example/v1?key=private',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await screen.findAllByText('https://old.example/…')
+  expect(document.body).not.toHaveTextContent('user:secret')
+  expect(document.body).not.toHaveTextContent('key=private')
+  await chooseAddress()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(put.mock.calls[0][1]).toMatchObject({
+    supply: { supplier: 'single', address: 'a' },
+    base_url: 'https://a.example',
   })
-  expect(api.get).toHaveBeenCalledWith('/api/channel/default_base_urls')
-  expect(onInternalServerError).not.toHaveBeenCalled()
 })
 
 test('model mapping help opens on click, stays open after pointer exit, and closes without dismissing the channel', async () => {
@@ -446,7 +450,7 @@ test('selecting a plugin opens a prefilled channel and creates its explicit bind
   expect(screen.getByRole('textbox', { name: /^Name\s*\*$/ })).toHaveValue(
     'Video A'
   )
-  expect(screen.getByDisplayValue('https://a.example')).toBeVisible()
+  await chooseAddress()
   expect(screen.queryByLabelText('Task plugin *')).not.toBeInTheDocument()
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'channel-secret' },
@@ -499,13 +503,15 @@ test('changing plugins preserves credentials and custom settings while applying 
   await user.click(screen.getByRole('tab', { name: /Connection & Models/ }))
   expect(screen.getByLabelText('API Key *')).toHaveValue('keep-secret')
   expect(screen.getByLabelText('Name *')).toHaveValue('My channel')
-  expect(screen.getByDisplayValue('https://b.example')).toBeVisible()
-  fireEvent.change(screen.getByDisplayValue('https://b.example'), {
-    target: { value: 'https://custom.example' },
-  })
+  expect(await screen.findByRole('combobox', { name: 'Supplier' })).toHaveValue(
+    ''
+  )
+  await chooseAddress('custom')
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(screen.getByRole('option', { name: /Video A/ }))
-  expect(screen.getByDisplayValue('https://custom.example')).toBeVisible()
+  expect(
+    await screen.findByRole('combobox', { name: 'API address' })
+  ).toHaveValue('custom')
   await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
   expect(screen.getByLabelText('Priority')).toHaveValue(7)
 })
@@ -590,6 +596,7 @@ test('submitting a missing plugin address focuses its field without leaving crea
   expect(post).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(screen.getByRole('option', { name: /Video A/ }))
+  await chooseAddress()
   await waitFor(() =>
     expect(
       screen.queryByText('Base URL is required for this channel type')
@@ -696,6 +703,7 @@ test('creating a migrated provider uses its plugin binding instead of the legacy
     screen.queryByRole('option', { name: 'Sora Built-in #55' })
   ).not.toBeInTheDocument()
   await user.click(plugin)
+  await chooseAddress()
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'test-key' },
   })
@@ -760,9 +768,7 @@ test.each(['create', 'edit'])(
       fireEvent.change(screen.getByLabelText('API Key *'), {
         target: { value: 'channel-key' },
       })
-      fireEvent.change(screen.getByLabelText(/Base URL/), {
-        target: { value: 'https://channel.example' },
-      })
+      await chooseAddress('channel')
     } else {
       await screen.findByDisplayValue('Existing channel')
     }
@@ -961,7 +967,9 @@ test('retrying extension metadata preserves the editable built-in draft and sele
     await screen.findByRole('group', { name: 'Plugin extensions' })
   ).toBeVisible()
   expect(screen.getByLabelText('Name *')).toHaveValue('Keep this draft')
-  expect(screen.getByLabelText(/Base URL/)).toHaveValue('https://saved.example')
+  expect(screen.getByRole('combobox', { name: 'API address' })).toHaveValue(
+    'saved'
+  )
   expect(screen.getByRole('button', { name: 'custom-model' })).toBeVisible()
   expect(
     screen.queryByRole('button', { name: 'sora-2' })
@@ -989,9 +997,7 @@ test('loading a replacement plugin preserves an already selected legacy creation
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'draft-key' },
   })
-  fireEvent.change(screen.getByLabelText(/Base URL/), {
-    target: { value: 'https://draft.example' },
-  })
+  await chooseAddress('draft')
   await user.type(
     screen.getByRole('combobox', { name: 'Select models or add custom ones' }),
     'draft-model,'
@@ -1010,7 +1016,9 @@ test('loading a replacement plugin preserves an already selected legacy creation
   await user.click(legacy)
   expect(screen.getByLabelText('Name *')).toHaveValue('Legacy draft')
   expect(screen.getByLabelText('API Key *')).toHaveValue('draft-key')
-  expect(screen.getByLabelText(/Base URL/)).toHaveValue('https://draft.example')
+  expect(screen.getByRole('combobox', { name: 'API address' })).toHaveValue(
+    'draft'
+  )
   expect(screen.getByRole('button', { name: 'draft-model' })).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
   await waitFor(() =>
@@ -1032,6 +1040,7 @@ test('an invalid setting in another category is revealed and focused on submissi
   const user = userEvent.setup()
   render(<ConfigurationHarness />)
   await user.click(await screen.findByRole('option', { name: /Video A/ }))
+  await chooseAddress()
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'secret' },
   })
@@ -1106,6 +1115,7 @@ test.each([
   const user = userEvent.setup()
   render(<ConfigurationHarness />)
   await user.click(await screen.findByRole('option', { name: /Video A/ }))
+  await chooseAddress()
   await user.click(screen.getByRole('combobox', { name: 'Add Mode' }))
   await user.click(screen.getByRole('option', { name: label }))
   fireEvent.change(screen.getByLabelText('API Key *'), {
@@ -1135,6 +1145,7 @@ test('a failed creation keeps its draft and prevents duplicate submission while 
   const user = userEvent.setup()
   render(<ConfigurationHarness />)
   await user.click(await screen.findByRole('option', { name: /Video A/ }))
+  await chooseAddress()
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'keep-secret' },
   })
@@ -1455,6 +1466,8 @@ test('quick options show only applicable shortcuts when the provider changes', a
 
 test('editing opens the shared configuration and omits an unchanged key on update', async () => {
   const channel = channelSchema.parse({
+    supply: editingChannel.supply,
+    base_url: editingChannel.base_url,
     id: 42,
     name: 'Existing channel',
     type: 1,
@@ -1528,7 +1541,9 @@ test('editing legacy channels retains the full provider list and saves the origi
   expect(legacy).toHaveAttribute('aria-current', 'true')
   await user.click(legacy)
   expect(screen.getByText('custom-model')).toBeVisible()
-  expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
+  expect(
+    await screen.findByRole('combobox', { name: 'API address' })
+  ).toHaveValue('saved')
   fireEvent.change(screen.getByLabelText('Name *'), {
     target: { value: 'Renamed legacy channel' },
   })
@@ -1558,7 +1573,9 @@ test('opening and reselecting an existing plugin preserves its saved configurati
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   expect(await screen.findByDisplayValue('Existing channel')).toBeVisible()
-  expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
+  expect(
+    await screen.findByRole('combobox', { name: 'API address' })
+  ).toHaveValue('saved')
   expect(screen.getByText('custom-model')).toBeVisible()
   expect(screen.queryByLabelText('Task plugin *')).not.toBeInTheDocument()
   const providerControl = screen.getByRole('button', {
@@ -1567,7 +1584,9 @@ test('opening and reselecting an existing plugin preserves its saved configurati
   await user.click(await within(providerControl).findByText('Video A'))
   await user.click(await screen.findByRole('option', { name: /Video A/ }))
   expect(screen.getByText('custom-model')).toBeVisible()
-  expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
+  expect(
+    await screen.findByRole('combobox', { name: 'API address' })
+  ).toHaveValue('saved')
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(
     screen.getByRole('button', { name: 'Back to configuration' })
@@ -1576,7 +1595,9 @@ test('opening and reselecting an existing plugin preserves its saved configurati
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(screen.getByRole('option', { name: /^Video B Plugin/ }))
   expect(screen.getByDisplayValue('Existing channel')).toBeVisible()
-  expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
+  expect(
+    await screen.findByRole('combobox', { name: 'API address' })
+  ).toHaveValue('saved')
   expect(screen.getByText('video-b-1')).toBeVisible()
   await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
   expect(screen.getByLabelText('Priority')).toHaveValue(7)
@@ -1958,9 +1979,7 @@ test('ordinary edits discover models with saved settings and keep removed draft 
   const put = vi.spyOn(api, 'put')
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
-  fireEvent.change(screen.getByDisplayValue('https://saved.example'), {
-    target: { value: 'https://draft.example' },
-  })
+  await chooseAddress('draft')
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'new-key' },
   })
@@ -2260,9 +2279,7 @@ test('advanced custom edits preview draft connection settings with the saved key
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
-  fireEvent.change(screen.getByDisplayValue('https://saved.example'), {
-    target: { value: 'https://draft.example' },
-  })
+  await chooseAddress('draft')
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'unsaved-key' },
   })
@@ -3266,7 +3283,6 @@ test.each([
     editingChannel = {
       ...editingChannel,
       type: 33,
-      base_url: '',
       models: 'claude-opus-4-7',
       settings: JSON.stringify({
         aws_key_type: 'api_key',
@@ -3357,6 +3373,7 @@ test('a login plugin saves without a key, then logs in on the new channel', asyn
   await user.click(
     screen.getByRole('option', { name: 'Batch Add (one key per line)' })
   )
+  await chooseAddress()
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'left-over' },
   })

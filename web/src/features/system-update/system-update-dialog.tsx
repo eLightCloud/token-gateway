@@ -55,7 +55,10 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
     release &&
     (release.prerelease ||
       (parseSystemVersion(release.tag_name)?.stage ?? 3) < 3)
-  const canIgnore = release && (update.hasUpdate || update.comparison === null)
+  const canIgnore =
+    release &&
+    !update.isLightingBuild &&
+    (update.hasUpdate || update.comparison === null)
   let statusText = t('Updates have not been checked yet.')
   if (update.checking) {
     statusText = t('Checking updates...')
@@ -131,7 +134,11 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           </dd>
         </div>
         <div className='min-w-0'>
-          <dt className='text-muted-foreground'>{t('Latest version')}</dt>
+          <dt className='text-muted-foreground'>
+            {update.isLightingBuild
+              ? t('Latest upstream version')
+              : t('Latest version')}
+          </dt>
           <dd className='flex flex-wrap items-center gap-2 font-medium break-all'>
             {release?.tag_name || t('Unknown')}
             {isPrerelease && (

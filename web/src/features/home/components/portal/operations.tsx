@@ -214,7 +214,12 @@ export function Monitoring({
             <div className='k'>04　/　{t('Usage monitoring')}</div>
             <h2>{t('Trace request latency and cost')}</h2>
           </div>
-          <span className='tag'>{t('Demo data')}</span>
+          <div className='flex items-center gap-3'>
+            <span className='tag'>{t('Demo data')}</span>
+            <a className='btn' href='/usage-logs'>
+              {t('View my logs')} ↗
+            </a>
+          </div>
         </div>
         <p className='lead'>
           {t(

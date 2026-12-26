@@ -4,11 +4,19 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Input } from '@/components/ui/input'
+import { noticeQueryOptions } from '@/hooks/use-notifications'
+import { importantPublication, orderedPublications } from '@/lib/platform-news'
 import { activePublications, homeContact } from '@/lib/publications'
 import { statusQueryOptions } from '@/lib/status-query'
 
 import { HomeSections } from '../home-navigation'
-import { initialTool, toolProtocols, paths, protocols } from './connection'
+import { AfterCall } from './after-call'
+import { paths, protocols } from './connection'
+import {
+  connectionLink,
+  initialConnection,
+  validModelId,
+} from './initial-connection'
 import { Governance, Monitoring } from './operations'
 import { Choices, Samples } from './samples'
 import { ToolGuides } from './tool-guides'
@@ -20,27 +28,30 @@ export function Gateway({ isAuthenticated }: { isAuthenticated?: boolean }) {
     ...statusQueryOptions,
     notifyOnChangeProps: ['data', 'dataUpdatedAt'],
   })
-  const items = activePublications(data)
-  const [protocol, setProtocol] = useState(() => toolProtocols[initialTool()])
+  const items = orderedPublications(activePublications(data))
+  const { data: notice } = useQuery(noticeQueryOptions)
+  const showUpdates = !!(data?.announcements_enabled || notice)
+  const [connection] = useState(initialConnection)
+  const [protocol, setProtocol] = useState(connection.protocol)
+  const [tool, setTool] = useState(connection.tool)
   const [address, setAddress] = useState<string>()
-  const [modelId, setModelId] = useState('YOUR_MODEL_ID')
+  const [modelId, setModelId] = useState(connection.model)
   const configured =
     typeof data?.server_address === 'string' ? data.server_address : ''
   const base =
     address ?? (configured || window.location.origin).replace(/\/+$/, '')
   const root = base.trim().replace(/\/+$/, '')
   const id = modelId.trim()
-  const valid =
+  const validRoot =
     /^(?:https:\/\/[a-z0-9.-]+|http:\/\/(?:localhost|127\.0\.0\.1))(:\d{1,5})?(\/[a-z0-9._~-]+)*$/i.test(
       root
     ) &&
     !/(\/v1|\/v1beta)$/i.test(root) &&
-    !root.includes('..') &&
-    /^[a-z0-9][a-z0-9._:/-]*$/i.test(id) &&
-    !id.includes('..') &&
-    !/^sk-/i.test(id)
-  const host = valid ? root : 'https://gateway.example.com'
-  const model = valid ? id : 'YOUR_MODEL_ID'
+    URL.canParse(root) &&
+    !root.includes('..')
+  const valid = validRoot && validModelId(id)
+  const host = validRoot ? root : 'https://gateway.example.com'
+  const model = validModelId(id) ? id : 'YOUR_MODEL_ID'
   const protocolDescriptions = [
     t('Unified API · OpenAI Chat compatible apps'),
     t('OpenAI format · Codex CLI and coding tools'),
@@ -68,16 +79,10 @@ export function Gateway({ isAuthenticated }: { isAuthenticated?: boolean }) {
   }, [])
   return (
     <div className='lighting-portal'>
+      <Banner item={items.find(importantPublication)} />
       <nav className='mobile-sections'>
-        <HomeSections />
+        <HomeSections mobile />
       </nav>
-      <Banner
-        item={
-          items.find((item) => item.featured) ??
-          items.find((item) => item.pinned) ??
-          items[0]
-        }
-      />
       <div className='wrap hero'>
         <div>
           <div className='k'>{t('Enterprise AI gateway')}　/　LIGHTING</div>
@@ -133,6 +138,10 @@ export function Gateway({ isAuthenticated }: { isAuthenticated?: boolean }) {
       <ToolGuides
         host={host}
         model={model}
+        tool={tool}
+        setTool={setTool}
+        protocol={protocol}
+        returnTo={connectionLink(id, protocol, tool)}
         isAuthenticated={isAuthenticated}
         onProtocol={setProtocol}
       />
@@ -171,7 +180,7 @@ export function Gateway({ isAuthenticated }: { isAuthenticated?: boolean }) {
           <p id='valid' className='small' aria-live='polite'>
             {valid
               ? t(
-                  'Templates update with these values. Replace placeholders and verify the gateway domain before running any command.'
+                  'Replace YOUR_MODEL_ID with a model that supports the selected protocol. Check the model again when switching protocols. Verify the gateway domain before running any command.'
                 )
               : t(
                   'Use an HTTPS root URL and a valid model ID. Showing placeholders until corrected.'
@@ -190,7 +199,34 @@ export function Gateway({ isAuthenticated }: { isAuthenticated?: boolean }) {
             current={protocol}
             onSelect={setProtocol}
           />
-          <Samples protocol={protocol} host={host} model={model} />
+          {validRoot && (
+            <Samples
+              protocol={protocol}
+              host={host}
+              model={model}
+              tool={tool}
+            />
+          )}
+          <AfterCall
+            host={validRoot ? root : undefined}
+            returnTo={connectionLink(id, protocol, tool)}
+          />
+          <details>
+            <summary>{t('Balance, key limits and subscriptions')}</summary>
+            <p>
+              {t(
+                'A key can run out while your wallet still has funds. Check the key limit, subscription reset time and payment preference before adding funds.'
+              )}
+            </p>
+          </details>
+          <details>
+            <summary>{t('Timeout or interrupted stream')}</summary>
+            <p>
+              {t(
+                'Check the task status or usage record before resubmitting. If execution is uncertain, contact support with the request details.'
+              )}
+            </p>
+          </details>
           <details>
             <summary>{t('401, 403 or model unavailable')}</summary>
             <p>
@@ -213,9 +249,9 @@ export function Gateway({ isAuthenticated }: { isAuthenticated?: boolean }) {
       </section>
       <Governance />
       <Monitoring onProtocol={setProtocol} />
-      <Updates items={items} />
+      {showUpdates && <Updates items={items} notice={notice} />}
       <Contacts
-        hasUpdates={items.length > 0}
+        hasUpdates={showUpdates}
         contact={homeContact(data?.home_contact)}
       />
       <Reminder items={items} />

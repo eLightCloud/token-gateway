@@ -538,7 +538,7 @@ func TestAccessTokenAuditsResultsAndExcludesBrowserSessions(t *testing.T) {
 		response := auditRequest(router, tc.method, tc.path, pat)
 		require.Equal(t, tc.status, response.Code)
 		var access model.AuditLog
-		require.NoError(t, model.LOG_DB.Where("request_id = ? AND category = ?", response.Header().Get(common.RequestIdKey), model.AuditCategoryAccessToken).First(&access).Error)
+		require.NoError(t, model.LOG_DB.Where("request_id = ? AND category = ?", response.Header().Get(common.LightingRequestIDHeader), model.AuditCategoryAccessToken).First(&access).Error)
 		assert.Equal(t, tc.success, access.Success)
 		assert.Equal(t, tc.status, access.Status)
 		assert.Equal(t, user.Id, access.UserId)

@@ -18,7 +18,7 @@ func allowSecurityCompletion(c *gin.Context, user *model.UserBase, pat bool) boo
 		return true
 	}
 	userID := user.Id
-	state, err := model.GetSecurityCompletion(userID)
+	state, err := model.GetSecurityCompletionWithDB(model.DB.WithContext(c.Request.Context()), userID)
 	if err != nil {
 		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"success": false, "code": "SECURITY_STATE_UNAVAILABLE", "message": "Security status is unavailable"})
 		return false

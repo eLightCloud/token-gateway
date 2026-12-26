@@ -103,7 +103,8 @@ export function buildSubmitRequest(){return {}} export function parseSubmitRespo
 		"data":{"task_id":"task_public"},
 		"upstream":{"task_id":"upstream_private"}
 	}`, recorder.Body.String())
-	assert.JSONEq(t, `{"seconds":5}`, recorder.Header().Get("X-New-Api-Other-Ratios"))
+	assert.JSONEq(t, `{"seconds":5}`, recorder.Header().Get("X-Lighting-Other-Ratios"))
+	assert.Empty(t, recorder.Header().Get("X-New-Api-Other-Ratios"))
 }
 
 // The submit presenter may answer with the vendor's status; a native route that
@@ -129,11 +130,13 @@ export function buildSubmitRequest(){return {}} export function parseSubmitRespo
 	accepted := httptest.NewRecorder()
 	present(accepted, false)
 	assert.Equal(t, http.StatusAccepted, accepted.Code)
+	assert.JSONEq(t, `{}`, accepted.Header().Get("X-Lighting-Other-Ratios"))
 	assert.JSONEq(t, `{"id":"task_public"}`, accepted.Body.String())
 
 	streamed := httptest.NewRecorder()
 	present(streamed, true)
 	assert.Equal(t, "data: {}\n\n", streamed.Body.String())
+	assert.Empty(t, streamed.Header().Get("X-Lighting-Other-Ratios"))
 }
 
 func TestPresentTaskSubmissionFallbackUsesPersistedPublicID(t *testing.T) {

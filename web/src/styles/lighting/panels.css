@@ -4,7 +4,10 @@
   margin-inline: auto;
 }
 .lighting-section > [data-slot='section-header'] {
-  padding-block: 26px 20px;
+  padding-block: 16px 14px;
+}
+.lighting-section > [data-slot='section-header']:has(> :only-child:empty) {
+  padding-bottom: 0;
 }
 .lighting-section > [data-slot='section-header'] > div:last-child {
   align-items: flex-start;

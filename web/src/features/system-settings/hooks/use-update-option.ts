@@ -65,6 +65,9 @@ export function useUpdateOption() {
       if (data.success) {
         // Always refresh system-options
         queryClient.invalidateQueries({ queryKey: ['system-options'] })
+        if (variables.key === 'Notice') {
+          void queryClient.invalidateQueries({ queryKey: ['notice'] })
+        }
         if (variables.key.startsWith('model_visibility.')) {
           void queryClient.invalidateQueries({
             queryKey: MODEL_CATALOG_QUERY_KEY,

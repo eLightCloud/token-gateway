@@ -636,6 +636,28 @@ it('lets an authorized administrator add available quota from the reseller row',
   expect(get).toHaveBeenCalledTimes(2)
 })
 
+it('persists a member language choice without overwriting other preferences', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 8,
+    role: 1,
+    username: 'member',
+    setting: '{"theme":"dark"}',
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<LanguageSwitcher />)
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Switch to Simplified Chinese' })
+  )
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/user/self', { language: 'zhCN' })
+  )
+  expect(
+    JSON.parse(String(useAuthStore.getState().auth.user?.setting))
+  ).toMatchObject({ theme: 'dark', language: 'zhCN' })
+})
+
 it('changes an agent interface language without calling the forbidden profile endpoint', async () => {
   useAuthStore.getState().auth.setUser({
     id: 2,
@@ -647,10 +669,12 @@ it('changes an agent interface language without calling the forbidden profile en
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
   render(<LanguageSwitcher />)
-  await userEvent.click(screen.getByRole('button', { name: 'Change language' }))
-  await userEvent.click(
-    await screen.findByRole('menuitem', { name: 'English' })
-  )
+  const toggle = screen.getByRole('button', { name: /Switch to|切换至/ })
+  const language = toggle.textContent
+  await userEvent.click(toggle)
+  expect(toggle.textContent).not.toBe(language)
+  expect(screen.queryByRole('menu')).toBeNull()
+  await userEvent.click(toggle)
   expect(put).not.toHaveBeenCalled()
 })
 

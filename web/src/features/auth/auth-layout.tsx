@@ -28,24 +28,40 @@ import { useSystemConfig } from '@/hooks/use-system-config'
 import { AuthShowcase } from './components/auth-showcase'
 
 type AuthLayoutProps = {
+  showcase?: React.ReactNode
+  pricingReturn?: string
   children: React.ReactNode
 }
 
-export function AuthLayout({ children }: AuthLayoutProps) {
+export function AuthLayout({
+  children,
+  showcase,
+  pricingReturn,
+}: AuthLayoutProps) {
   const { t } = useTranslation()
   const { systemName, logo, loading } = useSystemConfig()
 
   return (
-    <main className='auth-page lighting-access portal-auth'>
-      <Link className='auth-home-link' to='/'>
-        <ArrowLeft size={16} aria-hidden='true' />
-        {t('Back to home')}
-      </Link>
+    <main
+      className='auth-page lighting-access portal-auth'
+      data-signin={!!showcase}
+    >
+      {pricingReturn ? (
+        <a className='auth-home-link' href={pricingReturn}>
+          <ArrowLeft size={16} aria-hidden />
+          {t('Back to models and pricing')}
+        </a>
+      ) : (
+        <Link className='auth-home-link' to='/'>
+          <ArrowLeft size={16} aria-hidden='true' />
+          {t('Back to home')}
+        </Link>
+      )}
       <div className='auth-console-link'>
         <LanguageSwitcher />
       </div>
       <div className='auth-layout'>
-        <AuthShowcase />
+        {showcase ?? <AuthShowcase />}
         <section className='auth-card' aria-label={t('Account access')}>
           <Link to='/' className='auth-brand'>
             {loading ? (

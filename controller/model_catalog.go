@@ -28,7 +28,12 @@ func GetModelCatalog(c *gin.Context) {
 
 	usableGroups := service.GetUserUsableGroups(group)
 	pricing = filterPricingByUsableGroups(pricing, usableGroups)
-	vendors := model.GetVendors()
+	directory, err := model.BuildModelDirectory(pricing, model.GetVendors())
+	if err != nil {
+		resellerResponse(c, nil, err)
+		return
+	}
+	pricing, vendors := directory.Pricing, directory.Vendors
 	pricing, visibilityFilter, err := modelCatalogPricing(c, pricing, vendors, usableGroups)
 	if err != nil {
 		resellerResponse(c, nil, err)
@@ -41,9 +46,13 @@ func GetModelCatalog(c *gin.Context) {
 		}
 	}
 
+	entries := modelCatalogEntries(pricing)
+	for i := range entries {
+		entries[i].DisplayName = directory.Models[entries[i].ModelName].DisplayName
+	}
 	response := gin.H{
 		"success":            true,
-		"data":               modelCatalogEntries(pricing),
+		"data":               entries,
 		"vendors":            vendors,
 		"group_ratio":        groupRatio,
 		"usable_group":       usableGroups,

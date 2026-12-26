@@ -16,68 +16,96 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Languages, Check } from 'lucide-react'
-import { useCallback } from 'react'
+import { Globe2 } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
-import {
-  INTERFACE_LANGUAGE_OPTIONS,
-  normalizeInterfaceLanguage,
-} from '@/i18n/languages'
-import { api } from '@/lib/api'
-import { cn } from '@/lib/utils'
+import { updateUserLanguage } from '@/features/profile/api'
+import { parseUserSettings } from '@/features/profile/lib'
+import { rememberGuestLanguage } from '@/i18n/guest-language'
+import { normalizeInterfaceLanguage } from '@/i18n/languages'
+import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 export function LanguageSwitcher() {
   const { i18n, t } = useTranslation()
+  const [saving, setSaving] = useState(false)
   const user = useAuthStore((s) => s.auth.user)
-  const currentLanguage = normalizeInterfaceLanguage(i18n.language)
-  const handleChangeLanguage = useCallback(
-    async (code: string) => {
-      await i18n.changeLanguage(code)
-      if (user && user.reseller_kind !== 'agent') {
-        try {
-          await api.put('/api/user/self', { language: code })
-        } catch {
-          // Best-effort persistence; don't block the UI on failure
-        }
+  const current = normalizeInterfaceLanguage(i18n.language)
+  const next = current === 'en' ? 'zhCN' : 'en'
+  const label =
+    next === 'en' ? t('Switch to English') : t('Switch to Simplified Chinese')
+  const change = async () => {
+    const section =
+      window.scrollY > 0
+        ? [
+            ...document.querySelectorAll('main .lighting-portal > section[id]'),
+          ].find((element) => {
+            const bounds = element.getBoundingClientRect()
+            return (
+              bounds.top <= window.innerHeight / 2 &&
+              bounds.bottom > window.innerHeight / 2
+            )
+          })
+        : undefined
+    const top = section?.getBoundingClientRect().top
+    setSaving(true)
+    try {
+      await i18n.changeLanguage(next)
+      if (section && top !== undefined) {
+        requestAnimationFrame(() => {
+          if (section.isConnected) {
+            window.scrollBy({
+              top: section.getBoundingClientRect().top - top,
+              behavior: 'instant',
+            })
+          }
+        })
       }
-    },
-    [i18n, user]
-  )
-
+      if (!user) {
+        rememberGuestLanguage(next)
+        return
+      }
+      if (
+        user.reseller_kind === 'agent' ||
+        useAuthStore.getState().auth.user !== user
+      ) {
+        return
+      }
+      requireServerSuccess(await updateUserLanguage(next))
+      const auth = useAuthStore.getState().auth
+      if (auth.user !== user) return
+      const settings =
+        typeof user.setting === 'string'
+          ? parseUserSettings(user.setting)
+          : user.setting
+      auth.setUser({
+        ...user,
+        language: next,
+        setting: JSON.stringify({ ...settings, language: next }),
+      })
+    } catch (error) {
+      await i18n.changeLanguage(current)
+      handleServerError(error, t('Failed to update settings'))
+    } finally {
+      setSaving(false)
+    }
+  }
   return (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger
-        render={<Button variant='ghost' size='icon' className='h-9 w-9' />}
-      >
-        <Languages className='size-[1.2rem]' />
-        <span className='sr-only'>{t('Change language')}</span>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align='end'>
-        {INTERFACE_LANGUAGE_OPTIONS.map((lang) => (
-          <DropdownMenuItem
-            key={lang.code}
-            onClick={() => handleChangeLanguage(lang.code)}
-          >
-            {lang.label}
-            <Check
-              size={14}
-              className={cn(
-                'ms-auto',
-                currentLanguage !== lang.code && 'hidden'
-              )}
-            />
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <Button
+      className='portal-language'
+      variant='ghost'
+      aria-label={label}
+      title={label}
+      onClick={change}
+      disabled={saving}
+    >
+      <Globe2 aria-hidden />
+      <span lang={next === 'en' ? 'en' : 'zh-CN'}>
+        {next === 'en' ? 'EN' : '中文'}
+      </span>
+    </Button>
   )
 }

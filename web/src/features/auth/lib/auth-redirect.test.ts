@@ -26,6 +26,8 @@ const origin = 'https://dashboard.example.com'
 
 describe('authentication redirect validation', () => {
   test('preserves safe internal paths, search parameters, and fragments', () => {
+    const pricing = '/pricing/team%2Fmodel?tab=api&tokenUnit=1M#examples'
+    expect(sanitizeAuthRedirect(pricing, origin)).toBe(pricing)
     expect(sanitizeAuthRedirect('/console?tab=usage#recent', origin)).toBe(
       '/console?tab=usage#recent'
     )
@@ -45,6 +47,13 @@ describe('authentication redirect validation', () => {
       '//attacker.example/path',
       'https://attacker.example/path',
       'javascript:alert(1)',
+      '/a/..//attacker.example/path',
+      '/%2e%2e//attacker.example',
+      '/sign-in?redirect=/sign-in',
+      '/otp',
+      'https://user@dashboard.example.com/path',
+      '/%5cattacker.example',
+      '/%2fattacker.example',
       '/\\attacker.example/path',
       'https:\\attacker.example/path',
     ]

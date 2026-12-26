@@ -16,6 +16,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_visibility"
@@ -187,7 +189,7 @@ func TestModelCatalogVisibility(t *testing.T) {
 		model.RealtimePricingItem{Model: domestic, Ratio: "1", ChannelIDs: []int{channel.Id}},
 		model.RealtimePricingItem{Model: unknown, Ratio: "0.7", ChannelIDs: []int{disabledChannel.Id}},
 	)
-	savePrices(agent.Id, "user", managed.Id, model.RealtimePricingItem{Model: foreign, Ratio: "0.8", ChannelIDs: []int{channel.Id}})
+	savePrices(agent.Id, "user", managed.Id, model.RealtimePricingItem{Model: foreign, Ratio: "0.9", ChannelIDs: []int{channel.Id}})
 
 	suffix, err := common.GenerateRandomCharsKey(43)
 	require.NoError(t, err)
@@ -571,5 +573,169 @@ func TestModelCatalogVisibility(t *testing.T) {
 			}
 			assert.Equal(t, 2, found)
 		}
+	})
+
+	t.Run("directory follows relay reasoning mappings", func(t *testing.T) {
+		const id = "gpt-5.1-high"
+		channel := model.Channel{Name: "reasoning", Status: 1, Type: 1, Models: id, Group: "default"}
+		require.NoError(t, db.Create(&channel).Error)
+		for _, tc := range []struct{ mapping, target string }{
+			{`{"gpt-5.1":"alias","alias":"doubao-seedance-2-5-260628"}`, "doubao-seedance-2-5-260628"},
+			{`{"gpt-5.1-high":"explicit","gpt-5.1":"alias"}`, "explicit"},
+			{`{"gpt-5.1-high":""}`, id},
+			{`{"gpt-5.1":"alias","alias":"gpt-5.1-high"}`, ""},
+		} {
+			require.NoError(t, db.Model(&channel).Update("model_mapping", tc.mapping).Error)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set("model_mapping", tc.mapping)
+			info := &relaycommon.RelayInfo{OriginModelName: id, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: id}}
+			err := helper.ModelMappedHelper(c, info, nil)
+			dir, loadErr := model.BuildModelDirectory(nil, nil)
+			require.NoError(t, loadErr)
+			entry := dir.Models[id]
+			require.NotNil(t, entry)
+			require.Len(t, entry.Sources, 1)
+			assert.Equal(t, tc.target, entry.Sources[0].Target)
+			if tc.target == "" {
+				require.Error(t, err)
+				assert.False(t, entry.Available)
+				continue
+			}
+			require.NoError(t, err)
+			assert.Equal(t, info.UpstreamModelName, entry.Sources[0].Target)
+			assert.True(t, entry.Available)
+			if strings.Contains(tc.target, "seedance") {
+				assert.Equal(t, "字节跳动", entry.Manufacturer)
+			}
+		}
+	})
+
+	t.Run("supplier identities, channel dependencies and catalog overrides", func(t *testing.T) {
+		const endpoint = "/api/channel/suppliers"
+		originalURL := "https://a.example/v1/"
+		legacy := model.Channel{Name: "Manual", Type: 1, Status: 1, Group: "default", Models: "legacy-test", BaseURL: &originalURL}
+		require.NoError(t, db.Create(&legacy).Error)
+		send := func(path string, body any, want bool) {
+			t.Helper()
+			raw, err := common.Marshal(body)
+			require.NoError(t, err)
+			result := call(t, http.MethodPut, path, rootToken, raw)
+			require.Contains(t, result.Body.String(), fmt.Sprintf(`"success":%t`, want), result.Body.String())
+		}
+		load := func() model.SupplyDirectory {
+			t.Helper()
+			d, err := model.LoadSuppliers(db, false)
+			require.NoError(t, err)
+			return d
+		}
+		assert.NotContains(t, call(t, http.MethodGet, "/api/channel/directory", customerToken, nil).Body.String(), `"success":true`)
+		assert.NotContains(t, call(t, http.MethodPut, endpoint, customerToken, []byte("{}")).Body.String(), `"success":true`)
+		assert.Error(t, model.UpdateOption("supply.directory", "{}"))
+		assert.Error(t, model.UpdateOptionsBulk(map[string]string{"supply.catalog": "{}"}))
+		change := model.SupplierChange{Supplier: model.Supplier{Name: "Directory A", Addresses: []model.SupplierAddress{{Name: "main", URL: "https://a.example/v1"}, {Name: "backup", URL: "https://b.example"}}}}
+		for _, bad := range []string{"https://name:pass@host", "https://host?q=secret", "https://host#secret", "https://b.example/", "file:///local"} {
+			change.Supplier.Addresses[0].URL = bad
+			send(endpoint, change, false)
+		}
+		change.Supplier.Addresses[0].URL = "https://a.example/v1"
+		send(endpoint, change, true)
+		send(endpoint, change, false)
+		change.Revision = load().Revision
+		change.Supplier.Name = "Directory B"
+		send(endpoint, change, true)
+		d := load()
+		require.Len(t, d.Suppliers, 2)
+		a, b := d.Suppliers[0], d.Suppliers[1]
+		assert.NotEqual(t, a.ID, b.ID)
+		edit := gin.H{"id": legacy.Id, "type": 1, "models": legacy.Models, "group": "default", "name": "Retained"}
+		send("/api/channel/", edit, true)
+		edit["base_url"] = originalURL
+		edit["name"] = "Renamed"
+		send("/api/channel/", edit, true)
+		edit["base_url"] = "https://arbitrary.example"
+		send("/api/channel/", edit, false)
+		copyResponse := call(t, http.MethodPost, fmt.Sprintf("/api/channel/copy/%d", legacy.Id), rootToken, nil)
+		require.Contains(t, copyResponse.Body.String(), `"success":true`)
+		var copied model.Channel
+		require.NoError(t, db.Where("name = ?", "Renamed_copy").First(&copied).Error)
+		require.Equal(t, originalURL, copied.GetBaseURL())
+		assert.NotContains(t, load().Bindings, legacy.Id)
+		assert.NotContains(t, load().Bindings, copied.Id)
+
+		const custom = "seedance-2.5-j"
+		mapping := `{"seedance-2.5-j":"doubao-seedance-2-5-260628"}`
+		rows := []model.Channel{}
+		for i, index := range []int{0, 0, 1} {
+			address := a.Addresses[index]
+			rows = append(rows, model.Channel{Name: fmt.Sprintf("directory-%d", i), Type: 1, Status: 1, Group: "default", Models: custom, ModelMapping: &mapping, BaseURL: &address.URL, Supply: &model.SupplyBinding{Supplier: a.ID, Address: address.ID}})
+		}
+		require.NoError(t, model.BatchInsertChannels(rows))
+		matches, err := model.SearchChannels("Directory A", "", "", false)
+		require.NoError(t, err)
+		assert.Len(t, matches, 3)
+		matches, err = model.SearchChannels("Directory B", "", "", false)
+		require.NoError(t, err)
+		assert.Empty(t, matches)
+		detail := call(t, http.MethodGet, fmt.Sprintf("/api/channel/%d", rows[0].Id), rootToken, nil)
+		require.Contains(t, detail.Body.String(), a.Addresses[0].ID)
+		send("/api/channel/", gin.H{"id": rows[0].Id, "name": rows[0].Name, "type": 1, "models": custom, "group": "default", "base_url": "https://not-registered.example", "supply": rows[0].Supply}, false)
+		invalid := rows[0]
+		invalid.Supply = &model.SupplyBinding{Supplier: b.ID, Address: a.Addresses[0].ID}
+		require.Error(t, invalid.Update())
+		change = model.SupplierChange{Revision: load().Revision, Supplier: a, Remove: true}
+		send(endpoint, change, false)
+		change.Remove = false
+		change.Supplier.Addresses[0].URL = "https://new.example"
+		send(endpoint, change, false)
+		change.Confirm = []int{rows[0].Id, rows[1].Id}
+		send(endpoint, change, true)
+		for _, id := range []int{legacy.Id, copied.Id} {
+			unchanged, err := model.GetChannelById(id, false)
+			require.NoError(t, err)
+			require.Equal(t, originalURL, unchanged.GetBaseURL())
+		}
+		edit["base_url"] = a.Addresses[1].URL
+		edit["supply"] = model.SupplyBinding{Supplier: a.ID, Address: a.Addresses[1].ID}
+		send("/api/channel/", edit, true)
+		assert.Equal(t, a.Addresses[1].ID, load().Bindings[legacy.Id].Address)
+		assert.NotContains(t, load().Bindings, copied.Id)
+		for i, row := range rows {
+			saved, err := model.GetChannelById(row.Id, false)
+			require.NoError(t, err)
+			expected := "https://new.example"
+			if i == 2 {
+				expected = "https://b.example"
+			}
+			assert.Equal(t, expected, saved.GetBaseURL())
+		}
+		result := call(t, http.MethodGet, "/api/channel/directory", rootToken, nil)
+		require.Contains(t, result.Body.String(), `"success":true`)
+		assert.NotContains(t, result.Body.String(), `"key":`)
+		projection, err := model.BuildModelDirectory(nil, nil)
+		require.NoError(t, err)
+		require.Len(t, projection.Models[custom].Sources, 3)
+		assert.Equal(t, "字节跳动", projection.Models[custom].Manufacturer)
+		other := `{"seedance-2.5-j":"gpt-4"}`
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", rows[1].Id).Update("model_mapping", other).Error)
+		projection, err = model.BuildModelDirectory(nil, nil)
+		require.NoError(t, err)
+		assert.Empty(t, projection.Models[custom].Manufacturer)
+		send("/api/models/directory", gin.H{"id": custom, "brand": "OpenAI"}, true)
+		projection, err = model.BuildModelDirectory(nil, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "OpenAI", projection.Models[custom].Manufacturer)
+		send("/api/models/directory", gin.H{"id": custom}, true)
+		projection, err = model.BuildModelDirectory(nil, nil)
+		require.NoError(t, err)
+		assert.Empty(t, projection.Models[custom].Manufacturer)
+		send("/api/models/directory", gin.H{"id": domestic, "display_name": "Display A"}, true)
+		body := call(t, http.MethodGet, catalog, rootToken, nil).Body.String()
+		assert.Contains(t, body, "Display A")
+		assert.NotContains(t, body, "new.example")
+		assert.NotContains(t, body, "Directory A")
+		send("/api/models/directory", gin.H{"id": domestic, "hidden": true}, true)
+		assert.NotContains(t, call(t, http.MethodGet, catalog, rootToken, nil).Body.String(), `"model_name":"`+domestic+`"`)
+		assert.Contains(t, call(t, http.MethodGet, original, rootToken, nil).Body.String(), `"model_name":"`+domestic+`"`)
+		assert.Contains(t, call(t, http.MethodPost, "/api/ratio_sync/fetch", rootToken, []byte("{}")).Body.String(), "Upstream price synchronization is disabled")
 	})
 }

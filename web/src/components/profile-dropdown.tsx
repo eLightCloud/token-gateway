@@ -25,7 +25,7 @@ import {
   Settings,
   ShieldCheck,
 } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SignOutDialog } from '@/components/sign-out-dialog'
@@ -48,8 +48,10 @@ import { useAuthStore } from '@/stores/auth-store'
 const avatarFallbackClassName = 'font-semibold text-white'
 
 export function ProfileDropdown({
+  shortcuts,
   showIdentity = false,
 }: {
+  shortcuts?: ReactNode
   showIdentity?: boolean
 }) {
   const { t } = useTranslation()
@@ -74,6 +76,7 @@ export function ProfileDropdown({
           render={
             <Button
               variant='ghost'
+              aria-label={shortcuts ? t('Account menu') : undefined}
               className={
                 showIdentity ? 'console-account' : 'relative size-6 p-0'
               }
@@ -130,6 +133,7 @@ export function ProfileDropdown({
 
           <DropdownMenuSeparator />
 
+          {shortcuts}
           <DropdownMenuItem onClick={() => navigate({ to: '/profile' })}>
             <User className='size-4' />
             {t('Profile')}

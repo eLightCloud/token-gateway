@@ -37,12 +37,16 @@ type TwoFABackupCode struct {
 
 // GetTwoFAByUserId 根据用户ID获取2FA设置
 func GetTwoFAByUserId(userId int) (*TwoFA, error) {
+	return getTwoFAByUserID(DB, userId)
+}
+
+func getTwoFAByUserID(db *gorm.DB, userId int) (*TwoFA, error) {
 	if userId == 0 {
 		return nil, errors.New("user ID is empty")
 	}
 
 	var twoFA TwoFA
-	err := DB.Where("user_id = ?", userId).First(&twoFA).Error
+	err := db.Where("user_id = ?", userId).First(&twoFA).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil // 返回nil表示未设置2FA

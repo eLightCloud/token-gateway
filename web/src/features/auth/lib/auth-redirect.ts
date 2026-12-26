@@ -71,7 +71,12 @@ export function sanitizeAuthRedirect(
 
   if (
     !allowedRedirectProtocols.has(redirectURL.protocol) ||
-    redirectURL.origin !== trustedOrigin.origin
+    redirectURL.origin !== trustedOrigin.origin ||
+    redirectURL.username ||
+    redirectURL.password ||
+    [...target].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ||
+    /^\/(?:\/|%2f|%5c|%25(?:2f|5c))/i.test(redirectURL.pathname) ||
+    /^\/(?:sign-in|otp)(?:\/|$)/i.test(redirectURL.pathname)
   ) {
     return null
   }

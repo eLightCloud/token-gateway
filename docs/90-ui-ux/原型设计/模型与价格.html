@@ -1,0 +1,730 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="查看 Lighting 模型目录、接口协议与示例价格。">
+  <title>模型与价格 · Lighting</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #101c37;
+      --secondary: #536381;
+      --muted: #667085;
+      --brand: #2457d6;
+      --brand-hover: #1946b8;
+      --line: #dbe2ed;
+      --surface: #fff;
+      --canvas: #f6f8fc;
+      --good: #03694b;
+      --good-soft: #d9f8ed;
+      --warning: #90400c;
+      --warning-soft: #fff0d8;
+      --dark: #10203e;
+      font-family: Inter, "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 96px; }
+    body { margin: 0; min-width: 320px; color: var(--ink); background: var(--surface); font-size: 15px; line-height: 1.7; }
+    button, input, select { font: inherit; }
+    button, a, summary { touch-action: manipulation; }
+    button, summary { cursor: pointer; }
+    a { color: var(--brand); text-decoration: none; }
+    a:hover { text-decoration: underline; text-underline-offset: 4px; }
+    h1, h2, h3, p, dl, dd, pre { margin: 0; }
+    h1, h2, h3 { text-wrap: balance; }
+    ol { padding-left: 23px; }
+    li { margin-bottom: 10px; color: var(--secondary); }
+    li::marker { color: var(--brand); font-weight: 600; }
+    img, svg { display: block; }
+    [hidden] { display: none !important; }
+    :focus-visible { outline: 3px solid #a66a00; outline-offset: 3px; }
+    ::selection { background: #d6e6ff; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+    .skip-link { position: fixed; top: 8px; left: 8px; z-index: 100; padding: 8px 12px; border-radius: 8px; background: var(--surface); box-shadow: 0 8px 30px #101c3720; }
+    .skip-link:not(:focus) { clip-path: inset(50%); }
+    .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .wrap { width: min(1152px, 92vw); margin-inline: auto; }
+    .row, .flex, .tabs { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .row { justify-content: space-between; }
+    .k { color: var(--brand); font-size: 12px; font-weight: 700; letter-spacing: 1.4px; }
+    .small, small { color: var(--secondary); font-size: 13px; }
+    .lead { max-width: 780px; color: var(--secondary); font-size: 17px; line-height: 1.85; }
+    .btn, button, select, input { min-height: 40px; padding: 9px 15px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: inherit; font-weight: 550; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; color: #162645; }
+    .btn:hover, button:hover { border-color: var(--brand); color: var(--brand); text-decoration: none; }
+    .btn-primary, button[aria-pressed="true"] { border-color: var(--brand); background: var(--brand); color: #fff; }
+    .btn-primary:hover, button[aria-pressed="true"]:hover { border-color: var(--brand-hover); background: var(--brand-hover); color: #fff; }
+    .btn-text { padding-inline: 8px; border-color: transparent; background: transparent; }
+    .icon-button { display: inline-grid; place-items: center; width: 40px; min-height: 40px; padding: 0; border-color: transparent; color: var(--secondary); }
+    .brand { display: inline-flex; align-items: center; gap: 12px; color: var(--ink); }
+    .brand:hover { text-decoration: none; }
+    .brand-mark { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; background: var(--brand); color: #fff; box-shadow: 0 7px 18px #2457d626; }
+    .brand-mark .icon { width: 22px; height: 22px; stroke-width: 2.1; }
+    .brand-name { display: block; font-size: 20px; font-weight: 700; line-height: 1.1; letter-spacing: -.6px; }
+    .brand-caption { display: block; margin-top: 3px; color: var(--muted); font-size: 8px; line-height: 1; letter-spacing: 1px; text-transform: uppercase; }
+    .site-header { position: sticky; top: 0; z-index: 40; border-bottom: 1px solid var(--line); background: #ffffffed; backdrop-filter: blur(16px); }
+    .header-inner { display: flex; align-items: center; gap: 24px; height: 80px; }
+    .desktop-nav { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+    .desktop-nav a { padding: 8px 12px; color: #354465; font-size: 14px; font-weight: 600; }
+    .header-actions { display: flex; align-items: center; gap: 8px; }
+    .header-actions > .login { padding: 8px 10px; font-size: 14px; font-weight: 600; }
+    .notification-link { position: relative; }
+    .notification-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border: 1px solid #fff; border-radius: 50%; background: #f04438; }
+    .mobile-sections { display: none; }
+    @media (max-width: 1149px) {
+      .desktop-nav { display: none; }
+      .mobile-sections { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; width: 92vw; margin: auto; padding: 8px 0 16px; }
+      .mobile-sections a { padding-block: 4px; color: #354465; font-size: 14px; font-weight: 600; }
+      .header-inner { height: 68px; }
+      .header-actions { margin-left: auto; }
+    }
+    @media (max-width: 640px) {
+      .mobile-sections { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .brand-caption { display: none; }
+      .brand-name { font-size: 17px; }
+      .brand-mark { width: 34px; height: 34px; }
+      .header-inner { gap: 8px; }
+      .header-actions { gap: 2px; }
+      .header-actions .btn { padding-inline: 10px; font-size: 13px; }
+      .header-actions > .login { padding-inline: 5px; }
+    }
+    @media (max-width: 379px) {
+      .header-actions > .btn { display: none; }
+      .brand { gap: 8px; }
+    }
+    body { background: var(--canvas); font-size: 14px; }
+    .wrap { width: min(1320px, 94vw); }
+    .header-inner { height: 72px; }
+    .desktop-nav { margin-inline: auto; }
+    nav a[aria-current] { color: var(--brand); }
+    .desktop-nav a[aria-current] { background: #edf3ff; border-radius: 8px; }
+    .title-line { margin: 36px 0 26px; gap: 20px; }
+    h1 { font-size: 32px; letter-spacing: -.03em; line-height: 1.4; }
+    .sub { font-size: 14px; color: var(--secondary); margin-top: 6px; }
+    .search { width: min(480px, 100%); position: relative; }
+    .search input { width: 100%; height: 48px; padding: 0 60px 0 46px; font-weight: 400; border-radius: 11px; }
+    .search input:focus { outline: 3px solid #2457d61f; border-color: var(--brand); }
+    .search .icon, kbd { position: absolute; top: 50%; transform: translateY(-50%); color: var(--secondary); }
+    .search .icon { left: 16px; width: 20px; height: 20px; }
+    kbd { right: 13px; padding: 2px 7px; font: 12px/1.45 system-ui; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); }
+    .catalog { display: grid; grid-template-columns: 235px minmax(0,1fr); gap: 24px; align-items: start; margin-bottom: 56px; }
+    .surface { background: white; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 2px 4px #19356803; }
+    #filters { padding: 0 18px; }
+    #sidebar { position: sticky; top: 86px; max-height: calc(100dvh - 102px); overflow: auto; scrollbar-width: thin; }
+    .filter-title { height: 60px; font-size: 16px; border-bottom: 1px solid var(--line); }
+    .link { border: 0; background: transparent; color: var(--brand); min-height: 34px; font-size: 13px; padding: 4px 0; }
+    .link:hover { color: var(--brand-hover); text-decoration: underline; }
+    details { padding: 15px 0 18px; }
+    details + details { border-top: 1px solid #e8ecf3; }
+    summary { display: flex; align-items: center; justify-content: space-between; font-weight: 650; list-style: none; }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: ""; width: 6px; height: 6px; border: solid var(--secondary); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: 0 5px 2px 0; }
+    details[open] summary::after { transform: rotate(225deg); margin-top: 6px; }
+    .options { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }
+    .options button, .pills button { padding: 5px 10px; min-height: 30px; font-size: 13px; font-weight: 500; color: #455675; border-color: #e3e8f1; line-height: 1.5; }
+    .options button:hover, .options [aria-pressed="true"], .pills button { color: var(--brand); background: #edf3ff; border-color: #d3e1ff; }
+    #vendor { display: grid; gap: 2px; }
+    #vendor button { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: none; font-size: 14px; }
+    #vendor small { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; color: inherit; }
+    .logo { width: 20px; height: 20px; flex: none; }
+    .logo.kimi { background: #171e2c; padding: 3px; border-radius: 25%; }
+    .results { min-width: 0; }
+    .categories { display: flex; gap: 26px; border-bottom: 1px solid var(--line); }
+    .categories button { border: none; border-radius: 0; background: none; color: var(--secondary); padding: 11px 2px 15px; font-size: 15px; white-space: nowrap; position: relative; }
+    .categories button:hover, .categories button[aria-pressed="true"] { background: none; color: var(--brand); }
+    .categories button[aria-pressed="true"]::after { content: ""; position: absolute; bottom: -1px; left: 0; width: 100%; height: 3px; background: var(--brand); border-radius: 2px; }
+    .categories span { font-size: 12px; margin-left: 6px; font-weight: 500; }
+    .toolbar { padding: 16px 0; gap: 10px; }
+    .toolbar .flex { gap: 10px; }
+    .count { color: var(--secondary); font-size: 13px; }
+    .count strong { font-size: 16px; color: var(--ink); margin-right: 4px; }
+    .segment, .sort, #open-filters { display: flex; align-items: center; background: white; border: 1px solid var(--line); padding: 3px; border-radius: 9px; }
+    .segment button { display: flex; align-items: center; justify-content: center; font-size: 13px; min-height: 29px; font-weight: 500; padding: 3px 11px; border: 0; border-radius: 6px; color: var(--secondary); }
+    .segment button[aria-pressed="true"], .segment button:hover { background: #eaf1ff; color: var(--brand); font-weight: 600; }
+    #view button { padding: 3px 8px; }
+    .sort { gap: 6px; padding: 0 8px 0 11px; }
+    .sort select { padding: 0; border: none; min-height: 35px; max-width: 132px; font-size: 13px; }
+    .sort .icon { width: 16px; }
+    #open-filters { display: none; font-size: 13px; padding: 0 10px; gap: 6px; min-height: 37px; }
+    .pills:not(:empty) { margin-bottom: 14px; gap: 8px; }
+    table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+    th { position: sticky; top: 73px; z-index: 1; color: #465775; background: #f0f4fa; font-size: 13px; font-weight: 550; white-space: nowrap; }
+    th:first-child { border-radius: 13px 0 0; }
+    th:last-child { border-radius: 0 13px 0 0; }
+    td, th { padding: 13px 12px; text-align: left; }
+    td { border-top: 1px solid #e8edf5; }
+    th:first-child, td:first-child { padding-left: 20px; }
+    td:last-child { padding-right: 20px; }
+    tbody tr:hover { background: #f8faff; }
+    .name { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .name .logo { width: 30px; height: 30px; }
+    .name > div { min-width: 0; }
+    .id { display: flex; align-items: center; gap: 5px; line-height: 1.4; }
+    .id b, .id .link { font-size: 15px; color: var(--ink); overflow-wrap: anywhere; text-align: left; font-weight: 650; min-height: 0; padding: 0; line-height: 1.45; }
+    .id .link:hover { color: var(--brand); }
+    .copy { padding: 4px; flex: none; min-height: 26px; background: transparent; border: 0; color: #7989a4; }
+    .copy .icon { width: 15px; height: 15px; }
+    .name small { display: block; font-size: 12px; margin-top: 2px; }
+    .badge { display: inline-block; font-size: 12px; padding: 2px 8px; line-height: 1.6; border-radius: 5px; color: #39537f; background: #eef3fa; white-space: nowrap; }
+    .badge.dynamic { color: #91520d; background: #fff3df; }
+    .badge.task { color: #713cbe; background: #f3edff; }
+    .badge.call { color: var(--good); background: var(--good-soft); }
+    .amount { font: 550 13px/1.55 Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .api-label { font-size: 12px; color: var(--secondary); }
+    .detail { white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
+    .detail .icon { width: 14px; }
+    .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .card { padding: 18px; display: flex; flex-direction: column; gap: 15px; }
+    .card:hover { border-color: #a7bdec; }
+    .card .name { flex: 1; }
+    .card .row { gap: 6px; }
+    .rate { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .rates { background: var(--canvas); border-radius: 9px; padding: 10px 12px; display: grid; gap: 6px; }
+    .card .rates { min-height: 98px; }
+    .pager { padding: 20px 0; }
+    .pager button, .pager select { padding: 4px 10px; min-width: 34px; min-height: 34px; font-size: 13px; }
+    .pager button:disabled { opacity: .45; cursor: default; }
+    .pager .flex { gap: 6px; }
+    .empty { padding: 60px 16px; text-align: center; }
+    dialog { inset: 0 0 0 auto; border: 0; margin: 0; width: min(540px,100%); max-width: 100%; max-height: 100dvh; height: 100dvh; padding: 0; color: var(--ink); overscroll-behavior: contain; }
+    dialog::backdrop { background: #0b1e4152; }
+    body:has(dialog[open]) { overflow: hidden; }
+    .drawer-head { padding: 12px 24px; border-bottom: 1px solid var(--line); background: white; position: sticky; top: 0; z-index: 2; }
+    .drawer-head h2 { font-size: 18px; }
+    #info { padding: 24px; }
+    #info h3 { font-size: 15px; margin: 24px 0 12px; }
+    #info .name .logo { width: 38px; height: 38px; }
+    #info .id b { font-size: 19px; }
+    #info .categories { margin-top: 18px; }
+    #info .rates { margin: 12px 0; padding: 16px; gap: 12px; }
+    #info .btn { margin-top: 12px; }
+    #info code { overflow-wrap: anywhere; font-size: 13px; }
+    .toast { position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%); background: var(--dark); color: white; padding: 10px 18px; border-radius: 10px; z-index: 60; }
+    @media (max-width: 1250px) {
+      .catalog { grid-template-columns: 205px minmax(0,1fr); gap: 16px; }
+      .cards { grid-template-columns: repeat(2, minmax(0,1fr)); }
+      td, th { padding-inline: 8px; }
+      .protocol-col { display: none; }
+      .desktop-nav a { padding-inline: 9px; }
+    }
+    @media (max-width: 1000px) {
+      #sidebar { display: none; }
+      #open-filters { display: flex; }
+      .catalog { display: block; }
+      #filter-sheet .surface { border: 0; }
+      .title-line { margin: 24px 0 16px; }
+      .search { width: 100%; }
+      .toolbar .flex { gap: 6px; }
+    }
+    @media (max-width: 760px) {
+      .wrap { width: 92vw; }
+      h1 { font-size: 26px; }
+      .title-line { gap: 14px; }
+      .categories { gap: 18px; overflow: auto; scrollbar-width: none; }
+      .categories button { font-size: 14px; padding-block: 10px; }
+      .categories span, kbd { display: none; }
+      .search input { padding-right: 12px; font-size: 14px; }
+      .toolbar { padding-block: 12px; }
+      .toolbar > .flex { width: 100%; justify-content: space-between; }
+      .segment button, #view button { padding-inline: 7px; font-size: 12px; }
+      .sort { padding-inline: 5px; }
+      .sort select { max-width: 84px; font-size: 12px; }
+      .sort .icon { display: none; }
+      .cards { grid-template-columns: 1fr; }
+      .card .rates { min-height: auto; }
+      .price-table, .price-table tbody { display: block; }
+      .price-table thead { display: none; }
+      .price-table tr { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items: center; padding: 14px; gap: 10px 2px; }
+      .price-table tr + tr { border-top: 1px solid var(--line); }
+      .price-table td { border: none; padding: 0; }
+      .price-table td:first-child { grid-column: 1/3; }
+      .price-table td:nth-child(2) { text-align: right; }
+      .price-table td[colspan] { grid-column: 1/-1; }
+      .price-table td:last-child { grid-column: 3; grid-row: 3; text-align: right; }
+      .price-table .protocol-col { display: block; grid-column: 1/3; }
+      .amount[data-label]::before { content: attr(data-label); display: block; font: 12px/1.7 sans-serif; color: var(--secondary); }
+      .amount { font-size: 12px; }
+      .id .link { font-size: 14px; }
+      .name { gap: 8px; }
+      #info { padding: 18px; }
+    }
+    @media (max-width: 400px) {
+      .categories { gap: 12px; }
+      .segment button, #view button { padding-inline: 5px; }
+      .sort select { max-width: 66px; }
+      .amount { font-size: 11px; }
+      .price-table .name .logo { width: 23px; height: 23px; }
+    }
+    @media (max-width: 355px) {
+      .toolbar .flex { gap: 3px; }
+      .segment button, #view button { padding-inline: 4px; }
+      .sort select { max-width: 60px; }
+      .price-table tr { padding-inline: 10px; }
+      .price-table .amount { font-size: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Lucide（ISC）及 Feather 派生图标（MIT），仅用于本地静态原型。 -->
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="icon-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m19 12-7 7-7-7M12 5v14"/></symbol>
+    <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M10.27 21a2 2 0 0 0 3.46 0M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/></symbol>
+    <symbol id="icon-language" viewBox="0 0 24 24"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <!-- @lobehub/icons
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+    -->
+    <symbol id="logo-DeepSeek" viewBox="0 0 24 24"><title>DeepSeek</title><path d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" fill="#4D6BFE"></path></symbol>
+    <symbol id="logo-Qwen" viewBox="0 0 24 24"><title>Qwen</title><path d="M12.604 1.34c.393.69.784 1.382 1.174 2.075a.18.18 0 00.157.091h5.552c.174 0 .322.11.446.327l1.454 2.57c.19.337.24.478.024.837-.26.43-.513.864-.76 1.3l-.367.658c-.106.196-.223.28-.04.512l2.652 4.637c.172.301.111.494-.043.77-.437.785-.882 1.564-1.335 2.34-.159.272-.352.375-.68.37-.777-.016-1.552-.01-2.327.016a.099.099 0 00-.081.05 575.097 575.097 0 01-2.705 4.74c-.169.293-.38.363-.725.364-.997.003-2.002.004-3.017.002a.537.537 0 01-.465-.271l-1.335-2.323a.09.09 0 00-.083-.049H4.982c-.285.03-.553-.001-.805-.092l-1.603-2.77a.543.543 0 01-.002-.54l1.207-2.12a.198.198 0 000-.197 550.951 550.951 0 01-1.875-3.272l-.79-1.395c-.16-.31-.173-.496.095-.965.465-.813.927-1.625 1.387-2.436.132-.234.304-.334.584-.335a338.3 338.3 0 012.589-.001.124.124 0 00.107-.063l2.806-4.895a.488.488 0 01.422-.246c.524-.001 1.053 0 1.583-.006L11.704 1c.341-.003.724.032.9.34zm-3.432.403a.06.06 0 00-.052.03L6.254 6.788a.157.157 0 01-.135.078H3.253c-.056 0-.07.025-.041.074l5.81 10.156c.025.042.013.062-.034.063l-2.795.015a.218.218 0 00-.2.116l-1.32 2.31c-.044.078-.021.118.068.118l5.716.008c.046 0 .08.02.104.061l1.403 2.454c.046.081.092.082.139 0l5.006-8.76.783-1.382a.055.055 0 01.096 0l1.424 2.53a.122.122 0 00.107.062l2.763-.02a.04.04 0 00.035-.02.041.041 0 000-.04l-2.9-5.086a.108.108 0 010-.113l.293-.507 1.12-1.977c.024-.041.012-.062-.035-.062H9.2c-.059 0-.073-.026-.043-.077l1.434-2.505a.107.107 0 000-.114L9.225 1.774a.06.06 0 00-.053-.031zm6.29 8.02c.046 0 .058.02.034.06l-.832 1.465-2.613 4.585a.056.056 0 01-.05.029.058.058 0 01-.05-.029L8.498 9.841c-.02-.034-.01-.052.028-.054l.216-.012 6.722-.012z" fill="url(#lobe-icons-qwen-_R_0_)" fill-rule="nonzero"></path><defs><linearGradient id="lobe-icons-qwen-_R_0_" x1="0%" x2="100%" y1="0%" y2="0%"><stop offset="0%" stop-color="#6336E7" stop-opacity=".84"></stop><stop offset="100%" stop-color="#6F69F7" stop-opacity=".84"></stop></linearGradient></defs></symbol>
+    <symbol id="logo-Zhipu" viewBox="0 0 24 24"><title>Zhipu</title><path d="M11.991 23.503a.24.24 0 00-.244.248.24.24 0 00.244.249.24.24 0 00.245-.249.24.24 0 00-.22-.247l-.025-.001zM9.671 5.365a1.697 1.697 0 011.099 2.132l-.071.172-.016.04-.018.054c-.07.16-.104.32-.104.498-.035.71.47 1.279 1.186 1.314h.366c1.309.053 2.338 1.173 2.286 2.523-.052 1.332-1.152 2.38-2.478 2.327h-.174c-.715.018-1.274.64-1.239 1.368 0 .124.018.23.053.337.209.373.54.658.96.8.75.23 1.517-.125 1.9-.782l.018-.035c.402-.64 1.17-.96 1.92-.711.854.284 1.378 1.226 1.099 2.167a1.661 1.661 0 01-2.077 1.102 1.711 1.711 0 01-.907-.711l-.017-.035c-.2-.323-.463-.58-.851-.711l-.056-.018a1.646 1.646 0 00-1.954.746 1.66 1.66 0 01-1.065.764 1.677 1.677 0 01-1.989-1.279c-.209-.906.332-1.83 1.257-2.043a1.51 1.51 0 01.296-.035h.018c.68-.071 1.151-.622 1.116-1.333a1.307 1.307 0 00-.227-.693 2.515 2.515 0 01-.366-1.403 2.39 2.39 0 01.366-1.208c.14-.195.21-.444.227-.693.018-.71-.506-1.261-1.186-1.332l-.07-.018a1.43 1.43 0 01-.299-.07l-.05-.019a1.7 1.7 0 01-1.047-2.114 1.68 1.68 0 012.094-1.101zm-5.575 10.11c.26-.264.639-.367.994-.27.355.096.633.379.728.74.095.362-.007.748-.267 1.013-.402.41-1.053.41-1.455 0a1.062 1.062 0 010-1.482zm14.845-.294c.359-.09.738.024.992.297.254.274.344.665.237 1.025-.107.36-.396.634-.756.718-.551.128-1.1-.22-1.23-.781a1.05 1.05 0 01.757-1.26zm-.064-4.39c.314.32.49.753.49 1.206 0 .452-.176.886-.49 1.206-.315.32-.74.5-1.185.5-.444 0-.87-.18-1.184-.5a1.727 1.727 0 010-2.412 1.654 1.654 0 012.369 0zm-11.243.163c.364.484.447 1.128.218 1.691a1.665 1.665 0 01-2.188.923c-.855-.36-1.26-1.358-.907-2.228a1.68 1.68 0 011.33-1.038c.593-.08 1.183.169 1.547.652zm11.545-4.221c.368 0 .708.2.892.524.184.324.184.724 0 1.048a1.026 1.026 0 01-.892.524c-.568 0-1.03-.47-1.03-1.048 0-.579.462-1.048 1.03-1.048zm-14.358 0c.368 0 .707.2.891.524.184.324.184.724 0 1.048a1.026 1.026 0 01-.891.524c-.569 0-1.03-.47-1.03-1.048 0-.579.461-1.048 1.03-1.048zm10.031-1.475c.925 0 1.675.764 1.675 1.706s-.75 1.705-1.675 1.705-1.674-.763-1.674-1.705c0-.942.75-1.706 1.674-1.706zm-2.626-.684c.362-.082.653-.356.761-.718a1.062 1.062 0 00-.238-1.028 1.017 1.017 0 00-.996-.294c-.547.14-.881.7-.752 1.257.13.558.675.907 1.225.783zm0 16.876c.359-.087.644-.36.75-.72a1.062 1.062 0 00-.237-1.019 1.018 1.018 0 00-.985-.301 1.037 1.037 0 00-.762.717c-.108.361-.017.754.239 1.028.245.263.606.377.953.305l.043-.01zM17.19 3.5a.631.631 0 00.628-.64c0-.355-.279-.64-.628-.64a.631.631 0 00-.628.64c0 .355.28.64.628.64zm-10.38 0a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64a.631.631 0 00-.628.64c0 .355.279.64.628.64zm-5.182 7.852a.631.631 0 00-.628.64c0 .354.28.639.628.639a.63.63 0 00.627-.606l.001-.034a.62.62 0 00-.628-.64zm5.182 9.13a.631.631 0 00-.628.64c0 .355.279.64.628.64a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64zm10.38.018a.631.631 0 00-.628.64c0 .355.28.64.628.64a.631.631 0 00.628-.64c0-.355-.279-.64-.628-.64zm5.182-9.148a.631.631 0 00-.628.64c0 .354.279.639.628.639a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64zm-.384-4.992a.24.24 0 00.244-.249.24.24 0 00-.244-.249.24.24 0 00-.244.249c0 .142.122.249.244.249zM11.991.497a.24.24 0 00.245-.248A.24.24 0 0011.99 0a.24.24 0 00-.244.249c0 .133.108.236.223.247l.021.001zM2.011 6.36a.24.24 0 00.245-.249.24.24 0 00-.244-.249.24.24 0 00-.244.249.24.24 0 00.244.249zm0 11.263a.24.24 0 00-.243.248.24.24 0 00.244.249.24.24 0 00.244-.249.252.252 0 00-.244-.248zm19.995-.018a.24.24 0 00-.245.248.24.24 0 00.245.25.24.24 0 00.244-.25.252.252 0 00-.244-.248z" fill="#3859FF" fill-rule="nonzero"></path></symbol>
+    <symbol id="logo-ByteDance" viewBox="0 0 24 24"><title>ByteDance</title><path d="M14.944 18.587l-1.704-.445V10.01l1.824-.462c1-.254 1.84-.461 1.88-.453.032 0 .056 2.235.056 4.972v4.973l-.176-.008c-.104 0-.952-.207-1.88-.446z" fill="#00C8D2" fill-rule="nonzero"></path><path d="M7 16.542c0-2.736.024-4.98.064-4.98.032-.008.872.2 1.88.454l1.816.461-.016 4.05-.024 4.049-1.632.422c-.896.23-1.736.445-1.856.469L7 21.523v-4.98z" fill="#3C8CFF" fill-rule="nonzero"></path><path d="M19.24 12.477c0-9.03.008-9.515.144-9.475.072.024.784.207 1.576.406.792.207 1.576.405 1.744.445l.296.08-.016 8.56-.024 8.568-1.624.414c-.888.23-1.728.437-1.856.47l-.24.055v-9.523z" fill="#78E6DC" fill-rule="nonzero"></path><path d="M1 12.509c0-4.678.024-8.505.064-8.505.032 0 .872.207 1.872.454l1.824.461v7.582c0 4.16-.016 7.574-.032 7.574-.024 0-.872.215-1.88.47L1 21.013v-8.505z" fill="#325AB4"></path></symbol>
+    <symbol id="logo-OpenAI" fill-rule="evenodd" viewBox="0 0 24 24"><title>OpenAI</title><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></symbol>
+    <symbol id="logo-Kimi" viewBox="0 0 24 24"><title>Kimi</title><path d="M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z" fill="#1783FF"></path><path d="M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z" fill="#fff"></path></symbol>
+    <symbol id="logo-Minimax" viewBox="0 0 24 24"><title>Minimax</title><defs><linearGradient id="lobe-icons-minimax-_R_0_" x1="0%" x2="100.182%" y1="50.057%" y2="50.057%"><stop offset="0%" stop-color="#E2167E"></stop><stop offset="100%" stop-color="#FE603C"></stop></linearGradient></defs><path d="M16.278 2c1.156 0 2.093.927 2.093 2.07v12.501a.74.74 0 00.744.709.74.74 0 00.743-.709V9.099a2.06 2.06 0 012.071-2.049A2.06 2.06 0 0124 9.1v6.561a.649.649 0 01-.652.645.649.649 0 01-.653-.645V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v7.472a2.037 2.037 0 01-2.048 2.026 2.037 2.037 0 01-2.048-2.026v-12.5a.785.785 0 00-.788-.753.785.785 0 00-.789.752l-.001 15.904A2.037 2.037 0 0113.441 22a2.037 2.037 0 01-2.048-2.026V18.04c0-.356.292-.645.652-.645.36 0 .652.289.652.645v1.934c0 .263.142.506.372.638.23.131.514.131.744 0a.734.734 0 00.372-.638V4.07c0-1.143.937-2.07 2.093-2.07zm-5.674 0c1.156 0 2.093.927 2.093 2.07v11.523a.648.648 0 01-.652.645.648.648 0 01-.652-.645V4.07a.785.785 0 00-.789-.78.785.785 0 00-.789.78v14.013a2.06 2.06 0 01-2.07 2.048 2.06 2.06 0 01-2.071-2.048V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v3.8a2.06 2.06 0 01-2.071 2.049A2.06 2.06 0 010 12.9v-1.378c0-.357.292-.646.652-.646.36 0 .653.29.653.646V12.9c0 .418.343.757.766.757s.766-.339.766-.757V9.099a2.06 2.06 0 012.07-2.048 2.06 2.06 0 012.071 2.048v8.984c0 .419.343.758.767.758.423 0 .766-.339.766-.758V4.07c0-1.143.937-2.07 2.093-2.07z" fill="url(#lobe-icons-minimax-_R_0_)" fill-rule="nonzero"></path></symbol>
+    <symbol id="logo-Claude" viewBox="0 0 24 24"><title>Claude</title><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="#D97757" fill-rule="nonzero"></path></symbol>
+    <symbol id="logo-Gemini" viewBox="0 0 24 24"><title>Gemini</title><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="#3186FF"></path><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#lobe-icons-gemini-0-_R_0_)"></path><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#lobe-icons-gemini-1-_R_0_)"></path><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#lobe-icons-gemini-2-_R_0_)"></path><defs><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-gemini-0-_R_0_" x1="7" x2="11" y1="15.5" y2="12"><stop stop-color="#08B962"></stop><stop offset="1" stop-color="#08B962" stop-opacity="0"></stop></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-gemini-1-_R_0_" x1="8" x2="11.5" y1="5.5" y2="11"><stop stop-color="#F94543"></stop><stop offset="1" stop-color="#F94543" stop-opacity="0"></stop></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-gemini-2-_R_0_" x1="3.5" x2="17.5" y1="13.5" y2="12"><stop stop-color="#FABC12"></stop><stop offset=".46" stop-color="#FABC12" stop-opacity="0"></stop></linearGradient></defs></symbol>
+  </svg>
+
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./默认主页.html" aria-label="Lighting 默认主页">
+        <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-zap"></use></svg></span>
+        <span><span class="brand-name">Lighting</span><span class="brand-caption">Enterprise AI Access</span></span>
+      </a>
+      <nav class="desktop-nav" aria-label="主页导航">
+        <a href="./默认主页.html#tools">工具接入</a>
+        <a href="./模型与价格.html" aria-current="page">模型与价格</a>
+        <a href="./默认主页.html#test">连接测试</a>
+        <a href="./默认主页.html#govern">企业治理</a>
+        <a href="./默认主页.html#monitor">使用监控</a>
+        <a href="./默认主页.html#news">产品动态</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-primary" href="./默认主页.html#test">开始接入 <svg class="icon" aria-hidden="true"><use href="#icon-arrow"></use></svg></a>
+        <button class="icon-button" type="button" data-language aria-label="语言说明" title="语言说明"><svg class="icon" aria-hidden="true"><use href="#icon-language"></use></svg></button>
+        <a class="icon-button notification-link" href="./默认主页.html#news" aria-label="系统公告，查看产品动态"><svg class="icon" aria-hidden="true"><use href="#icon-bell"></use></svg><span class="notification-dot"></span></a>
+        <a class="login" href="./控制台总览.html">登录</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <nav class="mobile-sections" aria-label="页面章节">
+      <a href="./默认主页.html#tools">工具接入</a><a href="./模型与价格.html" aria-current="page">模型与价格</a><a href="./默认主页.html#test">连接测试</a><a href="./默认主页.html#govern">企业治理</a><a href="./默认主页.html#monitor">使用监控</a><a href="./默认主页.html#news">产品动态</a>
+    </nav>
+    <div class="wrap">
+      <div class="row title-line">
+        <div>
+          <h1>模型与价格</h1>
+          <p class="sub" id="summary"></p>
+        </div>
+        <label class="search">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input type="search" id="query" aria-label="搜索模型" placeholder="搜索模型名称、供应商、端点或标签" autocomplete="off">
+          <kbd>⌘ K</kbd>
+        </label>
+      </div>
+      <div class="catalog">
+        <aside id="sidebar" aria-label="模型筛选">
+          <div class="surface" id="filters">
+            <div class="row filter-title"><b>筛选</b><button class="link" data-clear>重置</button></div>
+            <div id="facets"></div>
+          </div>
+        </aside>
+        <section class="results" aria-label="模型目录">
+          <nav class="categories" id="types" aria-label="模型类型"></nav>
+          <div class="row toolbar">
+            <div class="flex">
+              <span class="count" id="count" role="status"></span>
+              <button id="open-filters" aria-haspopup="dialog">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M6 12h12M10 18h4"/></svg>筛选
+              </button>
+            </div>
+            <div class="flex">
+              <div class="segment" role="group" aria-label="价格口径" id="mode"></div>
+              <div class="segment" role="group" aria-label="计价单位" id="unit"></div>
+              <label class="sort">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 20V4m-4 4 4-4 4 4m6-4v16m-4-4 4 4 4-4"/></svg>
+                <select id="sort" aria-label="排序">
+                  <option value="recommended">推荐排序</option>
+                  <option value="requests">请求量最多</option><option value="tokens">Token 用量最多</option>
+                  <option value="name">名称 A–Z</option>
+                  <option value="input-low">输入价从低到高</option><option value="input-high">输入价从高到低</option>
+                  <option value="output-low">输出价从低到高</option><option value="output-high">输出价从高到低</option>
+                  <option value="call-low">按次价从低到高</option><option value="call-high">按次价从高到低</option>
+                </select>
+              </label>
+              <div class="segment" role="group" aria-label="显示方式" id="view">
+                <button data-view="table" aria-label="表格视图" title="表格视图"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14h18M10 9v11"/></svg></button>
+                <button data-view="card" aria-label="卡片视图" title="卡片视图"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="flex pills" id="active"></div>
+          <div id="list"></div>
+          <div class="row pager" id="pager">
+            <label class="small">每页 <select id="size" aria-label="每页模型数"><option>10</option><option>20</option><option>50</option></select> 个模型</label>
+            <nav class="flex" id="pages" aria-label="翻页"></nav>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+  <dialog id="filter-sheet" aria-label="筛选模型">
+    <div class="row drawer-head"><h2>筛选模型</h2><button class="btn-primary" data-close id="done">完成</button></div>
+  </dialog>
+  <dialog id="detail" aria-labelledby="detail-heading">
+    <div class="row drawer-head">
+      <h2 id="detail-heading">模型详情</h2>
+      <button class="icon-button" data-close aria-label="关闭详情"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    </div>
+    <div id="info"></div>
+  </dialog>
+  <div class="toast" role="status" hidden></div>
+  <script>
+    "use strict";
+    const $ = selector => document.querySelector(selector);
+    const providers = {
+      DeepSeek: "DeepSeek", Qwen: "阿里巴巴", Zhipu: "智谱", ByteDance: "字节跳动",
+      Kimi: "Moonshot", Minimax: "MiniMax", OpenAI: "OpenAI", Claude: "Anthropic", Gemini: "Google"
+    };
+    const paths = {
+      "Chat Completions": "/v1/chat/completions", Responses: "/v1/responses",
+      "Claude Messages": "/v1/messages", Gemini: "/v1beta/models/{model}:generateContent",
+      Images: "/v1/images/generations", Videos: "/v1/videos", Embeddings: "/v1/embeddings"
+    };
+    // 静态原型数据。文本模型为每百万 Token 的输入、输出和缓存读取价。
+    // 图像按次，视频按 480p、5 秒的示例任务展示。
+    const samples = [
+      ["DeepSeek-V4-Pro-0813", "DeepSeek", "文本", "204.8K", "推理 编程 工具调用", .671, 2.0129, .0671],
+      ["glm-5.1", "Zhipu", "文本", "200K", "推理 编程 工具调用", .8941, 1.4902, .1341],
+      ["qwen3.5-plus", "Qwen", "多模态", "1M", "视觉 推理 工具调用", .4, 2.4, .04],
+      ["kimi-k2.5", "Kimi", "多模态", "256K", "视觉 编程 推理", .6, 3, .1],
+      ["DeepSeek-V4.1-Flash", "DeepSeek", "文本", "204.8K", "推理 工具调用", .1491, .5964, .003],
+      ["doubao-seedance-2-0-260128", "ByteDance", "视频", "", "文生视频 图生视频", .33788],
+      ["MiniMax-M2.5", "Minimax", "文本", "204.8K", "编程 工具调用", .3, 1.2, .03],
+      ["gpt-4.1-mini", "OpenAI", "多模态", "1M", "视觉 编程 工具调用", .4, 1.6, .1],
+      ["claude-sonnet-4-5", "Claude", "多模态", "200K", "视觉 推理 编程", 3, 15, .3],
+      ["qwen-image-plus", "Qwen", "图像", "", "文生图", .03],
+      ["gemini-2.5-flash", "Gemini", "多模态", "1M", "视觉 推理", .3, 2.5, .03],
+      ["glm-5", "Zhipu", "文本", "200K", "推理 编程", .5964, 1.4901, .1043],
+      ["gpt-4.1", "OpenAI", "多模态", "1M", "视觉 工具调用", 2, 8, .5],
+      ["DeepSeek-R1", "DeepSeek", "文本", "64K", "推理 开源", .55, 2.19, .14],
+      ["qwen3-coder-plus", "Qwen", "文本", "256K", "编程 工具调用", .8, 4, .08],
+      ["kimi-k2-thinking", "Kimi", "文本", "256K", "推理 工具调用", .6, 2.5, .15],
+      ["qwen3-max", "Qwen", "文本", "256K", "推理 工具调用", 1.2, 6, .12],
+      ["doubao-seedance-2-5-260628", "ByteDance", "视频", "", "文生视频 图生视频", .51417],
+      ["claude-haiku-4-5", "Claude", "多模态", "200K", "视觉 工具调用", 1, 5, .1],
+      ["gemini-2.5-pro", "Gemini", "多模态", "1M", "视觉 推理 编程", 1.25, 10, .125],
+      ["glm-4.6", "Zhipu", "文本", "200K", "推理 编程", .6, 2.2, .11],
+      ["text-embedding-v4", "Qwen", "向量", "8K", "检索", .07],
+      ["qwen3-embedding-8b", "Qwen", "向量", "32K", "开源 检索", .1],
+      ["MiniMax-M2.1", "Minimax", "文本", "196K", "编程 工具调用", .3, 1.2, .03],
+      ["deepseek-chat", "DeepSeek", "文本", "128K", "工具调用 开源", .28, .42, .028],
+      ["gpt-image-1", "OpenAI", "图像", "", "文生图 图像编辑", .04],
+      ["doubao-seedream-4-5", "ByteDance", "图像", "", "文生图 图像编辑", .035],
+      ["glm-4.5-air", "Zhipu", "文本", "128K", "推理 工具调用", .2, 1.1, .04],
+      ["kimi-k2-turbo-preview", "Kimi", "文本", "256K", "工具调用 编程", 1, 4, .15]
+    ];
+    const catalog = samples.map(([id, vendor, type, context, tags, ...prices], index) => {
+      const special = { 视频: "Videos", 图像: "Images", 向量: "Embeddings" }[type];
+      const native = { Claude: "Claude Messages", Gemini: "Gemini", OpenAI: "Responses", DeepSeek: "Responses" }[vendor];
+      const endpoint = special ? [special] : [...new Set([native, "Chat Completions"].filter(Boolean))];
+      const billing = { 视频: "任务计费", 图像: "按次计费", 向量: "按量计费" }[type] || (index < 5 ? "动态计费" : "按量计费");
+      const group = ["default"];
+      if (native && !special) group.push("Official API");
+      return { id, vendor, type, context, tag: tags.split(" "), endpoint, billing, group, prices,
+        requests: 10000 - index * 201 + (index % 3) * 780,
+        tokens: special ? 0 : 5000000 - index * 90000 + (index % 4) * 300000,
+        latency: 320 + index * 37, speed: 72 - index };
+    });
+    const facets = { vendor: "供应商", billing: "计费方式", group: "分组", endpoint: "端点类型", tag: "模型标签" };
+    const labels = ["输入", "输出", "缓存读取"];
+    const defaults = { query: "", type: "", vendor: "", billing: "", group: "", endpoint: "", tag: "",
+      mode: "标准", unit: "1M", view: "table", sort: "recommended", page: 1, size: 10 };
+    const state = { ...defaults };
+    const matches = (model, key, value) => [model[key]].flat().includes(value);
+    const label = (key, value) => key === "vendor" ? providers[value] : value;
+    const logo = vendor => `<svg class="logo ${vendor.toLowerCase()}" aria-hidden="true"><use href="#logo-${vendor}"/></svg>`;
+    const copy = value => `<button class="copy" title="复制" aria-label="复制 ${value}" data-copy="${value}"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg></button>`;
+    const names = model => [providers[model.vendor], model.context, model.type].filter(Boolean).join(" · ");
+    const choices = {};
+    for (const key of ["type", ...Object.keys(facets)]) {
+      choices[key] = [...new Set(catalog.flatMap(model => model[key]))];
+    }
+    function options(key, values, allLabel) {
+      const items = allLabel ? ["", ...values] : values;
+      return items.map(value => {
+        const count = catalog.filter(model => !value || matches(model, key, value)).length;
+        let text = value ? label(key, value) : allLabel;
+        if (key === "vendor") {
+          const mark = value ? logo(value) : '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>';
+          text = `${mark}${text}<small>${count}</small>`;
+        }
+        if (key === "type") text += `<span>${count}</span>`;
+        return `<button data-key="${key}" data-value="${value}">${text}</button>`;
+      }).join("");
+    }
+    $("#summary").textContent = `${catalog.length} 个模型 · ${choices.vendor.length} 家供应商 · 示例价格（美元）`;
+    $("#types").innerHTML = options("type", ["文本", "多模态", "图像", "视频", "向量"], "全部模型");
+    $("#facets").innerHTML = Object.entries(facets).map(([key, title]) =>
+      `<details open><summary>${title}</summary><div class="options" id="${key}">${options(key, choices[key], key === "vendor" ? "全部供应商" : "全部")}</div></details>`
+    ).join("");
+    $("#mode").innerHTML = options("mode", ["标准", "充值"]);
+    $("#unit").innerHTML = options("unit", ["1M", "1K"]);
+    if (!navigator.platform.includes("Mac")) $("kbd").textContent = "Ctrl K";
+    const params = new URLSearchParams(location.search);
+    for (const [key, values] of Object.entries({ ...choices, mode: ["标准", "充值"], unit: ["1M", "1K"],
+      view: ["card", "table"], sort: Array.from($("#sort").options, option => option.value) })) {
+      if (values.includes(params.get(key))) state[key] = params.get(key);
+    }
+    state.query = params.get("query") || "";
+    state.page = Math.max(1, parseInt(params.get("page"), 10) || 1);
+    if ([10, 20, 50].includes(Number(params.get("size")))) state.size = Number(params.get("size"));
+    $("#query").value = state.query;
+    $("#size").value = state.size;
+    $("#sort").value = state.sort;
+
+    function filteredModels() {
+      const query = state.query.trim().toLowerCase();
+      const result = catalog.filter(model => {
+        if (!Object.keys(choices).every(key => !state[key] || matches(model, key, state[key]))) return false;
+        const terms = [model.id, model.vendor, names(model), model.billing, ...model.tag, ...model.endpoint, ...model.endpoint.map(key => paths[key])];
+        return terms.join(" ").toLowerCase().includes(query);
+      });
+      if (state.sort === "recommended") return result;
+      if (state.sort === "name") return result.sort((a, b) => a.id.localeCompare(b.id));
+      if (["requests", "tokens"].includes(state.sort)) return result.sort((a, b) => b[state.sort] - a[state.sort]);
+      const [kind, order] = state.sort.split("-");
+      function sortPrice(model) {
+        if (kind === "call") return model.type === "图像" ? model.prices[0] : undefined;
+        if (["视频", "图像"].includes(model.type)) return undefined;
+        return model.prices[kind === "input" ? 0 : 1];
+      }
+      return result.sort((a, b) => {
+        const left = sortPrice(a);
+        const right = sortPrice(b);
+        if (left == null || right == null) return Number(left == null) - Number(right == null);
+        return (left - right) * (order === "low" ? 1 : -1);
+      });
+    }
+
+    const money = new Intl.NumberFormat("en-US", {style: "currency", currency: "USD", maximumFractionDigits: 9});
+    function pricesFor(model, group = state.group) {
+      const factor = (state.mode === "充值" ? .9 : 1) * (group === "Official API" ? 1.2 : 1);
+      const special = { 视频: "480p · 5 秒", 图像: "每次" }[model.type];
+      if (special) return [[special, money.format(model.prices[0] * factor)]];
+      return labels.map((key, i) => [key, model.prices[i] == null ? "—" :
+        money.format(model.prices[i] * factor / (state.unit === "1K" ? 1000 : 1))]);
+    }
+    function identity(model, detailed = false) {
+      const title = detailed ? `<b>${model.id}</b>` : `<button class="link" data-model="${model.id}">${model.id}</button>`;
+      return `<div class="name">${logo(model.vendor)}<div><div class="id">${title}${copy(model.id)}</div><small>${names(model)}</small></div></div>`;
+    }
+    const rates = fields => `<div class="rates">${fields.map(([key, value]) =>
+      `<div class="rate"><small>${key}</small><span class="amount">${value}</span></div>`).join("")}</div>`;
+    function modelItem(model) {
+      const prices = pricesFor(model);
+      const tone = { 动态计费: "dynamic", 任务计费: "task", 按次计费: "call" }[model.billing] || "";
+      const badge = `<span class="badge ${tone}">${model.billing}</span>`;
+      const api = `<span class="api-label" title="${model.endpoint.join(" · ")}">${model.endpoint[0]}${model.endpoint.length > 1 ? " +1" : ""}</span>`;
+      const detail = `<button class="link detail" data-model="${model.id}">详情 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>`;
+      if (state.view === "card") {
+        return `<article class="card surface">${identity(model)}
+          <div class="row">${badge}<small>${model.group.join(" · ")}</small></div>
+          ${rates(prices)}<div class="row">${api}${detail}</div></article>`;
+      }
+      const cells = prices.length === 1
+        ? `<td colspan="3"><span class="amount">${prices[0][1]}</span> <small>/ ${prices[0][0]}</small></td>`
+        : prices.map(([key, value]) => `<td class="amount" data-label="${key}">${value}</td>`).join("");
+      return `<tr><td>${identity(model)}</td><td>${badge}</td>${cells}<td class="protocol-col">${api}</td><td>${detail}</td></tr>`;
+    }
+
+    function render() {
+      const models = filteredModels();
+      const pages = Math.max(1, Math.ceil(models.length / state.size));
+      state.page = Math.min(state.page, pages);
+      const start = (state.page - 1) * state.size;
+      const rows = models.slice(start, start + state.size).map(modelItem).join("");
+      const active = Object.keys(facets).filter(key => state[key]);
+      $("#active").innerHTML = active.map(key =>
+        `<button data-key="${key}" data-value="">${facets[key]} · ${label(key, state[key])}　×</button>`).join("");
+      for (const button of document.querySelectorAll("[data-value]:not(.pills button)")) {
+        button.setAttribute("aria-pressed", String(state[button.dataset.key] === button.dataset.value));
+      }
+      for (const button of document.querySelectorAll("[data-view]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.view === state.view));
+      }
+      $("#done").textContent = `查看 ${models.length} 个模型`;
+      const caption = state.mode === "充值" ? "充值价 · 示例 9 折" : "标准价";
+      $("#count").innerHTML = `<strong>${models.length}</strong>个模型　·　${caption} / ${state.unit} Token`;
+      if (!rows) {
+        $("#list").innerHTML = '<div class="surface empty"><b>未找到匹配的模型</b><p class="sub">请尝试其他关键词，或清除筛选条件。</p><button class="link" data-clear>清除全部筛选</button></div>';
+      } else if (state.view === "table") {
+        $("#list").innerHTML = `<table class="surface price-table" aria-label="模型价格">
+          <thead><tr><th>模型名称</th><th>计费方式</th><th>输入</th><th>输出</th><th>缓存读取</th><th class="protocol-col">支持端点</th><th></th></tr></thead>
+          <tbody>${rows}</tbody></table>`;
+      } else {
+        $("#list").innerHTML = `<div class="cards">${rows}</div>`;
+      }
+      $("#pager").hidden = !models.length;
+      const numbers = Array.from({length: pages}, (_, i) =>
+        `<button data-page="${i+1}" aria-pressed="${i+1 === state.page}">${i+1}</button>`).join("");
+      $("#pages").innerHTML = `<button data-page="${state.page-1}" ${state.page === 1 ? "disabled" : ""}>上一页</button>
+        ${numbers}<button data-page="${state.page+1}" ${state.page === pages ? "disabled" : ""}>下一页</button>`;
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries(state)) {
+        if (defaults[key] !== value) params.set(key, value);
+      }
+      const url = new URL(location.href);
+      url.search = params.toString();
+      history.replaceState(null, "", url);
+    }
+
+    const sheet = $("#detail");
+    function showDetail(model) {
+      const tabs = ["概览与价格", "接口调用", "性能"];
+      $("#info").innerHTML = `${identity(model, true)}
+        <div class="categories" role="group" aria-label="详情内容">${tabs.map(tab => `<button>${tab}</button>`).join("")}</div>
+        <div id="tab-body"></div>`;
+      const buttons = $("#info .categories").children;
+      function showTab(index) {
+        for (const item of buttons) item.setAttribute("aria-pressed", String(item === buttons[index]));
+        let content = "";
+        if (index === 0) {
+          const unit = { 视频: "480p · 5 秒", 图像: "每次" }[model.type] || "每 " + state.unit + " Token";
+          content = `<h3>模型能力</h3><div class="flex">${model.tag.map(tag => `<span class="badge">${tag}</span>`).join("")}</div>
+            <h3>${model.billing} · ${state.mode}价</h3><p class="small">美元 / ${unit} · 示例数据</p>`;
+          if (model.billing === "动态计费") content += '<p class="small">展示当前时段的示例单价，价格随时段变化。</p>';
+          for (const group of model.group) {
+            content += `<h3>${group}　<small>×${group === "Official API" ? "1.2" : "1"}</small></h3>${rates(pricesFor(model, group))}`;
+          }
+          content += '<button class="link" id="show-api">查看支持的接口与连接测试 →</button>';
+        } else if (index === 1) {
+          for (const protocol of model.endpoint) {
+            const path = paths[protocol].replace("{model}", model.id);
+            const params = new URLSearchParams({ model: model.id, protocol });
+            const test = ["Images", "Videos", "Embeddings"].includes(protocol) ? "" :
+              `<a class="btn btn-primary" href="./默认主页.html?${params}#test">带入连接测试 →</a>`;
+            content += `<h3>${protocol}</h3><div class="rates"><div class="rate"><code>POST ${path}</code>${copy(path)}</div></div>${test}`;
+          }
+        } else {
+          const metrics = [["请求量", model.requests.toLocaleString("zh-CN")]];
+          if (model.tokens) metrics.push(["Token 用量", model.tokens.toLocaleString("zh-CN")], ["首字延迟", model.latency + " ms"], ["输出速度", model.speed + " Token/s"]);
+          content = `<h3>近 24 小时 · 示例数据</h3>${rates(metrics)}`;
+        }
+        $("#tab-body").innerHTML = content;
+        if ($("#show-api")) $("#show-api").onclick = () => buttons[1].click();
+      }
+      Array.from(buttons).forEach((button, index) => button.onclick = () => showTab(index));
+      showTab(0);
+      sheet.showModal();
+      sheet.scrollTop = 0;
+    }
+
+    const filterSheet = $("#filter-sheet");
+    $("#open-filters").onclick = () => {
+      filterSheet.append($("#filters"));
+      filterSheet.showModal();
+    };
+    filterSheet.onclose = () => $("#sidebar").append($("#filters"));
+    for (const dialog of [filterSheet, sheet]) {
+      dialog.querySelector("[data-close]").onclick = () => dialog.close();
+      dialog.onclick = event => {
+        if (event.target === dialog && event.clientX < dialog.getBoundingClientRect().left) dialog.close();
+      };
+    }
+    matchMedia("(max-width: 1000px)").onchange = () => filterSheet.close();
+    let timer;
+    function notify(message) {
+      const toast = $(".toast");
+      (sheet.open ? sheet : document.body).append(toast);
+      toast.textContent = message;
+      toast.hidden = false;
+      clearTimeout(timer);
+      timer = setTimeout(() => toast.hidden = true, 2300);
+    }
+    document.addEventListener("click", async event => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      const { key, value, model, view, page, copy } = button.dataset;
+      if (copy) {
+        try {
+          await navigator.clipboard.writeText(copy);
+          notify("已复制 " + copy);
+        } catch {
+          notify("复制失败，请手动选择文本。");
+        }
+        return;
+      }
+      if (model) return showDetail(catalog.find(item => item.id === model));
+      if (button.hasAttribute("data-language")) return notify("当前原型使用简体中文");
+      if (key) {
+        state[key] = state[key] === value && key in facets ? "" : value;
+        if (key in choices) state.page = 1;
+      } else if (view) {
+        state.view = view;
+      } else if (page) {
+        state.page = Number(page);
+        $(".results").scrollIntoView({block:"start", behavior:"instant"});
+      } else if (button.hasAttribute("data-clear")) {
+        for (const field of Object.keys(choices)) state[field] = "";
+        state.query = $("#query").value = "";
+        state.page = 1;
+      } else return;
+      render();
+    });
+    $("#query").oninput = event => {
+      state.query = event.target.value;
+      state.page = 1;
+      render();
+    };
+    document.onkeydown = event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
+        event.preventDefault();
+        $("#query").select();
+      }
+    };
+    $("#sort").onchange = event => {
+      state.sort = event.target.value;
+      state.page = 1;
+      render();
+    };
+    $("#size").onchange = event => {
+      state.size = Number(event.target.value);
+      state.page = 1;
+      render();
+      $(".results").scrollIntoView({block:"start", behavior:"instant"});
+    };
+    render();
+  </script>
+</body>
+</html>

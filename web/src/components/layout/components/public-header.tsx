@@ -37,6 +37,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
 import { HeaderLogo } from './header-logo'
+import { PortalAccountLinks } from './portal-account-links'
 
 const AUTH_PROMPT_SECONDS = 5
 
@@ -195,14 +196,27 @@ export function PublicHeader(props: PublicHeaderProps) {
       />
     )
   } else if (isAuthenticated) {
-    desktopAuthControl = <ProfileDropdown />
+    desktopAuthControl = (
+      <ProfileDropdown
+        shortcuts={variant === 'reference' ? <PortalAccountLinks /> : undefined}
+      />
+    )
   } else {
     desktopAuthControl = (
       <Button
         size='sm'
         data-public-header-auth-button
         className='h-8 rounded-lg px-3.5 text-xs font-medium'
-        render={<Link to='/sign-in' />}
+        render={
+          <Link
+            to='/sign-in'
+            search={{
+              redirect: /^\/pricing(?:\/|$)/.test(pathname)
+                ? routerState.location.href
+                : undefined,
+            }}
+          />
+        }
       >
         {t('Sign in')}
       </Button>
@@ -312,8 +326,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                   open={notifications.popoverOpen}
                   onOpenChange={notifications.setPopoverOpen}
                   unreadCount={notifications.unreadCount}
-                  activeTab={notifications.activeTab}
-                  onTabChange={notifications.setActiveTab}
+                  failed={notifications.failed}
                   notice={notifications.notice}
                   announcements={notifications.announcements}
                   loading={notifications.loading}

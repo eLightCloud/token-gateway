@@ -22,7 +22,10 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
+import { toIntlLocale } from '@/i18n/languages'
+import { createUsageUSDFormatter } from '@/lib/currency'
 import { formatQuota } from '@/lib/format'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import type { UserWalletData } from '../types'
 
@@ -34,7 +37,17 @@ interface WalletStatsCardProps {
 }
 
 export function WalletStatsCard(props: WalletStatsCardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const currency = useSystemConfigStore((state) => state.config.currency)
+  const usd = createUsageUSDFormatter(
+    toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  )
+  const showUSD =
+    currency.quotaDisplayType !== 'USD' && currency.quotaPerUnit > 0
+  const walletAmount = (quota: number) =>
+    currency.quotaDisplayType === 'USD' && currency.quotaPerUnit > 0
+      ? usd(quota / currency.quotaPerUnit)
+      : formatQuota(quota)
   if (props.loading) {
     return (
       <div className='grid grid-cols-3 divide-x rounded-lg border'>
@@ -63,20 +76,29 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
   const stats: {
     label: string
     value: string
+    usd?: string
     description: string
     icon: typeof WalletCards
     tone: IconBadgeTone
   }[] = [
     {
       label: t('Current Balance'),
-      value: formatQuota(props.user?.quota ?? 0),
+      value: walletAmount(props.user?.quota ?? 0),
+      usd:
+        showUSD && props.user
+          ? usd(props.user.quota / currency.quotaPerUnit)
+          : undefined,
       description: t('Remaining quota'),
       icon: WalletCards,
       tone: 'success',
     },
     {
       label: t('Total Usage'),
-      value: formatQuota(props.user?.used_quota ?? 0),
+      value: walletAmount(props.user?.used_quota ?? 0),
+      usd:
+        showUSD && props.user
+          ? usd(props.user.used_quota / currency.quotaPerUnit)
+          : undefined,
       description: t('Total consumed quota'),
       icon: BarChart3,
       tone: 'info',
@@ -106,6 +128,11 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
           <div className='text-foreground mt-1.5 font-mono text-sm font-bold tracking-tight break-all tabular-nums sm:mt-2.5 sm:text-2xl'>
             {item.value}
           </div>
+          {item.usd && (
+            <div className='text-muted-foreground text-xs break-all tabular-nums'>
+              {item.usd} USD
+            </div>
+          )}
           <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
             {item.description}
           </div>

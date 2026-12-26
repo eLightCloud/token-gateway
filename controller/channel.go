@@ -444,6 +444,21 @@ func SearchChannels(c *gin.Context) {
 		channelData = filtered
 	}
 
+	// Apply the supplier constraint before totals, type counts and pagination.
+	if supplier := c.Query("supplier"); supplier != "" {
+		d, err := model.LoadSuppliers(model.DB, false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		channelData = slices.DeleteFunc(channelData, func(ch *model.Channel) bool {
+			b, ok := d.Bindings[ch.Id]
+			if supplier == "unassigned" {
+				return ok
+			}
+			return b.Supplier != supplier
+		})
+	}
 	// calculate type counts for search results
 	typeCounts := make(map[int64]int64)
 	for _, channel := range channelData {
@@ -511,6 +526,14 @@ func GetChannel(c *gin.Context) {
 		return
 	}
 	if channel != nil {
+		directory, err := model.LoadSuppliers(model.DB, false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if b, ok := directory.Bindings[channel.Id]; ok {
+			channel.Supply = &b
+		}
 		clearChannelInfo(channel)
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -848,6 +871,10 @@ func AddChannel(c *gin.Context) {
 	// 使用统一的校验函数
 	if err := validateChannel(addChannelRequest.Channel, true); err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	addChannelRequest.Channel.Id = 0
+	if !validateSupply(c, addChannelRequest.Channel) {
 		return
 	}
 	if err := checkPluginChannelKeys(c, addChannelRequest.Channel, addChannelRequest.Channel.Key, ""); err != nil {
@@ -1250,16 +1277,21 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 
+	// Preserve existing ChannelInfo to ensure multi-key channels keep correct state even if the client does not send ChannelInfo in the request.
+	originChannel, err := model.GetChannelById(channel.Id, true)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	// Older channels may only have a manually entered URL. Validate against
+	// the stored destination when an edit leaves the connection untouched.
+	if channel.Supply == nil && channel.BaseURL == nil {
+		channel.BaseURL = originChannel.BaseURL
+	}
 	baseURLFromPluginDefault := channel.Type == constant.ChannelTypeTaskPlugin &&
 		(channel.BaseURL == nil || strings.TrimSpace(*channel.BaseURL) == "")
 	// 使用统一的校验函数
 	if err := validateChannel(&channel.Channel, false); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	// Preserve existing ChannelInfo to ensure multi-key channels keep correct state even if the client does not send ChannelInfo in the request.
-	originChannel, err := model.GetChannelById(channel.Id, true)
-	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -1293,6 +1325,12 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 
+	if channel.Supply == nil && equalStringPtr(channel.BaseURL, originChannel.BaseURL) {
+		// Omit this column so an unrelated edit cannot overwrite a concurrent migration.
+		channel.BaseURL = nil
+	} else if !validateSupply(c, &channel.Channel) {
+		return
+	}
 	// If the request explicitly specifies a new MultiKeyMode, apply it on top of the original info.
 	if channel.MultiKeyMode != nil && *channel.MultiKeyMode != "" {
 		channel.ChannelInfo.MultiKeyMode = constant.MultiKeyMode(*channel.MultiKeyMode)
@@ -1426,25 +1464,21 @@ func UpdateChannel(c *gin.Context) {
 	// A new key is made from the key stored when the channel's key lock is
 	// held, the lock a credential refresh also takes to write its result.
 	var keyBefore, keyAfter string
+	var changeKey func(string) (string, error)
 	if keyChanged {
-		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
-			next, err := nextKey(stored.Key)
+		changeKey = func(stored string) (string, error) {
+			next, err := nextKey(stored)
 			if err != nil {
-				return err
+				return "", err
 			}
-			if err := service.CheckSubmittedPluginCredentials(keptType, keptPluginKey, next, stored.Key); err != nil {
-				return err
+			if err := service.CheckSubmittedPluginCredentials(keptType, keptPluginKey, next, stored); err != nil {
+				return "", err
 			}
-			keyBefore, stored.Key = stored.Key, next
-			return nil
-		})
-		if err != nil {
-			common.ApiError(c, err)
-			return
+			keyBefore, keyAfter = stored, next
+			return next, nil
 		}
-		keyAfter = stored.Key
 	}
-	err = channel.Update()
+	err = channel.UpdateConfiguration(originChannel, changeKey)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1868,11 +1902,23 @@ func CopyChannel(c *gin.Context) {
 	}
 
 	// insert
-	if err := clone.Insert(); err != nil {
+	directory, err := model.LoadSuppliers(model.DB, false)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if b, ok := directory.Bindings[id]; ok {
+		clone.Supply = &b
+	}
+	// A copy inherits the stored URL verbatim. Only bound copies participate
+	// in supplier reference checks inside BatchInsertChannels.
+	copies := []model.Channel{clone}
+	if err := model.BatchInsertChannels(copies); err != nil {
 		common.SysError(common.LogText("failed to clone channel: %s", err.Error()))
 		common.ApiErrorT(c, "Failed to copy channel. Please try again later")
 		return
 	}
+	clone = copies[0]
 	model.InitChannelCache()
 	recordManageAudit(c, "channel.copy", map[string]any{
 		"sourceId": id,

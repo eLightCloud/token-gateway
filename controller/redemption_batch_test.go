@@ -129,7 +129,7 @@ func TestDeleteRedemptionBatch(t *testing.T) {
 					require.NoError(t, model.DB.Model(&model.Redemption{}).Count(&count).Error)
 					assert.EqualValues(t, 16, count)
 					var events []model.AuditLog
-					require.NoError(t, logDB.Where("request_id = ? AND category = ?", response.Header().Get(common.RequestIdKey), model.AuditCategoryOperation).Find(&events).Error)
+					require.NoError(t, logDB.Where("request_id = ? AND category = ?", response.Header().Get(common.LightingRequestIDHeader), model.AuditCategoryOperation).Find(&events).Error)
 					require.Len(t, events, 1)
 					assert.False(t, events[0].Success)
 					assert.Equal(t, "redemption.delete_batch", events[0].Action)
@@ -158,7 +158,7 @@ func TestDeleteRedemptionBatch(t *testing.T) {
 				assert.True(t, result.Success)
 				assert.Equal(t, expectedCount, result.Data)
 				var events []model.AuditLog
-				require.NoError(t, logDB.Where("request_id = ? AND category = ?", response.Header().Get(common.RequestIdKey), model.AuditCategoryOperation).Find(&events).Error)
+				require.NoError(t, logDB.Where("request_id = ? AND category = ?", response.Header().Get(common.LightingRequestIDHeader), model.AuditCategoryOperation).Find(&events).Error)
 				require.Len(t, events, 1, "one operation event, without a duplicate single-delete fallback")
 				event := events[0]
 				assert.Equal(t, "redemption.delete_batch", event.Action)

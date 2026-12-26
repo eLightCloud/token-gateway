@@ -1,0 +1,402 @@
+/* Focused announcement reading and notification polish. */
+.portal-announcement-page {
+  --portal-ink: #172033;
+  --portal-secondary: #475467;
+  --portal-muted: #667085;
+  --portal-blue: #2457d6;
+  --portal-line: #e4eaf2;
+  background:
+    radial-gradient(circle at 50% 0%, rgb(36 87 214 / 0.07), transparent 32rem),
+    #f7f9fc;
+  font-family:
+    Inter, 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Segoe UI',
+    'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+.portal-announcement-page > main {
+  width: 100%;
+  max-width: 960px;
+  padding: clamp(6rem, 8vw, 7rem) 1rem 4rem;
+}
+
+.portal-announcement-article {
+  width: 100%;
+  max-width: 800px;
+  padding: clamp(1.5rem, 5vw, 3rem);
+  margin-inline: auto;
+  color: var(--portal-ink);
+  border: 1px solid var(--portal-line);
+  border-radius: 24px;
+  background: rgb(255 255 255 / 0.96);
+  box-shadow:
+    0 1px 2px rgb(16 24 40 / 0.03),
+    0 20px 60px rgb(16 24 40 / 0.06);
+}
+
+.portal-announcement-header {
+  padding-bottom: clamp(1.5rem, 4vw, 2rem);
+  margin-bottom: clamp(1.5rem, 4vw, 2rem);
+  border-bottom: 1px solid var(--portal-line);
+}
+
+.portal-announcement-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 18px;
+}
+
+.portal-announcement-meta time {
+  color: var(--portal-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.portal-announcement-header h1 {
+  max-width: 22em;
+  color: var(--portal-ink);
+  font-size: clamp(1.875rem, 4vw, 2.625rem);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  overflow-wrap: break-word;
+  text-wrap: balance;
+  word-break: normal;
+}
+
+.announcement-detail-content {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.announcement-detail-cover {
+  border-color: var(--portal-line, #e4eaf2);
+  box-shadow: 0 8px 24px rgb(16 24 40 / 0.05);
+}
+
+.announcement-detail-summary {
+  color: var(--portal-ink, var(--foreground));
+  font-size: 18px;
+  font-weight: 550;
+  line-height: 1.8;
+  letter-spacing: 0.005em;
+}
+
+.announcement-detail-body {
+  color: var(--portal-secondary, var(--foreground));
+  font-size: 16px;
+  line-height: 1.9;
+  letter-spacing: 0.01em;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.announcement-detail-body :is(p, li) {
+  line-height: inherit;
+}
+
+.announcement-detail-body p + p {
+  margin-top: 16px;
+}
+
+.announcement-detail-body strong {
+  color: var(--portal-ink, var(--foreground));
+  font-weight: 650;
+}
+
+.announcement-detail-body :is(h2, h3, h4) {
+  color: var(--portal-ink, var(--foreground));
+  letter-spacing: -0.01em;
+}
+
+.announcement-detail-extra {
+  border-color: var(--portal-line, var(--border));
+  border-left-color: var(--portal-blue, var(--primary));
+  background: var(--accent);
+  line-height: 1.75;
+}
+
+.announcement-detail-content [data-slot='button'] {
+  min-height: 48px;
+  padding-inline: 22px;
+  border-radius: 11px;
+  box-shadow: 0 6px 16px rgb(36 87 214 / 0.16);
+}
+
+/* Notification popover: compact marketing updates with a clear reading order. */
+.portal-notifications {
+  width: min(440px, calc(100vw - 24px));
+  border-color: #e1e8f1;
+  border-radius: 20px;
+  box-shadow:
+    0 4px 12px rgb(16 24 40 / 0.05),
+    0 28px 80px rgb(16 24 40 / 0.16);
+}
+
+.portal-notifications-header {
+  position: relative;
+  gap: 12px;
+  padding: 20px;
+  border-bottom-color: #e8edf4;
+  background: linear-gradient(135deg, #fff 20%, #f1f5ff 100%);
+}
+
+.portal-notifications-heading-icon {
+  width: 42px;
+  height: 42px;
+  color: #fff;
+  border-radius: 13px;
+  background: linear-gradient(145deg, #4778e8, #2457d6);
+  box-shadow: 0 7px 18px rgb(36 87 214 / 0.2);
+}
+
+.portal-notifications-heading-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.portal-notifications-header [data-slot='popover-title'] {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.portal-notifications-header p {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.portal-notifications-unread {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 4px;
+  align-items: baseline;
+  align-self: flex-start;
+  padding: 5px 9px;
+  color: var(--portal-blue);
+  border: 1px solid #dbe5fa;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.72);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.portal-notifications-unread strong {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.portal-notifications [data-slot='tabs-list'] {
+  width: calc(100% - 32px);
+  height: auto;
+  min-height: 52px;
+  padding: 4px;
+  margin: 14px 16px 2px;
+  border: 1px solid #e8edf4;
+  border-radius: 12px;
+  background: #f4f6fa;
+}
+
+.portal-notifications [data-slot='tabs-trigger'] {
+  min-height: 44px;
+  border-radius: 9px;
+  font-size: 13px;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.portal-notifications [data-slot='tabs-trigger'][data-active] {
+  color: var(--portal-blue);
+  box-shadow:
+    0 1px 2px rgb(16 24 40 / 0.05),
+    0 3px 10px rgb(16 24 40 / 0.05);
+}
+
+.portal-notice-content {
+  padding: 18px;
+  margin: 16px;
+  color: var(--portal-secondary);
+  border: 1px solid #e8edf4;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 2px 8px rgb(16 24 40 / 0.025);
+  font-size: 14px;
+  line-height: 1.85;
+}
+
+.portal-announcement-list {
+  padding: 4px 20px 8px;
+}
+
+.portal-announcement-item {
+  grid-template-columns: 12px minmax(0, 1fr);
+  gap: 12px;
+  padding: 18px 0;
+}
+
+.portal-announcement-item + .portal-announcement-item {
+  border-top-color: #edf0f5;
+}
+
+.portal-announcement-rail::after {
+  top: 20px;
+  bottom: -23px;
+  background: #e7ecf3;
+}
+
+.portal-announcement-rail > span {
+  margin-top: 10px;
+  box-shadow: 0 0 0 3px #eef2f7;
+}
+
+.portal-announcement-title {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  min-height: 44px;
+  padding-block: 4px;
+  color: var(--portal-ink);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.55;
+  text-decoration: none;
+  overflow-wrap: break-word;
+  transition: color 160ms ease;
+}
+
+.portal-announcement-title > svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  margin-top: 4px;
+  margin-left: auto;
+  color: #98a2b3;
+  transition:
+    color 160ms ease,
+    transform 160ms ease;
+}
+
+.portal-announcement-title:hover {
+  color: var(--portal-blue);
+}
+
+.portal-announcement-title:hover > svg {
+  color: var(--portal-blue);
+  transform: translate(1px, -1px);
+}
+
+.portal-announcement-title:focus-visible {
+  border-radius: 6px;
+  outline: 2px solid var(--portal-blue);
+  outline-offset: 3px;
+}
+
+.portal-announcement-unread {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  margin-top: 8px;
+  border-radius: 50%;
+  background: #f04438;
+}
+
+.portal-announcement-new {
+  flex-shrink: 0;
+  padding: 2px 5px;
+  margin-top: 2px;
+  color: var(--portal-blue);
+  border-radius: 5px;
+  background: var(--portal-blue-soft);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.04em;
+}
+
+.portal-announcement-content {
+  display: -webkit-box;
+  margin-top: 7px;
+  color: var(--portal-secondary);
+  font-size: 14px;
+  line-height: 1.8;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.portal-announcement-content .prose {
+  line-height: inherit;
+}
+
+.portal-announcement-extra {
+  margin-top: 10px;
+  padding: 11px 13px;
+  border: 1px solid #e9eef5;
+  border-radius: 10px;
+  background: #f7f9fc;
+  line-height: 1.7;
+}
+
+.portal-announcement-date {
+  margin-top: 9px;
+  color: var(--portal-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.portal-notifications-footer {
+  padding: 10px 16px;
+  border-top-color: #e8edf4;
+  background: #fbfcfe;
+}
+
+.portal-notifications-footer button {
+  min-width: 76px;
+  min-height: 44px;
+  padding-inline: 14px;
+  border-radius: 9px;
+}
+
+@media (max-width: 640px) {
+  .portal-announcement-page > main {
+    padding: 5.5rem 0.75rem 2rem;
+  }
+
+  .portal-announcement-article {
+    border-radius: 20px;
+  }
+
+  .portal-announcement-header h1 {
+    font-size: clamp(1.75rem, 8vw, 2.125rem);
+  }
+
+  .announcement-detail-summary {
+    font-size: 17px;
+  }
+
+  .portal-notifications-header {
+    padding: 18px 16px;
+  }
+
+  .portal-notifications-unread {
+    padding-inline: 7px;
+  }
+
+  .portal-announcement-list {
+    padding-inline: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portal-notifications [data-slot='tabs-trigger'],
+  .portal-announcement-title,
+  .portal-announcement-title > svg {
+    transition: none;
+  }
+}

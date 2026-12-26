@@ -53,8 +53,12 @@ func SecurityCompletionRequired(kind string) bool {
 }
 
 func GetSecurityCompletion(userID int) (*SecurityCompletion, error) {
+	return GetSecurityCompletionWithDB(DB, userID)
+}
+
+func GetSecurityCompletionWithDB(db *gorm.DB, userID int) (*SecurityCompletion, error) {
 	var user User
-	if err := DB.First(&user, userID).Error; err != nil {
+	if err := db.First(&user, userID).Error; err != nil {
 		return nil, err
 	}
 	result := &SecurityCompletion{Required: SecurityCompletionRequired(user.ResellerKind), MFARequired: SecurityMFARequired(user.ResellerKind), Kind: user.ResellerKind, Email: user.Email, HasPassword: user.Password != ""}
@@ -63,17 +67,18 @@ func GetSecurityCompletion(userID int) (*SecurityCompletion, error) {
 		return result, nil
 	}
 	var state UserSecurityState
-	err := DB.Where("user_id = ?", userID).First(&state).Error
+	err := db.Where("user_id = ?", userID).First(&state).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
 	result.EmailVerified = err == nil && state.VerifiedEmail != "" && state.VerifiedEmail == NormalizeEmail(user.Email)
-	result.MFAEnabled, err = IsTwoFAEnabled(userID)
+	factor, err := getTwoFAByUserID(db, userID)
+	result.MFAEnabled = factor != nil && factor.IsEnabled
 	if err != nil {
 		return nil, err
 	}
 	if user.ResellerKind != "" {
-		identity, err := GetResellerIdentity(DB, userID)
+		identity, err := GetResellerIdentity(db, userID)
 		if err != nil {
 			return nil, err
 		}

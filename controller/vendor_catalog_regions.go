@@ -20,7 +20,13 @@ type catalogVendorRegion struct {
 func GetVendorCatalogRegions(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	pricing := filterPricingByUsableGroups(model.GetPricing(), service.GetUserUsableGroups(""))
-	vendors := slices.Clone(model.GetVendors())
+	d, err := model.BuildModelDirectory(pricing, model.GetVendors())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pricing = d.Pricing
+	vendors := d.Vendors
 	slices.SortFunc(vendors, func(a, b model.PricingVendor) int {
 		return strings.Compare(a.Name, b.Name)
 	})
@@ -65,7 +71,12 @@ func UpdateVendorCatalogRegion(c *gin.Context) {
 		return
 	}
 	key := model_visibility.VendorNameKey(input.Name)
-	if key == "" || !slices.ContainsFunc(model.GetVendors(), func(vendor model.PricingVendor) bool {
+	d, err := model.BuildModelDirectory(model.GetPricing(), model.GetVendors())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if key == "" || !slices.ContainsFunc(d.Vendors, func(vendor model.PricingVendor) bool {
 		return model_visibility.VendorNameKey(vendor.Name) == key
 	}) {
 		common.ApiErrorT(c, "The vendor no longer exists. Reload the vendor list.")

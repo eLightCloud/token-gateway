@@ -12,7 +12,6 @@
     channelFilter: "all",
     chartTable: false,
     chartIndex: 23,
-    modelTab: "catalog",
     analyticsTab: "models",
     logTab: "common",
     orgTab: "members",
@@ -109,9 +108,9 @@
     return `<label class="field field-search"><span class="sr-only">${escapeHTML(label)}</span>${icon("search")}<input class="input" data-filter="${key}" value="${escapeHTML(value)}" placeholder="${escapeHTML(placeholder)}" type="search"></label>`;
   }
 
-  function selectFilter(key, label, options) {
+  function selectFilter(key, label, options, compact = false) {
     const value = state.filters[key] || "all";
-    return `<label class="field"><span class="sr-only">${escapeHTML(label)}</span><select class="select" data-filter="${key}" aria-label="${escapeHTML(label)}">${options.map((option) => `<option value="${escapeHTML(option.value)}" ${value === option.value ? "selected" : ""}>${escapeHTML(option.label)}</option>`).join("")}</select></label>`;
+    return `<label class="field"><span class="sr-only">${escapeHTML(label)}</span><select class="select${compact ? " lighting-select" : ""}" ${compact ? 'data-size="sm"' : ""} data-filter="${key}" aria-label="${escapeHTML(label)}">${options.map((option) => `<option value="${escapeHTML(option.value)}" ${value === option.value ? "selected" : ""}>${escapeHTML(option.label)}</option>`).join("")}</select></label>`;
   }
 
   function matchesText(values, key) {
@@ -162,7 +161,7 @@
   function openDrawer(title, body, options = {}) {
     closePopovers();
     const drawer = $("#drawer");
-    drawer.innerHTML = `<div class="drawer-shell"><div class="drawer-header"><div><p class="eyebrow">${escapeHTML(options.eyebrow || "详情")}</p><h2 id="drawer-title">${escapeHTML(title)}</h2></div><button class="icon-button" type="button" data-action="close-drawer" aria-label="关闭详情">${icon("close")}</button></div><div class="drawer-body">${body}</div>${options.footer ? `<div class="drawer-footer">${options.footer}</div>` : ""}</div>`;
+    drawer.innerHTML = `<div class="drawer-shell"><div class="drawer-header"><div><p class="eyebrow">${escapeHTML(options.eyebrow || "详情")}</p><h2 id="drawer-title">${escapeHTML(title)}</h2></div><button class="icon-button" type="button" data-action="close-drawer" aria-label="关闭详情">${icon("x")}</button></div><div class="drawer-body">${body}</div>${options.footer ? `<div class="drawer-footer">${options.footer}</div>` : ""}</div>`;
     drawer.showModal();
   }
 
@@ -407,38 +406,19 @@
       ${panel("密钥列表", table(["名称 / 密钥", "分组", "模型限制", "已用 / 总额度", "到期时间", "最近使用", "状态", "操作"], filtered.map((key) => `<tr><td><strong>${escapeHTML(key.name)}</strong><span class="cell-code">${escapeHTML(key.prefix)}</span></td><td>${escapeHTML(key.group)}</td><td>${escapeHTML(key.models)}</td><td>${escapeHTML(key.quota)}</td><td>${key.expiry}</td><td>${key.lastUsed}</td><td>${statusBadge(key.status)}</td><td><div class="row-actions"><button class="icon-button" data-action="edit-key" data-id="${key.id}" aria-label="编辑 ${escapeHTML(key.name)}">${icon("edit")}</button><button class="icon-button" data-action="toggle-key" data-id="${key.id}" aria-label="${key.status === "active" ? "停用" : "启用"} ${escapeHTML(key.name)}">${icon(key.status === "active" ? "pause" : "play")}</button><button class="icon-button" data-action="delete-key" data-id="${key.id}" aria-label="删除 ${escapeHTML(key.name)}">${icon("trash")}</button></div></td></tr>`), { label: "API 密钥列表" }), { flush: true, footer: pagination(filtered.length) })}`;
   };
 
-  viewRenderers.models = () => {
-    const filtered = data.models.filter((model) => matchesText([model.id, model.vendor, model.type], "models-query") && ((state.filters["models-type"] || "all") === "all" || model.type === state.filters["models-type"]));
-    let content;
-    if (state.modelTab === "vendors") {
-      const vendors = [...new Set(data.models.map((model) => model.vendor))];
-      content = table(["供应商", "模型数", "可用渠道", "支持类型", "管理"], vendors.map((vendor) => {
-        const models = data.models.filter((model) => model.vendor === vendor);
-        return `<tr><td><strong>${vendor}</strong></td><td>${models.length}</td><td>${data.channels.filter((channel) => channel.vendor.includes(vendor) || (vendor === "OpenAI" && channel.vendor === "Azure OpenAI")).length}</td><td>${[...new Set(models.map((model) => model.type))].join("、")}</td><td><button class="btn-link" data-action="vendor-detail" data-id="${vendor}">查看供应商</button></td></tr>`;
-      }), { label: "模型供应商" });
-    } else if (state.modelTab === "deployments") {
-      content = table(["模型", "绑定渠道", "路由范围", "接口协议", "状态"], data.models.slice(0, 7).map((model) => `<tr><td><strong>${model.id}</strong></td><td>${model.channels} 个</td><td>${model.channels > 2 ? "多渠道调度" : "指定渠道"}</td><td><span class="cell-secondary">${model.endpoints}</span></td><td>${statusBadge(model.status)}</td></tr>`), { label: "模型部署关系" });
-    } else {
-      content = table(["模型", "供应商", "类型", "输入价 / 1M tokens", "输出价 / 1M tokens", "部署", "状态", "操作"], filtered.map((model) => `<tr><td><strong>${model.id}</strong><span class="cell-secondary">${model.context}</span></td><td>${model.vendor}</td><td>${model.type}</td><td>${model.input === null ? "按次 / 分辨率" : money(model.input)}</td><td>${model.output === null ? "—" : money(model.output)}</td><td>${model.channels} 个渠道</td><td>${statusBadge(model.status)}</td><td><button class="btn-link" data-action="model-detail" data-id="${model.id}">详情与定价</button></td></tr>`), { label: "模型目录" });
-    }
-    return `${pageHeading("模型与定价", "统一维护模型元数据、供应商能力、部署关系与调用价格。", `${actionButton("同步模型", "sync-models", { icon: "refresh" })}${actionButton("新增模型", "create-model", { primary: true, icon: "plus" })}`)}
-      ${tabs([{ id: "catalog", label: "模型目录" }, { id: "vendors", label: "供应商" }, { id: "deployments", label: "部署关系" }], state.modelTab, "model-tab")}
-      <div class="filter-bar">${filterText("models-query", "搜索模型或供应商")}${selectFilter("models-type", "模型类型", [{ value: "all", label: "全部类型" }, ...["文本", "多模态", "向量", "图像"].map((value) => ({ value, label: value }))])}<span class="filter-meta">价格为模拟人民币展示价，实际以系统配置为准</span></div>
-      ${panel(state.modelTab === "catalog" ? "模型目录" : state.modelTab === "vendors" ? "供应商能力" : "模型部署关系", content, { flush: true, footer: pagination(filtered.length) })}`;
-  };
+  const directory = window.createModelDirectory({
+    icon, escapeHTML, pageHeading, panel, table, tabs, openDialog, channelDetail, statusBadge, filterText, matchesText,
+    selectFilter: (key, label, options) => selectFilter(key, label, options, true),
+    actionButton, openDrawer, closeDrawer, detailList, toast, state, render, navigate
+  });
+  viewRenderers.models = directory.view;
 
-  viewRenderers.channels = () => {
-    const filtered = data.channels.filter((channel) => matchesText([channel.name, channel.vendor, channel.type], "channels-query") && ((state.filters["channels-status"] || "all") === "all" || channel.status === state.filters["channels-status"]));
-    return `${pageHeading("渠道与请求策略", "管理上游连接、模型映射、调度权重与请求处理规则。", `${actionButton("请求处理配置", "request-policies", { icon: "settings" })}${actionButton("新增渠道", "create-channel", { primary: true, icon: "plus" })}`)}
-      <div class="alert alert-warning">${icon("alert")}<div><strong>2 个渠道需要关注</strong><p>Azure 日本东部延迟升高；Google AI 亚太出现上游限流。渠道记录消费不等于上游采购成本。</p></div></div>
-      <div class="filter-bar">${filterText("channels-query", "搜索渠道、供应商或类型")}${selectFilter("channels-status", "渠道状态", [{ value: "all", label: "全部状态" }, { value: "active", label: "正常" }, { value: "degraded", label: "性能波动" }])}<span class="filter-spacer"></span>${actionButton("测试全部", "test-all-channels", { small: true, icon: "zap" })}</div>
-      ${panel("上游渠道", table(["渠道", "类型 / 区域", "模型", "优先级 / 权重", "成功率", "平均延迟", "状态", "操作"], filtered.map((channel) => `<tr><td><strong>${escapeHTML(channel.name)}</strong><span class="cell-secondary">ID ${channel.id} · 最近测试 ${channel.lastTest.slice(11)}</span></td><td>${channel.type}<span class="cell-secondary">${channel.region}</span></td><td>${channel.models}</td><td>${channel.priority} / ${channel.weight}</td><td>${channel.success.toFixed(2)}%</td><td>${channel.latency} ms</td><td>${statusBadge(channel.status)}</td><td><div class="row-actions"><button class="btn btn-sm" data-action="test-channel" data-id="${channel.id}">${icon("zap")}测试</button><button class="icon-button" data-action="channel-detail" data-id="${channel.id}" aria-label="查看 ${escapeHTML(channel.name)}">${icon("chevron-right")}</button></div></td></tr>`), { label: "渠道列表" }), { flush: true, footer: pagination(filtered.length) })}`;
-  };
+  viewRenderers.channels = directory.channelsView;
 
   viewRenderers.analytics = () => {
     if (state.analyticsTab === "flow") {
       return `${pageHeading("调用分析", "从模型、渠道链路与用户维度定位流量变化。", actionButton("导出分析", "export", { icon: "download" }))}${tabs([{ id: "models", label: "模型分析" }, { id: "flow", label: "渠道链路" }, { id: "users", label: "用户分析" }], state.analyticsTab, "analytics-tab")}${sharedFilters()}
-        <div class="dashboard-grid">${panel("请求调度链路", `<div class="flow-diagram"><div><span>客户端请求</span><strong>128,428</strong></div>${icon("arrow-right")}<div><span>网关鉴权</span><strong>128,401</strong></div>${icon("arrow-right")}<div><span>渠道调度</span><strong>128,376</strong></div>${icon("arrow-right")}<div><span>成功响应</span><strong>128,272</strong></div></div><div class="alert alert-info">${icon("info")}<p>同一请求可能因跨组重试访问多个上游；链路计数用于定位阶段损耗，不等于上游采购账单。</p></div>`, { description: "当前筛选范围内的阶段转化" })}${panel("渠道调用分布", table(["渠道", "请求数", "成功率", "平均延迟", "记录消费"], data.channels.map((channel, index) => `<tr><td><strong>${channel.name}</strong></td><td>${number(42620 - index * 4380)}</td><td>${channel.success.toFixed(2)}%</td><td>${channel.latency} ms</td><td>${money(1840 - index * 180)}</td></tr>`), { label: "渠道调用分布" }), { flush: true })}</div>`;
+        <div class="dashboard-grid">${panel("请求调度链路", `<div class="flow-diagram"><div><span>客户端请求</span><strong>128,428</strong></div>${icon("arrow-right")}<div><span>网关鉴权</span><strong>128,401</strong></div>${icon("arrow-right")}<div><span>渠道调度</span><strong>128,376</strong></div>${icon("arrow-right")}<div><span>成功响应</span><strong>128,272</strong></div></div><div class="alert alert-info">${icon("info")}<p>同一请求可能因跨组重试访问多个上游；链路计数用于定位阶段损耗，不等于上游采购账单。</p></div>`, { description: "当前筛选范围内的阶段转化" })}${panel("渠道调用分布", table(["渠道", "请求数", "成功率", "平均延迟", "记录消费"], data.channels.map((channel, index) => `<tr><td><strong>${channel.name}</strong></td><td>${number(42620 - index * 4380)}</td><td>${channel.success == null ? "—" : channel.success.toFixed(2)+"%"}</td><td>${channel.latency == null ? "—" : channel.latency+" ms"}</td><td>${money(1840 - index * 180)}</td></tr>`), { label: "渠道调用分布" }), { flush: true })}</div>`;
     }
     if (state.analyticsTab === "users") {
       return `${pageHeading("调用分析", "从模型、渠道链路与用户维度定位流量变化。", actionButton("导出分析", "export", { icon: "download" }))}${tabs([{ id: "models", label: "模型分析" }, { id: "flow", label: "渠道链路" }, { id: "users", label: "用户分析" }], state.analyticsTab, "analytics-tab")}${sharedFilters()}
@@ -554,7 +534,7 @@
     { id: "site", label: "站点与品牌", icon: "grid", title: "站点与品牌", description: "站点名称、公告、默认语言与品牌资源。", fields: [["站点名称", "Lighting"], ["站点描述", "企业级 AI API 接入与治理平台"], ["默认语言", "简体中文"], ["服务状态公告", "全部核心服务运行正常"]] },
     { id: "auth", label: "认证与注册", icon: "shield", title: "认证与注册", description: "登录方式、注册策略与邮件身份验证。", fields: [["允许密码登录", "启用"], ["允许新用户注册", "启用"], ["注册邮箱验证", "启用"], ["个人访问令牌", "启用"]] },
     { id: "billing", label: "计费与支付", icon: "wallet", title: "计费与支付", description: "展示货币、汇率、充值与订阅基础配置。", fields: [["展示货币", "CNY · 人民币"], ["美元兑换比率", "7.20"], ["充值最低金额", "10.00"], ["订阅自动续费", "启用"]] },
-    { id: "models", label: "模型配置", icon: "box", title: "模型配置", description: "模型同步、元数据与默认部署策略。", fields: [["模型元数据同步", "每日 02:00"], ["默认请求协议", "OpenAI 兼容"], ["模型价格展示", "人民币 / 1M tokens"], ["新模型默认状态", "待配置"]] },
+    { id: "models", label: "模型协议配置", icon: "box", title: "模型协议配置", description: "管理模型的默认请求协议与兼容参数。", fields: [["默认请求协议", "OpenAI 兼容"], ["Gemini 协议版本", "v1beta"], ["Claude 协议版本", "2023-06-01"]] },
     { id: "request", label: "请求策略", icon: "zap", title: "请求策略", description: "超时、重试、流式请求和跨组调度策略。", fields: [["上游超时", "30 秒"], ["失败重试次数", "2 次"], ["跨组重试", "按密钥配置"], ["流式空闲超时", "60 秒"]] },
     { id: "security", label: "安全与限制", icon: "shield", title: "安全与限制", description: "访问限制、敏感操作验证与审计保留。", fields: [["管理操作二次验证", "启用"], ["审计日志保留", "180 天"], ["登录失败限制", "5 次 / 15 分钟"], ["IP 白名单", "按密钥配置"]] },
     { id: "content", label: "控制台内容", icon: "edit", title: "控制台内容", description: "首页内容、帮助文档入口与页脚信息。", fields: [["控制台欢迎语", "统一接入，稳定运行"], ["首请求指南", "显示"], ["公告链接", "https://example.com/status"], ["页脚版权", "Lighting"]] },
@@ -619,15 +599,9 @@
   }
 
   function channelDetail(id) {
-    const channel = data.channels.find((item) => item.id === Number(id));
+    const channel = directory.channels.find((item) => item.id === Number(id));
     if (!channel) return;
-    openDrawer(channel.name, `${detailList([["状态", statusBadge(channel.status)], ["渠道 ID", channel.id], ["协议类型", channel.type], ["服务区域", channel.region], ["上游地址", `<code>${channel.endpoint}</code>`], ["已配置模型", `${channel.models} 个`], ["优先级 / 权重", `${channel.priority} / ${channel.weight}`], ["请求成功率", `${channel.success.toFixed(2)}%`], ["平均延迟", `${channel.latency} ms`], ["最近测试", channel.lastTest]])}<div class="drawer-section"><h3>调度与映射</h3><p>支持模型获取与映射、多密钥、优先级、权重、渠道测试和请求插件。上游凭据仅以掩码展示。</p></div><div class="code-block"><code>Authorization: Bearer ••••••••••••8f2a<br>跨组重试：按请求策略<br>连接超时：10 秒<br>响应超时：30 秒</code></div>`, { eyebrow: "渠道详情", footer: `<button class="btn" data-action="test-channel" data-id="${channel.id}">${icon("zap")}测试渠道</button><button class="btn btn-primary" data-action="edit-channel" data-id="${channel.id}">编辑配置</button>` });
-  }
-
-  function modelDetail(id) {
-    const model = data.models.find((item) => item.id === id);
-    if (!model) return;
-    openDrawer(model.id, `<p class="drawer-lead">${model.description}</p>${detailList([["供应商", model.vendor], ["模型类型", model.type], ["上下文", model.context], ["支持能力", model.capabilities], ["接口协议", `<code>${model.endpoints}</code>`], ["输入价格", model.input === null ? "按次 / 分辨率" : `${money(model.input)} / 1M tokens`], ["输出价格", model.output === null ? "—" : `${money(model.output)} / 1M tokens`], ["绑定渠道", `${model.channels} 个`], ["状态", statusBadge(model.status)]])}<div class="alert alert-info">${icon("info")}<p>此处为模拟展示价。实际请求消费以请求发生时的模型价格、倍率和优惠配置为准。</p></div>`, { eyebrow: "模型详情", footer: `<button class="btn" data-action="copy" data-value="${model.id}">${icon("copy")}复制模型 ID</button><button class="btn btn-primary" data-action="test-in-playground" data-value="${model.id}">在 Playground 测试</button>` });
+    openDrawer(channel.name, `${detailList([["状态", statusBadge(channel.status)], ["渠道 ID", channel.id], ["供应商", escapeHTML(directory.supplierName(channel))], ["协议类型", escapeHTML(channel.type)], ["服务区域", channel.region], ["接口名称", escapeHTML(directory.addressFor(channel)?.label || "—")], ["API 地址", `<code>${escapeHTML(directory.addressFor(channel)?.url || "—")}</code>`], ["已配置模型", channel.models], ["优先级 / 权重", `${channel.priority} / ${channel.weight}`], ["请求成功率", channel.success == null ? "—" : `${channel.success.toFixed(2)}%`], ["平均延迟", channel.latency == null ? "—" : `${channel.latency} ms`], ["最近测试", channel.lastTest || "—"]])}<div class="drawer-section"><h3>调度与映射</h3><p>支持模型获取与映射、多密钥、优先级、权重、渠道测试和请求插件。上游凭据仅以掩码展示。</p></div><div class="code-block"><code>Authorization: Bearer ••••••••••••8f2a<br>跨组重试：按请求策略<br>连接超时：10 秒<br>响应超时：30 秒</code></div>`, { eyebrow: "渠道详情", footer: `<button class="btn" data-action="test-channel" data-id="${channel.id}">${icon("zap")}测试渠道</button><button class="btn btn-primary" data-action="edit-channel" data-id="${channel.id}">编辑配置</button>` });
   }
 
   function genericForm(title, fields, formId, description = "此操作仅修改原型中的模拟数据。") {
@@ -635,6 +609,7 @@
   }
 
   function handleAction(action, element) {
+    if (action.startsWith("directory-")) return directory.act(action.slice(10), element);
     const id = element.dataset.id;
     const value = element.dataset.value;
     const handlers = {
@@ -667,16 +642,11 @@
         $("#modal").dataset.keyId = key.id;
       },
       "connection-info": () => openDialog("API 连接信息", `<label class="field"><span>Base URL</span><div class="copy-field"><code>https://your-gateway.example.com/v1</code><button class="btn" data-action="copy" data-value="https://your-gateway.example.com/v1">${icon("copy")}复制</button></div></label><div class="alert alert-info">${icon("info")}<p>将示例域名替换为实际部署地址。密钥通过 <code>Authorization: Bearer</code> 请求头传递。</p></div>`, { footer: `<button class="btn btn-primary" value="default">完成</button>` }),
-      "model-tab": () => { state.modelTab = value; render(); },
-      "model-detail": () => modelDetail(id),
-      "vendor-detail": () => openDrawer(id, `<p class="drawer-lead">查看该供应商在平台内的模型元数据、接口能力和渠道部署情况。</p>${detailList([["模型数量", data.models.filter((model) => model.vendor === id).length], ["模型类型", [...new Set(data.models.filter((model) => model.vendor === id).map((model) => model.type))].join("、")], ["价格维护", "按模型独立配置"], ["部署管理", "通过渠道与模型映射维护"]])}`, { eyebrow: "供应商" }),
-      "create-model": () => genericForm("新增模型", [{ name: "id", label: "模型 ID", placeholder: "provider-model-name" }, { name: "vendor", label: "供应商" }, { name: "type", label: "模型类型", type: "select", options: ["文本", "多模态", "向量", "图像"] }, { name: "input", label: "输入价格 / 1M tokens", type: "number" }], "generic-form"),
-      "sync-models": () => toast("模型元数据同步完成，新增 0 个、更新 3 个（模拟）"),
       "channel-detail": () => channelDetail(id),
       "test-channel": () => { toast(`渠道 ${id} 测试请求已发起`); window.setTimeout(() => toast(`渠道 ${id} 测试成功 · 842 ms`), 650); },
-      "test-all-channels": () => toast("6 个渠道测试已加入队列（模拟）"),
-      "create-channel": () => genericForm("新增上游渠道", [{ name: "name", label: "渠道名称" }, { name: "type", label: "协议类型", type: "select", options: ["OpenAI", "Azure", "Claude", "Gemini", "OpenAI 兼容"] }, { name: "endpoint", label: "上游 Base URL", placeholder: "https://api.example.com" }, { name: "secret", label: "上游凭据", type: "password", placeholder: "仅在创建时输入，列表不回显" }], "generic-form"),
-      "edit-channel": () => { closeDrawer(); genericForm("编辑渠道配置", [{ name: "priority", label: "优先级", type: "number", value: "10" }, { name: "weight", label: "权重", type: "number", value: "60" }, { name: "models", label: "模型映射", value: "gpt-4.1 → gpt-4.1" }], "generic-form"); },
+      "test-all-channels": () => toast(`${directory.channels.length} 个渠道测试已加入队列（模拟）`),
+      "create-channel": () => directory.channelForm(),
+      "edit-channel": () => { closeDrawer(); directory.channelForm(directory.channels.find(c=>c.id===Number(id))); },
       "request-policies": () => openDialog("请求处理配置", `<div class="form-stack"><label class="field"><span>上游请求超时（秒）</span><input class="input" type="number" value="30"></label><label class="field"><span>失败重试次数</span><input class="input" type="number" value="2"></label><label class="check-row"><input type="checkbox" checked><span>允许符合条件的请求跨组重试</span></label><label class="field"><span>请求插件</span><select class="select"><option>不启用</option><option>标准请求头处理</option><option>自定义参数兼容</option></select></label><div class="alert alert-info">${icon("info")}<p>请求处理用于协议适配与请求策略，不是通用工作流自动化。</p></div></div>`, { formId: "generic-form" }),
       "analytics-tab": () => { state.analyticsTab = value; render(); },
       "user-usage": () => { openDrawer(id, `${requestChart("week", true)}${detailList([["统计范围", "近 7 天 · 当前用户（模拟汇总）"], ["Token 口径", "输入与输出分别记录"], ["金额口径", "请求发生时的历史消费"]])}`, { eyebrow: "用户调用分析" }); bindCharts(); },
@@ -771,6 +741,7 @@
     if (input.id === "command-input") renderSearchResults(input.value);
     if (input.id === "playground-temperature") $("#temperature-output").textContent = input.value;
     if (input.matches("[data-filter]")) {
+      if (state.route === "models") return directory.filter(input);
       state.filters[input.dataset.filter] = input.value;
       const selectionStart = input.selectionStart;
       render();

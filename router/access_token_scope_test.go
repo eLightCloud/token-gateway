@@ -30,6 +30,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/setup",
 	"POST /api/setup",
 	"GET /api/status",
+	"GET /api/version",
 	"GET /api/uptime/status",
 	"GET /api/notice",
 	"GET /api/user-agreement",
@@ -81,6 +82,7 @@ var accessTokenExemptRoutes = []string{
 
 	// API key authentication (TokenAuthReadOnly).
 	"GET /api/usage/token/",
+	"GET /api/usage/cost/",
 	"GET /api/log/token",
 }
 
@@ -105,6 +107,64 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 		SetTaskRouter(engine)
 	})
 	return engine
+}
+
+func TestCustomerQueryRoutesRejectAnonymousRequests(t *testing.T) {
+	engine := newAccessTokenScopeTestEngine(t)
+	for _, path := range []string{"/api/usage/cost/", "/api/billing/self/balance", "/api/billing/self/summary", "/api/organization/current/billing/usage/summary"} {
+		t.Run(path, func(t *testing.T) {
+			res := httptest.NewRecorder()
+			engine.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
+			require.Equal(t, http.StatusUnauthorized, res.Code)
+			require.JSONEq(t, `{"success":false,"code":"INVALID_CREDENTIAL","message":"Invalid or expired credential."}`, res.Body.String())
+			require.Contains(t, res.Header().Get("Cache-Control"), "no-store")
+		})
+	}
+}
+
+func TestCustomerCostDoesNotConsumeLoginIPBudget(t *testing.T) {
+	redis := common.RedisEnabled
+	common.RedisEnabled = false
+	enabled, limit, duration := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 1, 1200
+	t.Cleanup(func() {
+		common.RedisEnabled = redis
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = enabled, limit, duration
+	})
+	engine := newAccessTokenScopeTestEngine(t)
+	for _, path := range []string{"/api/usage/token/", "/api/usage/cost/"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "192.0.2.184:40100"
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		require.Equal(t, http.StatusUnauthorized, res.Code, path)
+	}
+}
+
+func TestPublicVersionMatchesStatusAndHeader(t *testing.T) {
+	previous := common.Version
+	common.Version = "1.0.12"
+	t.Cleanup(func() { common.Version = previous })
+	engine := gin.New()
+	engine.Use(middleware.Version())
+	SetApiRouter(engine)
+	for _, path := range []string{"/api/version", "/api/status"} {
+		resp := httptest.NewRecorder()
+		engine.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, resp.Code, path)
+		assert.Equal(t, "1.0.12", resp.Header().Get(common.LightingVersionHeader))
+		var result struct {
+			Success bool           `json:"success"`
+			Data    map[string]any `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &result))
+		require.True(t, result.Success)
+		assert.Equal(t, "1.0.12", result.Data["version"])
+		if path == "/api/version" {
+			assert.Len(t, result.Data, 1)
+			assert.Equal(t, "no-store", resp.Header().Get("Cache-Control"))
+		}
+	}
 }
 
 func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {

@@ -170,6 +170,10 @@ export function ModelSquareOrderDialog(props: ModelSquareOrderDialogProps) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['pricing'] })
+      void queryClient.invalidateQueries({ queryKey: ['model-catalog'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['channels', 'list', 'directory'],
+      })
       toast.success(t('Setting updated successfully'))
       handleOpenChange(false)
     },

@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>登录 Lighting</title>
+    <link rel="stylesheet" href="./lighting-visitor.css" />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        background: radial-gradient(ellipse at top, #edf3ff, transparent 67%), #f6f8fc;
+        color: #101d36;
+        font:
+          15px/1.55 Inter,
+          -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+        background: none;
+        border: 0;
+        padding: 0;
+        color: #2154ce;
+        font-weight: 600;
+      }
+      button:hover {
+        text-decoration: underline;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        padding: 18px clamp(18px, 4vw, 64px) 6px;
+      }
+      #back,
+      .lv-language {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        color: #425777;
+        font-size: 14px;
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 3px solid #8aafff;
+        outline-offset: 3px;
+      }
+      main {
+        width: min(1010px, 92vw);
+        margin: auto;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        background: white;
+        border: 1px solid #dfe6f2;
+        border-radius: 24px;
+        overflow: hidden;
+        box-shadow:
+          0 18px 65px #19346710,
+          0 2px 5px #24478306;
+      }
+      body:after {
+        content: "";
+        height: 58px;
+      }
+      aside {
+        isolation: isolate;
+        position: relative;
+        overflow: hidden;
+        color: #fff;
+        padding: 50px 10% 0;
+        display: flex;
+        flex-direction: column;
+        background:
+          radial-gradient(ellipse at 65% 77%, #184bbc 0, transparent 58%),
+          linear-gradient(120deg, #0e1c3a, #10295c);
+      }
+      aside:before {
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        content: "";
+        background-image: radial-gradient(#b9d8ff38 1px, transparent 1px);
+        background-size: 17px 17px;
+        mask-image: linear-gradient(140deg, transparent 20%, black);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        font-size: 23px;
+        font-weight: 720;
+        letter-spacing: -0.6px;
+      }
+      .brand i {
+        width: 38px;
+        height: 38px;
+        display: grid;
+        place-items: center;
+        background: #295fe8;
+        border-radius: 11px;
+        box-shadow:
+          inset 0 1px 2px #fff6,
+          0 4px 12px #174baa20;
+      }
+      .brand i svg {
+        width: 24px;
+        height: 24px;
+        color: white;
+        stroke-width: 2;
+      }
+      h2 {
+        font-size: clamp(30px, 3.1vw, 40px);
+        line-height: 1.32;
+        letter-spacing: -1px;
+        margin: 40px 0 10px;
+      }
+      aside p {
+        margin: 0;
+        color: #c7d8fa;
+        max-width: 330px;
+        font-size: 15px;
+      }
+      .network {
+        width: 115%;
+        margin: auto -7.5% 0;
+        position: relative;
+        aspect-ratio: 438/255;
+      }
+      .network .wires {
+        width: 100%;
+        height: 100%;
+        position: absolute;
+        inset: 0;
+      }
+      .network .node {
+        position: absolute;
+        left: var(--x);
+        top: 69%;
+        transform: translate(-50%, -50%);
+        display: grid;
+        justify-items: center;
+        gap: 9px;
+        color: #e6edff;
+        font:
+          500 12px/1.5 Inter,
+          system-ui;
+        white-space: nowrap;
+      }
+      .node i {
+        display: grid;
+        place-items: center;
+        background: white;
+        border: 1px solid #fff7;
+        border-radius: 15px;
+        width: clamp(39px, 4.5vw, 52px);
+        aspect-ratio: 1;
+        box-shadow:
+          0 0 0 5px #accdff1a,
+          0 4px 12px #06194233;
+      }
+      .node svg {
+        width: 58%;
+        height: 58%;
+        stroke: none;
+        fill: currentColor;
+      }
+      .node.center {
+        top: 26%;
+      }
+      .node.center i {
+        border-radius: 20px;
+        background: linear-gradient(150deg, #638ffe, #2157ee);
+        width: 67px;
+        box-shadow:
+          0 0 0 7px #accdff26,
+          0 0 0 15px #accdff0c,
+          0 0 44px #75bcff88;
+      }
+      .node.center svg,
+      .node.api svg {
+        stroke: currentColor;
+        fill: none;
+      }
+      section {
+        padding: clamp(34px, 5vw, 64px) 12%;
+        align-self: center;
+      }
+      section .brand {
+        display: none;
+      }
+      h1 {
+        margin: 0;
+        font-size: 30px;
+        line-height: 1.3;
+        letter-spacing: -0.6px;
+      }
+      #purpose {
+        margin: 8px 0 28px;
+        color: #576a88;
+        font-size: 14px;
+        overflow-wrap: anywhere;
+      }
+      label,
+      .row {
+        font-weight: 600;
+        font-size: 14px;
+      }
+      .row {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        margin-top: 20px;
+      }
+      #help {
+        font-size: 13px;
+      }
+      .field {
+        display: flex;
+        align-items: center;
+        border: 1px solid #ced8e8;
+        border-radius: 10px;
+        margin-top: 8px;
+        padding: 0 0 0 14px;
+        color: #667e9f;
+        gap: 10px;
+      }
+      .field:focus-within {
+        border-color: #5585f9;
+        box-shadow: 0 0 0 3px #d9e6ff;
+      }
+      .field input {
+        height: 46px;
+        background: transparent;
+        border: 0;
+        outline: none;
+        flex: 1;
+        min-width: 0;
+        color: #203453;
+        font-size: 16px;
+      }
+      #reveal {
+        display: grid;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+        color: #587095;
+      }
+      #submit,
+      dialog button {
+        border-radius: 10px;
+        color: white;
+        background: #2457d6;
+        min-height: 46px;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 9px;
+        margin-top: 26px;
+        width: 100%;
+      }
+      #submit:hover,
+      dialog button:hover {
+        background: #1946be;
+        text-decoration: none;
+      }
+      #demo {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: #5d708f;
+        margin: 12px 0 0;
+        justify-content: center;
+      }
+      #demo svg {
+        flex: none;
+        width: 15px;
+      }
+      .assist {
+        font-size: 13px;
+        text-align: center;
+        padding-top: 18px;
+        margin: 22px 0 0;
+        border-top: 1px solid #e6ecf6;
+        color: #526685;
+      }
+      .assist button {
+        margin-left: 4px;
+      }
+      dialog {
+        border: none;
+        border-radius: 18px;
+        width: min(390px, 90vw);
+        padding: 26px;
+        color: #182847;
+      }
+      dialog h2 {
+        margin: 0;
+        font-size: 21px;
+      }
+      dialog p {
+        font-size: 14px;
+        color: #455c7d;
+      }
+      dialog::backdrop {
+        background: #0f204459;
+        backdrop-filter: blur(3px);
+      }
+      @media (max-width: 800px) {
+        main {
+          width: min(92vw, 450px);
+          display: block;
+          margin: clamp(20px, 7dvh, 70px) auto 24px;
+          border-radius: 18px;
+        }
+        aside {
+          display: none;
+        }
+        section .brand {
+          display: flex;
+          margin-bottom: 26px;
+        }
+        section {
+          padding: 32px clamp(20px, 6vw, 38px);
+        }
+        h1 {
+          font-size: 26px;
+        }
+        #purpose {
+          margin-bottom: 22px;
+        }
+        header {
+          padding-block: 10px 0;
+        }
+        body:after {
+          display: none;
+        }
+      }
+      @media (max-height: 660px) {
+        header {
+          padding-block: 6px;
+        }
+        main {
+          margin: 4px auto;
+        }
+        body:after {
+          display: none;
+        }
+        section {
+          padding-block: 24px;
+        }
+        aside {
+          padding-top: 28px;
+        }
+        h2 {
+          margin-top: 22px;
+        }
+      }
+    </style>
+  </head>
+  <body class="lv-login-page">
+    <svg aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden">
+      <symbol id="icon-zap" viewBox="0 0 24 24">
+        <path
+          d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"
+        />
+      </symbol>
+      <symbol id="icon-Claude" viewBox="0 0 24 24">
+        <path
+          d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"
+          fill="#D97757"
+          fill-rule="nonzero"
+        ></path>
+      </symbol>
+      <symbol id="icon-Codex" viewBox="0 0 24 24">
+        <path
+          d="M19.503 0H4.496A4.496 4.496 0 000 4.496v15.007A4.496 4.496 0 004.496 24h15.007A4.496 4.496 0 0024 19.503V4.496A4.496 4.496 0 0019.503 0z"
+          fill="#fff"
+        ></path>
+        <path
+          d="M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z"
+          fill="url(#lobe-icons-codex-_R_0_) #4768f5"
+        ></path>
+        <defs>
+          <linearGradient
+            gradientUnits="userSpaceOnUse"
+            id="lobe-icons-codex-_R_0_"
+            x1="12"
+            x2="12"
+            y1="3"
+            y2="21"
+          >
+            <stop stop-color="#B1A7FF"></stop>
+            <stop offset=".5" stop-color="#7A9DFF"></stop>
+            <stop offset="1" stop-color="#3941FF"></stop>
+          </linearGradient>
+        </defs>
+      </symbol>
+      <symbol id="icon-VSCode" viewBox="0 0 24 24">
+        <path
+          fill="currentColor"
+          fill-rule="evenodd"
+          d="M16.8677 1.01987c.28-.04811.5684-.00852.8241.1151l4.5302 2.19147c.4754.23019.778.71482.778 1.24613V19.4279c-.0002.531-.303 1.0144-.778 1.2446l-4.5302 2.1899c-.1686.0827-.354.1293-.5417.1366-.1874.0072-.375-.0244-.5494-.0936-.1772-.0686-.3376-.1748-.4711-.31l-8.67201-7.951-3.77665 2.8821c-.1701.1294-.38039.1951-.59389.1857-.21364-.0096-.41752-.0937-.57547-.2379l-1.21233-1.108c-.09442-.0866-.16941-.1928-.22099-.31-.05143-.1171-.07824-.2435-.07826-.3714 0-.1281.02668-.2557.07826-.3729.05155-.117.12679-.2221.22099-.3085l3.27483-3.0033-3.27483-3.0048c-.09419-.08646-.16949-.19143-.22099-.30846C1.02678 8.5699 1.0001 8.44341 1 8.31556c0-.12811.02668-.25566.07826-.37292.0515-.11703.1268-.22201.22099-.30847l1.21233-1.10954c.1579-.14398.36199-.22829.57547-.23787.21349-.00945.4238.05631.59389.18569l3.77665 2.88206 8.67201-7.94944c.1998-.20219.4581-.33695.7381-.3852M10.9242 12.0002l6.5789 5.0183v-.3039H17.5V8.85728h.0031V6.98042z"
+          clip-rule="evenodd"
+        />
+      </symbol>
+    </svg>
+    <header>
+      <button id="back">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16M4 12l7-7m-7 7 7 7" /></svg
+        ><span>返回首页</span>
+      </button>
+      <button data-language></button>
+    </header>
+    <main>
+      <aside>
+        <div class="brand">
+          <i
+            ><svg><use href="#icon-zap" /></svg></i
+          >Lighting
+        </div>
+        <h2>一个入口，<br />连接常用 AI 工具。</h2>
+        <p>统一管理团队的模型权限与用量。</p>
+        <div class="network" aria-hidden="true">
+          <svg class="wires" viewBox="0 0 438 255">
+            <defs>
+              <linearGradient id="wire" x2="0" y2="1">
+                <stop stop-color="#b7d9ff" />
+                <stop offset="1" stop-color="#7daaff" stop-opacity=".55" />
+              </linearGradient>
+            </defs>
+            <g stroke="url(#wire)" fill="none" stroke-width="1.5">
+              <path
+                d="M219 76v18q0 16-16 16H60q-16 0-16 16v42M219 76v18q0 16 16 16h143q16 0 16 16v42M219 76v36q0 16-16 16h-28q-16 0-16 16v24M219 76v36q0 16 16 16h28q16 0 16 16v24"
+              />
+            </g>
+            <g fill="#edfaff" stroke="#75bcff" stroke-width="2">
+              <circle cx="111" cy="110" r="3" />
+              <circle cx="345" cy="110" r="3" />
+              <circle cx="279" cy="150" r="3" />
+            </g>
+          </svg>
+          <div class="node center" style="--x: 50%">
+            <i
+              ><svg><use href="#icon-zap" /></svg
+            ></i>
+          </div>
+          <div class="node" style="--x: 10%">
+            <i style="color: #196dc0"
+              ><svg><use href="#icon-Codex" /></svg></i
+            >Codex
+          </div>
+          <div class="node" style="--x: 36.3%">
+            <i style="color: #d16a42"
+              ><svg><use href="#icon-Claude" /></svg></i
+            >Claude Code
+          </div>
+          <div class="node" style="--x: 63.7%">
+            <i style="color: #1687d7"
+              ><svg><use href="#icon-VSCode" /></svg></i
+            >VS Code
+          </div>
+          <div class="node api" style="--x: 90%">
+            <i style="color: #2753be"
+              ><svg viewBox="0 0 24 24"><path d="M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16" /></svg></i
+            >API
+          </div>
+        </div>
+      </aside>
+      <section aria-labelledby="login-title">
+        <div class="brand">
+          <i
+            ><svg><use href="#icon-zap" /></svg></i
+          >Lighting
+        </div>
+        <h1 id="login-title">登录 Lighting</h1>
+        <p id="purpose">管理 API 密钥，查看用量与费用。</p>
+        <label for="account">用户名或邮箱</label>
+        <div class="field">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="7" r="4" />
+            <path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2" /></svg
+          ><input
+            id="account"
+            readonly
+            autocomplete="off"
+            value="root@lighting.local"
+            aria-describedby="demo"
+          />
+        </div>
+        <div class="row">
+          <label for="password">密码</label><button id="help">忘记密码？</button>
+        </div>
+        <div class="field">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="4" y="10" width="16" height="11" rx="3" />
+            <path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3" />
+          </svg>
+          <input
+            id="password"
+            type="password"
+            readonly
+            autocomplete="off"
+            value="demo-only"
+            aria-describedby="demo"
+          />
+          <button id="reveal" aria-label="显示密码">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 12q10-16 20 0-10 16-20 0z" />
+              <circle cx="12" cy="12" r="3" />
+              <path hidden id="strike" d="M3 3l18 18" />
+            </svg>
+          </button>
+        </div>
+        <button id="submit">
+          登录 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7" /></svg>
+        </button>
+        <p id="demo">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 11v5m0-9v.3" /></svg
+          >演示账号已填好，无需输入真实密码。
+        </p>
+        <p class="assist">还没有账号？<button id="request">如何开通</button></p>
+      </section>
+    </main>
+    <dialog aria-labelledby="topic">
+      <h2 id="topic"></h2>
+      <p id="instructions"></p>
+      <form method="dialog"><button>我知道了</button></form>
+    </dialog>
+    <script src="./lighting-copy.js"></script>
+    <script src="./lighting-visitor.js"></script>
+    <script>
+      const $ = (s) => document.querySelector(s);
+      const params = new URLSearchParams(location.search);
+      const goal = params.get("goal");
+      if (params.get("from") === "model") $("#back span").textContent = "返回模型与价格";
+      const reasons = {
+        model: "登录后返回模型页面，查看你的专属价格。",
+        keys: "登录后前往 API 密钥管理，继续配置工具。",
+        logs: "登录后查看你的请求记录、用量和费用。",
+      };
+      if (Object.hasOwn(reasons, goal)) $("#purpose").textContent = reasons[goal];
+      $("#back").onclick = () => LightingPreview.returnFromLogin(false);
+      $("#submit").onclick = () => LightingPreview.returnFromLogin(true);
+      $("#reveal").onclick = () => {
+        const show = $("#password").type === "password";
+        $("#password").type = show ? "text" : "password";
+        $("#strike").style.display = show ? "block" : "none";
+        $("#reveal").setAttribute("aria-label", show ? "隐藏密码" : "显示密码");
+      };
+      $("#strike").style.display = "none";
+      for (const id of ["help", "request"]) {
+        $("#" + id).onclick = () => {
+          $("#topic").textContent = id === "help" ? "找回密码" : "开通账号";
+          $("#instructions").textContent =
+            id === "help"
+              ? "请联系企业管理员重置密码。本页仅供演示，不会发送邮件。"
+              : "请联系企业管理员，提供工作邮箱并申请加入所在团队。";
+          $("dialog").showModal();
+        };
+      }
+      LightingPreview.init("login");
+    </script>
+  </body>
+</html>

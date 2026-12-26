@@ -61,6 +61,7 @@ import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { PublicationFields } from './homepage-publishing'
 import { publicationDefaults, publicationSchema } from './publication-schema'
+import { PublicationTranslations } from './publication-translations'
 
 type Announcement = Partial<z.infer<typeof publicationSchema>> & {
   id: number
@@ -606,6 +607,7 @@ export function AnnouncementsSection({
               )}
             />
             <PublicationFields />
+            <PublicationTranslations />
           </form>
         </Form>
       </Dialog>

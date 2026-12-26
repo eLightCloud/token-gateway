@@ -3,7 +3,7 @@ window.prototypeData = (() => {
     { id: "overview", title: "运行总览", group: "工作台", icon: "grid", description: "平台核心指标与运行状态" },
     { id: "playground", title: "Playground", group: "工作台", icon: "play", description: "验证模型接入与请求参数" },
     { id: "keys", title: "API 密钥", group: "API 服务", icon: "key", description: "管理密钥、额度、模型和 IP 限制" },
-    { id: "models", title: "模型与定价", group: "API 服务", icon: "box", description: "模型元数据、供应商与部署管理" },
+    { id: "models", title: "模型与供应商", group: "API 服务", icon: "box", description: "模型目录、展示设置与供应商" },
     { id: "channels", title: "渠道与请求策略", group: "API 服务", icon: "server", description: "上游渠道、健康检查与请求处理" },
     { id: "analytics", title: "调用分析", group: "观测与分析", icon: "chart", description: "模型、链路与用户调用分析" },
     { id: "logs", title: "使用日志", group: "观测与分析", icon: "logs", description: "通用、绘图与任务请求记录" },
@@ -65,12 +65,12 @@ window.prototypeData = (() => {
   ];
 
   const channels = [
-    { id: 101, name: "OpenAI · 美西主通道", vendor: "OpenAI", type: "OpenAI", models: 18, priority: 10, weight: 60, success: 99.98, latency: 624, status: "active", region: "美国西部", lastTest: "2026-12-09 10:20", endpoint: "https://api.openai.com" },
-    { id: 102, name: "Azure · 日本东部", vendor: "Azure OpenAI", type: "Azure", models: 12, priority: 20, weight: 40, success: 98.72, latency: 1068, status: "degraded", region: "日本东部", lastTest: "2026-12-09 10:18", endpoint: "https://example.openai.azure.com" },
-    { id: 103, name: "Anthropic · 企业账户", vendor: "Anthropic", type: "Claude", models: 8, priority: 10, weight: 70, success: 99.96, latency: 718, status: "active", region: "美国", lastTest: "2026-12-09 10:22", endpoint: "https://api.anthropic.com" },
-    { id: 104, name: "Google AI · 亚太", vendor: "Google AI", type: "Gemini", models: 10, priority: 10, weight: 50, success: 97.84, latency: 1320, status: "degraded", region: "亚太", lastTest: "2026-12-09 10:15", endpoint: "https://generativelanguage.googleapis.com" },
-    { id: 105, name: "DeepSeek · 官方", vendor: "DeepSeek", type: "OpenAI 兼容", models: 4, priority: 10, weight: 100, success: 99.91, latency: 806, region: "中国", status: "active", lastTest: "2026-12-09 10:21", endpoint: "https://api.deepseek.com" },
-    { id: 106, name: "阿里云百炼 · 主账户", vendor: "阿里云", type: "OpenAI 兼容", models: 16, priority: 20, weight: 100, success: 99.94, latency: 542, status: "active", region: "中国华东", lastTest: "2026-12-09 10:19", endpoint: "https://dashscope.aliyuncs.com" }
+    { id: 101, name: "OpenAI · 美西主通道", vendor: "OpenAI", type: "OpenAI", models: 18, priority: 10, weight: 60, success: 99.98, latency: 624, status: "active", region: "美国西部", lastTest: "2026-12-09 10:20" },
+    { id: 102, name: "Azure · 日本东部", vendor: "Azure OpenAI", type: "Azure", models: 12, priority: 20, weight: 40, success: 98.72, latency: 1068, status: "degraded", region: "日本东部", lastTest: "2026-12-09 10:18" },
+    { id: 103, name: "Anthropic · 企业账户", vendor: "Anthropic", type: "Claude", models: 8, priority: 10, weight: 70, success: 99.96, latency: 718, status: "active", region: "美国", lastTest: "2026-12-09 10:22" },
+    { id: 104, name: "Google AI · 亚太", vendor: "Google AI", type: "Gemini", models: 10, priority: 10, weight: 50, success: 97.84, latency: 1320, status: "degraded", region: "亚太", lastTest: "2026-12-09 10:15" },
+    { id: 105, name: "DeepSeek · 官方", vendor: "DeepSeek", type: "OpenAI 兼容", models: 4, priority: 10, weight: 100, success: 99.91, latency: 806, region: "中国", status: "active", lastTest: "2026-12-09 10:21" },
+    { id: 106, name: "阿里云百炼 · 主账户", vendor: "阿里云", type: "OpenAI 兼容", models: 16, priority: 20, weight: 100, success: 99.94, latency: 542, status: "active", region: "中国华东", lastTest: "2026-12-09 10:19" }
   ];
 
   const logs = [

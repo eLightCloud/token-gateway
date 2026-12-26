@@ -398,6 +398,9 @@ func UpdateOrganizationMemberRole(organizationId int, userId int, role string) (
 			if err := ensureOrganizationHasAnotherAdmin(tx, organizationId, member.Id); err != nil {
 				return err
 			}
+			if err := revokeOrganizationSummary(tx, userId); err != nil {
+				return err
+			}
 		}
 		return tx.Model(&OrganizationMember{}).Where("id = ?", member.Id).Update("role", normalizedRole).Error
 	})

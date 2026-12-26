@@ -21,7 +21,11 @@ import { useTranslation } from 'react-i18next'
 import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
+import {
+  createUsageUSDFormatter,
+  formatQuotaWithCurrency,
+  getCurrencyDisplay,
+} from '@/lib/currency'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -37,7 +41,7 @@ type ApiKeyQuotaCellProps = {
 export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
-  const { meta: currency } = getCurrencyDisplay()
+  const { meta: currency, config } = getCurrencyDisplay()
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
   const used = props.apiKey.used_quota
   const remaining = props.apiKey.remain_quota
@@ -46,11 +50,16 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const percentage = hasProgress
     ? Math.min(100, Math.max(0, (remaining / total) * 100))
     : 0
-  const formattedUsed = formatQuotaWithCurrency(used, { showSymbol: false })
-  const formattedRemaining = formatQuotaWithCurrency(remaining, {
+  const amountOptions = {
     showSymbol: false,
-  })
-  const formattedTotal = formatQuotaWithCurrency(total, { showSymbol: false })
+    ...(config.quotaDisplayType === 'USD' && {
+      digitsLarge: 8,
+      digitsSmall: 8,
+    }),
+  }
+  const formattedUsed = formatQuotaWithCurrency(used, amountOptions)
+  const formattedRemaining = formatQuotaWithCurrency(remaining, amountOptions)
+  const formattedTotal = formatQuotaWithCurrency(total, amountOptions)
   const formattedPercentage = new Intl.NumberFormat(
     toIntlLocale(i18n.resolvedLanguage || i18n.language),
     { maximumFractionDigits: 1 }
@@ -79,6 +88,21 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   details.push({ label: t('Used amount'), value: formattedUsed })
   if (!props.apiKey.unlimited_quota) {
     details.push({ label: t('Current total quota'), value: formattedTotal })
+  }
+  if (config.quotaDisplayType !== 'USD' && config.quotaPerUnit > 0) {
+    const usd = createUsageUSDFormatter(
+      toIntlLocale(i18n.resolvedLanguage || i18n.language)
+    )
+    if (!props.apiKey.unlimited_quota) {
+      details.push({
+        label: `${t('Remaining')} (USD)`,
+        value: usd(remaining / config.quotaPerUnit),
+      })
+    }
+    details.push({
+      label: `${t('Used amount')} (USD)`,
+      value: usd(used / config.quotaPerUnit),
+    })
   }
   if (hasProgress) {
     details.push({

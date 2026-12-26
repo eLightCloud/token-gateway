@@ -238,7 +238,75 @@ curl --fail-with-body --silent --show-error \
 
 客户端应按 Server-Sent Events 逐条处理数据，并正确处理连接中断。不要将“已收到部分文本”当作请求已完整结束；对结果完整性有强要求的业务，应在客户端保存业务请求标识，并对中断结果进行明确标记。
 
-## 9. 上线建议
+## 9. 查询用量、余额和每日消费
+
+以下示例适用于已启用新查询接口的网关版本。查询地址从站点根地址开始。金额以 USD 返回，使用保留 8 位小数的字符串。请在服务端使用十进制金额比较预警阈值。
+
+### 9.1 用模型 API Key 查询用量
+
+```bash
+printf 'Authorization: Bearer %s\n' "$LIGHTING_API_KEY" |
+  curl --fail-with-body --silent --show-error --max-time 30 -H @- \
+    'https://lightingtheword.com/api/usage/cost/'
+```
+
+先检查 `success`，再读取 `data`。以下示例中的 Key 有独立限额，持有人已开启“允许查询用户额度”。
+
+```json
+{
+  "success": true,
+  "message": "",
+  "data": {
+    "currency": "USD",
+    "key": {
+      "limit": "50.00000000",
+      "used": "12.50000000",
+      "remaining": "37.50000000",
+      "unlimited": false,
+      "expires_at": 0
+    },
+    "account": {"balance": "100.00000000", "used": "80.00000000"},
+    "observed_at": "2026-12-01T09:00:00+08:00"
+  }
+}
+```
+
+- `key.used` 是累计占用金额，可能包含预扣，返还后可减少。`key.remaining` 是独立限额的余量，耗尽后仍可查询。不限额时 `limit` 和 `remaining` 为 `null`。`expires_at` 为 Unix 秒，0 表示无到期时间。
+- `account.balance` 对应个人钱包当前余额，`account.used` 对应钱包首页累计总用量。订阅承担的消费也可能计入用量。请用日报核对指定日的确认消费。关闭授权时整个 `account` 字段省略。共享 Key 前请确认持有人是否需要查看账户数据。
+- 旧程序可继续使用 `GET /api/usage/token/` 读取 Quota。两个用量入口均拒绝过期、禁用或已撤销的 Key。轮换时先验证新 Key，再撤销旧 Key。
+
+### 9.2 用个人访问令牌监控钱包余额
+
+在“安全与访问”中创建访问令牌，选择“个人余额”的读取权限（`balance:read`），设置有效期并将令牌存入服务端密钥管理工具。监控程序用这个令牌查询本人余额。
+
+```bash
+printf 'Authorization: Bearer %s\n' "$LIGHTING_BALANCE_PAT" |
+  curl --fail-with-body --silent --show-error --max-time 30 -H @- \
+    'https://lightingtheword.com/api/billing/self/balance'
+```
+
+读取 `data.balance`、`data.currency` 和 `data.observed_at`。保留零值和负值。请求失败时暂停本次余额判断。钱包余额、Key 限额和订阅权益分别检查，实际可用资金取决于账户的扣费偏好。
+
+### 9.3 每日消费汇总联调
+
+使用个人访问令牌，按北京时间指定一个已结束的自然日。每次只传一个 `date`，格式为 `YYYY-MM-DD`。
+
+| 查询 | 路径 | 权限 |
+| --- | --- | --- |
+| 本人确认消费 | `/api/billing/self/summary?date=2026-11-30` | `billing_summary:read` |
+| 本组织用量合计 | `/api/organization/current/billing/usage/summary?date=2026-11-30` | `organization_billing_summary:read`，由组织管理员签发 |
+
+当前联调阶段，授权成功后返回以下结果。请保留缺失状态，避免将缺失金额记作零消费。
+
+```json
+{"success":true,"message":"","data":{"date":"2026-11-30","status":"unavailable"}}
+```
+
+接入报表后，`ready` 才提供 `data.amount` 和 `data.currency`。遇到 `not_ready` 可稍后有限次补查，遇到 `unavailable` 则停止轮询。人员转组或离职后需要重新授权。按日期更新已有记录，避免重复累计。
+
+新增查询失败时检查 HTTP 状态及 `code`。400 修正参数，401 检查凭据，403 检查权限和来源，429 按 `Retry-After` 降低频率，503 稍后有限次重试。
+
+## 10. 上线建议
 
 - 为开发、测试和生产环境分别创建 API Key，不要共用同一把密钥。
 - 按业务需要设置 Key 的额度、到期时间、模型白名单和 IP 白名单，遵循最小权限原则。
@@ -246,9 +314,9 @@ curl --fail-with-body --silent --show-error \
 - 设置合理的连接超时和读取超时。推理、图像、音频等请求可能比普通对话需要更长的读取时间。
 - 遇到 `429` 时优先遵循响应头中的 `Retry-After`；遇到可恢复的 `5xx` 时使用带随机抖动的指数退避。
 - 不要自动重试 `400`、`401` 或 `403`；应先修正请求、密钥或权限。对可能产生费用的请求，重试前还要评估重复执行的业务影响。
-- 在自己的日志中记录请求时间、模型、HTTP 状态码和网关返回的 `X-Oneapi-Request-Id`，但不记录 API Key 和完整敏感提示词。
+- 在自己的日志中记录请求时间、模型、HTTP 状态码和网关返回的 `X-Lighting-Request-Id`，但不记录 API Key 和完整敏感提示词。
 
-## 10. 常见问题
+## 11. 常见问题
 
 | 现象 | 常见原因 | 处理建议 |
 | --- | --- | --- |
@@ -256,8 +324,8 @@ curl --fail-with-body --silent --show-error \
 | `403 Forbidden` | IP、模型、分组或账号权限限制 | 检查 Key 的 IP/模型限制和账号权限；确认出口 IP 与白名单一致 |
 | `404 Not Found` | Base URL 重复了 `/v1`、路径错误，或模型不存在 | 打印 SDK 的最终请求地址，并通过 `/v1/models` 核对模型 ID |
 | `429 Too Many Requests` | 触发频率限制或当前请求量较高 | 遵循 `Retry-After`，降低并发并使用退避重试 |
-| 提示余额或额度不足 | 账户余额不足，或 API Key 的独立额度已用完 | 查看“钱包”和“API Keys”页面，充值或调整 Key 额度 |
-| `5xx` 或连接中断 | 网络、网关或上游模型暂时异常 | 记录请求 ID 和发生时间，使用有上限的退避重试；持续失败时提供脱敏信息排查 |
+| 提示余额或额度不足 | 钱包、API Key 或订阅额度不足 | 核对 Key 剩余金额、钱包余额、订阅重置时间和扣费偏好，再决定是否充值或调整限额 |
+| `5xx` 或连接中断 | 网络、网关或上游模型暂时异常 | 记录请求 ID 和发生时间。先查询任务状态或使用记录，执行结果不明时暂停重发并联系支持 |
 | 调用成功但返回格式不符 | 选错接口协议，或使用了模型不支持的参数 | 确认当前使用的是 Chat Completions、Responses、Anthropic 还是 Gemini 格式 |
 
 排查时以实际响应体中的错误信息为准。如需服务支持，请提供：
@@ -265,6 +333,6 @@ curl --fail-with-body --silent --show-error \
 - 问题发生时间，包含时区；
 - 请求的接口路径和模型 ID；
 - HTTP 状态码和脱敏后的错误信息；
-- `X-Oneapi-Request-Id`，或“使用日志”页面中的请求 ID。
+- `X-Lighting-Request-Id`，或“使用日志”页面中的请求 ID。
 
 请勿提供完整 API Key。如果 API Key 已通过代码、日志、截图或聊天泄露，应立即在“API Keys”页禁用或删除旧 Key，然后创建新 Key。

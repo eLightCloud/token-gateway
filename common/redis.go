@@ -159,10 +159,13 @@ func RedisHSetObj(key string, obj any, expiration time.Duration) error {
 }
 
 func RedisHGetObj(key string, obj any) error {
+	return RedisHGetObjWithContext(context.Background(), key, obj)
+}
+
+func RedisHGetObjWithContext(ctx context.Context, key string, obj any) error {
 	if DebugEnabled {
 		SysLog(LogText("Redis HGETALL: key=%s", key))
 	}
-	ctx := context.Background()
 
 	result, err := RDB.HGetAll(ctx, key).Result()
 	if err != nil {

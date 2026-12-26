@@ -896,7 +896,7 @@ func TestFailureReportImageStreamSoftErrorAtEOF(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil))
 	require.Equal(t, http.StatusOK, recorder.Code)
-	report, parts := readFailureArchive(t, spool, recorder.Header().Get(common.RequestIdKey))
+	report, parts := readFailureArchive(t, spool, recorder.Header().Get(common.LightingRequestIDHeader))
 	assert.Contains(t, report.Reasons, "stream_failed")
 	assert.Equal(t, recorder.Body.String(), parts[failurereport.Delivered])
 }

@@ -115,7 +115,6 @@ import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
 import { fromRequestPluginConfigDraft } from '@/features/task-plugins/lib/request-plugins'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -139,7 +138,6 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   getAllModels,
   getChannel,
-  getChannelDefaultBaseURLs,
   getGroups,
   getPrefillGroups,
   getTaskPluginOptions,
@@ -153,8 +151,6 @@ import {
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_OPTIONS,
   CHANNEL_TYPE_TASK_PLUGIN,
-  CHANNEL_TYPE_VLLM,
-  CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_WARNINGS,
   ERROR_MESSAGES,
   FIELD_PASSTHROUGH_TYPES,
@@ -205,15 +201,11 @@ import {
   supportsChannelPluginExtensions,
   supportsNewAPIUpstream,
 } from '../../lib/channel-plugin-extensions'
-import { getChannelTypeConfig } from '../../lib/channel-type-config'
 import {
   collectInvalidStatusCodeEntries,
   collectNewDisallowedStatusCodeRedirects,
 } from '../../lib/status-code-risk-guard'
-import {
-  assessBaseUrlTrust,
-  nextTaskPluginBaseUrl,
-} from '../../lib/task-plugin-base-url'
+import { assessBaseUrlTrust } from '../../lib/task-plugin-base-url'
 import {
   seedanceIncompatibleModels,
   seedanceSourceChoices,
@@ -249,6 +241,7 @@ import {
 import { ModelRedirectPanel } from '../model-redirect-panel'
 import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
+import { SupplierAddressFields } from '../supplier-address-fields'
 import { UpstreamModelSelection } from '../upstream-model-selection'
 import { VideoEnhanceModels } from '../video-enhance-models'
 import {
@@ -333,6 +326,7 @@ const UPSTREAM_DETECTED_MODEL_PREVIEW_LIMIT = 8
 const SENSITIVE_FORM_FIELDS = [
   'type',
   'base_url',
+  'supply',
   'key',
   'openai_organization',
   'other',
@@ -591,14 +585,6 @@ export function ChannelMutateDrawer({
     null
   )
 
-  const { data: defaultBaseURLs } = useQuery({
-    queryKey: channelsQueryKeys.defaultBaseURLs(),
-    // Optional hints must not trigger the global error-page redirect.
-    queryFn: () => getChannelDefaultBaseURLs().catch(() => null),
-    enabled: open,
-    staleTime: 5 * 60 * 1000,
-  })
-
   // Fetch channel details if editing
   const {
     data: channelData,
@@ -670,14 +656,6 @@ export function ChannelMutateDrawer({
   const keyMode = formValues.key_mode
   const currentGroups = formValues.group
   const currentType = formValues.type
-  const baseUrlPlaceholder = [CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG].includes(
-    currentType
-  )
-    ? t(
-        getChannelTypeConfig(currentType).hints?.baseUrl ||
-          FIELD_PLACEHOLDERS.BASE_URL
-      )
-    : defaultBaseURLs?.[currentType] || t(FIELD_PLACEHOLDERS.BASE_URL)
   const currentStatus = formValues.status
   const currentBaseUrl = formValues.base_url
   const currentTaskPluginKey = formValues.task_plugin_key
@@ -694,23 +672,6 @@ export function ChannelMutateDrawer({
   const currentHeaderOverride = formValues.header_override
   const currentProxy = formValues.proxy
   const currentHttpProtocol = formValues.http_protocol
-  const {
-    unlocked: doubaoApiEditUnlocked,
-    handleClick: handleApiConfigSecretClick,
-    reset: resetDoubaoApiUnlock,
-  } = useHiddenClickUnlock({
-    requiredClicks: 10,
-    disabled: currentType !== 45 || sensitiveLocked,
-    onUnlock: () => {
-      toast.info(t('Doubao custom API address editing unlocked'))
-    },
-  })
-
-  useEffect(() => {
-    if (!open) {
-      resetDoubaoApiUnlock()
-    }
-  }, [open, resetDoubaoApiUnlock])
 
   const applyConnectionInfo = useCallback(
     (connectionInfo: ChannelConnectionInfo) => {
@@ -718,12 +679,8 @@ export function ChannelMutateDrawer({
         shouldDirty: true,
         shouldValidate: true,
       })
-      form.setValue('base_url', connectionInfo.url, {
-        shouldDirty: true,
-        shouldValidate: true,
-      })
       setClipboardConnectionInfo(null)
-      toast.success(t('Connection info filled in'))
+      toast.success(t('Key filled in. Select the supplier address separately.'))
     },
     [form, t]
   )
@@ -935,9 +892,6 @@ export function ChannelMutateDrawer({
         )
         if (!plugin) return
         const previousKey = form.getValues('task_plugin_key')
-        const previousPlugin = taskPluginOptionsQuery.data?.find(
-          (item) => item.key === previousKey
-        )
         form.setValue('type', CHANNEL_TYPE_TASK_PLUGIN, { shouldDirty: true })
         form.setValue('task_plugin_key', plugin.key, { shouldDirty: true })
         // Settings belong to the plugin that declared them.
@@ -960,17 +914,6 @@ export function ChannelMutateDrawer({
         if (plugin.models.length) {
           form.setValue('models', formatModelsArray(plugin.models), {
             shouldDirty: true,
-          })
-        }
-        const baseUrl = nextTaskPluginBaseUrl(
-          form.getValues('base_url'),
-          previousPlugin?.baseUrl,
-          plugin.baseUrl
-        )
-        if (baseUrl !== null) {
-          form.setValue('base_url', baseUrl, {
-            shouldDirty: true,
-            shouldValidate: true,
           })
         }
       } else {
@@ -1226,14 +1169,6 @@ export function ChannelMutateDrawer({
   useEffect(() => {
     if (isEditing) return // Don't auto-set defaults when editing
 
-    // Type 45 (VolcEngine) - set default base_url
-    if (currentType === 45) {
-      const currentBaseUrlValue = form.getValues('base_url')
-      if (!currentBaseUrlValue || currentBaseUrlValue === '') {
-        form.setValue('base_url', 'https://ark.cn-beijing.volces.com')
-      }
-    }
-
     // Type 18 (Xunfei) - set default other (version)
     if (currentType === 18) {
       const currentOther = form.getValues('other')
@@ -1242,15 +1177,6 @@ export function ChannelMutateDrawer({
       }
     }
   }, [currentType, isEditing, form])
-
-  useEffect(() => {
-    if (currentType !== 45 || currentBaseUrl !== 'doubao-coding-plan') return
-
-    form.setValue('base_url', 'https://ark.cn-beijing.volces.com', {
-      shouldDirty: false,
-      shouldValidate: true,
-    })
-  }, [currentBaseUrl, currentType, form])
 
   useEffect(() => {
     if (isEditing || supportsMultiKeyAddMode) return
@@ -1764,6 +1690,18 @@ export function ChannelMutateDrawer({
     async (data: ChannelFormValues) => {
       if (isEditing && !channelData?.data) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
+      if (
+        !sensitiveLocked &&
+        !(isEditing && !channelData?.data?.supply && !data.supply) &&
+        (!data.supply?.supplier || !data.supply.address || !data.base_url)
+      ) {
+        setConfigurationSection('connection')
+        form.setError('base_url', {
+          message: 'Select a supplier and API address',
+        })
+        setPendingErrorFocus('base_url')
+        return
+      }
       // Validate key is required when creating
       if (!isEditing && !pluginLogin && !data.key?.trim()) {
         form.setError('key', {
@@ -1952,7 +1890,7 @@ export function ChannelMutateDrawer({
       const invalid = panel?.querySelector<HTMLElement>('[aria-invalid="true"]')
       const item = invalid?.closest<HTMLElement>('[data-slot="form-item"]')
       const controls =
-        'input:not([type="hidden"]), textarea, button, [contenteditable="true"], [tabindex]:not([tabindex="-1"])'
+        'input:not([type="hidden"]), textarea, select, button, [contenteditable="true"], [tabindex]:not([tabindex="-1"])'
       const focusTarget = invalid?.matches(controls)
         ? invalid
         : item?.querySelector<HTMLElement>(controls)
@@ -3810,32 +3748,12 @@ export function ChannelMutateDrawer({
             disabled={sensitiveLocked}
             className='space-y-4 disabled:opacity-60'
           >
+            <SupplierAddressFields
+              saved={isEditing ? channelData?.data : undefined}
+            />
             {/* Azure (type 3) */}
             {currentType === 3 && (
               <>
-                <FormField
-                  control={form.control}
-                  name='base_url'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel required>
-                        {t('AZURE_OPENAI_ENDPOINT')}
-                      </FormLabel>
-                      <FormControl>
-                        <Input
-                          placeholder={t(
-                            'e.g., https://docs-test-001.openai.azure.com'
-                          )}
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t('Your Azure OpenAI endpoint URL')}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
                 <FormField
                   control={form.control}
                   name='other'
@@ -3874,37 +3792,6 @@ export function ChannelMutateDrawer({
                   )}
                 />
               </>
-            )}
-
-            {/* Custom (type 8) */}
-            {currentType === 8 && (
-              <FormField
-                control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>
-                      {t('Full Base URL (supports')} {'{'}
-                      {t('model')}
-                      {'}'} {t('variable)')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t(
-                          'e.g., https://api.openai.com/v1/chat/completions'
-                        )}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Enter the complete URL, supports')} {'{'}
-                      {t('model')}
-                      {'}'} {t('variable')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
             )}
 
             {/* Xunfei/Spark (type 18) */}
@@ -4067,57 +3954,6 @@ export function ChannelMutateDrawer({
                     </FormControl>
                     <FormDescription>
                       {t('Enter the knowledge base ID')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
-            {/* FastGPT (type 22) */}
-            {currentType === 22 && (
-              <FormField
-                control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Private Deployment URL')}</FormLabel>
-                    <FormControl>
-                      <Input placeholder={baseUrlPlaceholder} {...field} />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'For private deployments, format: https://fastgpt.run/api/openapi'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
-            {/* SunoAPI (type 36) */}
-            {currentType === 36 && (
-              <FormField
-                control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>
-                      {t('API Base URL (Important: Not Chat API)')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t(
-                          'e.g., https://api.example.com (path before /suno)'
-                        )}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Enter the path before /suno, usually just the domain'
-                      )}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>
@@ -4352,84 +4188,6 @@ export function ChannelMutateDrawer({
               </>
             )}
 
-            {/* VolcEngine (type 45) */}
-            {currentType === 45 && !doubaoApiEditUnlocked && (
-              <FormField
-                control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel
-                      required
-                      className='cursor-pointer select-none'
-                      onClick={handleApiConfigSecretClick}
-                    >
-                      {t('API Base URL')}
-                    </FormLabel>
-                    <Select
-                      disabled={sensitiveLocked}
-                      items={[
-                        {
-                          value: 'https://ark.cn-beijing.volces.com',
-                          label: t('https://ark.cn-beijing.volces.com'),
-                        },
-                        {
-                          value: 'https://ark.ap-southeast.bytepluses.com',
-                          label: t('https://ark.ap-southeast.bytepluses.com'),
-                        },
-                      ]}
-                      onValueChange={field.onChange}
-                      value={
-                        field.value === 'doubao-coding-plan'
-                          ? 'https://ark.cn-beijing.volces.com'
-                          : field.value || 'https://ark.cn-beijing.volces.com'
-                      }
-                    >
-                      <FormControl>
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent alignItemWithTrigger={false}>
-                        <SelectGroup>
-                          <SelectItem value='https://ark.cn-beijing.volces.com'>
-                            {t('https://ark.cn-beijing.volces.com')}
-                          </SelectItem>
-                          <SelectItem value='https://ark.ap-southeast.bytepluses.com'>
-                            {t('https://ark.ap-southeast.bytepluses.com')}
-                          </SelectItem>
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <FormDescription>
-                      {t('Select the API endpoint region')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
-            {/* VolcEngine (type 45) - Custom API URL (unlocked) */}
-            {currentType === 45 && doubaoApiEditUnlocked && (
-              <FormField
-                control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>{t('API Base URL')}</FormLabel>
-                    <FormControl>
-                      <Input placeholder={baseUrlPlaceholder} {...field} />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Enter custom API endpoint URL')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
             {/* Coze (type 49) */}
             {currentType === 49 && (
               <FormField
@@ -4453,93 +4211,24 @@ export function ChannelMutateDrawer({
               />
             )}
 
-            {/* General base_url for other types */}
-            {![3, 8, 22, 36, 45].includes(currentType) && (
-              <FormField
-                control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel
-                      required={
-                        currentType === CHANNEL_TYPE_TASK_PLUGIN ||
-                        currentType === CHANNEL_TYPE_VLLM ||
-                        currentType === CHANNEL_TYPE_SGLANG
-                      }
-                    >
-                      {t('Base URL')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input placeholder={baseUrlPlaceholder} {...field} />
-                    </FormControl>
-                    {currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
-                      <FormDescription>
-                        {t(
-                          'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
-                        )}
-                      </FormDescription>
+            {(taskPluginBaseUrlTrust?.plainHttp ||
+              taskPluginBaseUrlTrust?.privateHost) && (
+              <Alert>
+                <AlertCircle />
+                <AlertDescription>
+                  {taskPluginBaseUrlTrust?.plainHttp &&
+                    t(
+                      'This base URL uses plain HTTP, so the channel key is sent unencrypted.'
                     )}
-                    {currentType === CHANNEL_TYPE_TASK_PLUGIN &&
-                      !boundTaskPlugin?.baseUrl && (
-                        <FormDescription>
-                          {t(
-                            'Required. The upstream address this plugin sends requests to.'
-                          )}
-                        </FormDescription>
-                      )}
-                    {currentType === CHANNEL_TYPE_TASK_PLUGIN &&
-                      boundTaskPlugin?.baseUrl && (
-                        <FormDescription className='flex flex-wrap items-center gap-x-1'>
-                          <span>{t('Plugin default')}:</span>
-                          <span className='font-mono break-all'>
-                            {boundTaskPlugin.baseUrl}
-                          </span>
-                          {(field.value ?? '').trim().replace(/\/+$/, '') !==
-                            boundTaskPlugin.baseUrl && (
-                            <Button
-                              type='button'
-                              variant='link'
-                              size='xs'
-                              className='h-auto p-0'
-                              onClick={() =>
-                                form.setValue(
-                                  'base_url',
-                                  boundTaskPlugin.baseUrl ?? '',
-                                  {
-                                    shouldDirty: true,
-                                    shouldValidate: true,
-                                  }
-                                )
-                              }
-                            >
-                              {t('Use default')}
-                            </Button>
-                          )}
-                        </FormDescription>
-                      )}
-                    <FormMessage />
-                    {(taskPluginBaseUrlTrust?.plainHttp ||
-                      taskPluginBaseUrlTrust?.privateHost) && (
-                      <Alert>
-                        <AlertCircle />
-                        <AlertDescription>
-                          {taskPluginBaseUrlTrust?.plainHttp &&
-                            t(
-                              'This base URL uses plain HTTP, so the channel key is sent unencrypted.'
-                            )}
-                          {taskPluginBaseUrlTrust?.plainHttp &&
-                            taskPluginBaseUrlTrust?.privateHost &&
-                            ' '}
-                          {taskPluginBaseUrlTrust?.privateHost &&
-                            t(
-                              'This base URL points at a private or local network host. Make sure it is an upstream you control.'
-                            )}
-                        </AlertDescription>
-                      </Alert>
+                  {taskPluginBaseUrlTrust?.plainHttp &&
+                    taskPluginBaseUrlTrust?.privateHost &&
+                    ' '}
+                  {taskPluginBaseUrlTrust?.privateHost &&
+                    t(
+                      'This base URL points at a private or local network host. Make sure it is an upstream you control.'
                     )}
-                  </FormItem>
-                )}
-              />
+                </AlertDescription>
+              </Alert>
             )}
 
             {currentType === CHANNEL_TYPE_ADVANCED_CUSTOM && (

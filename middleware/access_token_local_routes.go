@@ -1,5 +1,7 @@
 package middleware
 
+import "github.com/QuantumNous/new-api/model"
+
 // Local dashboard extensions declare console access explicitly. Existing
 // legacy-token routes retain access until retirement.
 var localDashboardRouteRules = map[string]accessTokenRouteRule{
@@ -35,6 +37,9 @@ var localDashboardRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/admin/organizations/:id/invoice/originals/:number":                accessTokenSessionRule,
 	"GET /api/admin/organizations/:id/members":                                  accessTokenLegacyRule,
 	"GET /api/billing/self/transactions":                                        accessTokenSessionRule,
+	"GET /api/billing/self/balance":                                             accessTokenScopeRule("balance:read"),
+	"GET /api/billing/self/summary":                                             accessTokenScopeRule("billing_summary:read"),
+	"GET /api/organization/current/billing/usage/summary":                       accessTokenScopeRule(model.OrganizationSummaryScope),
 	"GET /api/billing/self/transactions/export":                                 accessTokenSessionRule,
 	"GET /api/billing/self/wallet":                                              accessTokenSessionRule,
 	"GET /api/billing/self/wallet/export":                                       accessTokenSessionRule,

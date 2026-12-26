@@ -259,21 +259,21 @@ func lookupAccessToken(c *gin.Context, raw string) *accessTokenLookup {
 	c.Set(accessTokenLookupContextKey, lookup)
 	if !strings.HasPrefix(raw, model.AccessTokenPrefix) {
 		lookup.legacy = true
-		legacyUser, err := model.ValidateAccessToken(raw)
+		legacyUser, err := model.ValidateAccessTokenWithDB(model.DB.WithContext(c.Request.Context()), raw)
 		if err != nil || legacyUser == nil || legacyUser.Id <= 0 {
 			lookup.err = err
 			return lookup
 		}
-		lookup.user, lookup.err = model.GetUserCache(legacyUser.Id)
+		lookup.user, lookup.err = model.GetUserCacheWithContext(c.Request.Context(), legacyUser.Id)
 		return lookup
 	}
-	token, err := model.FindUserAccessTokenByHash(ref)
+	token, err := model.FindUserAccessTokenByHashWithDB(model.DB.WithContext(c.Request.Context()), ref)
 	if err != nil || token == nil {
 		lookup.err = err
 		return lookup
 	}
 	lookup.token = token
-	lookup.user, lookup.err = model.GetUserCache(token.UserId)
+	lookup.user, lookup.err = model.GetUserCacheWithContext(c.Request.Context(), token.UserId)
 	if lookup.err == nil && token.Expired(common.GetTimestamp()) {
 		// Keep the owner so the rejected attempt is still audited.
 		lookup.err = model.ErrAccessTokenExpired
@@ -343,7 +343,7 @@ func setAccessTokenContext(c *gin.Context, lookup *accessTokenLookup) {
 	if alreadySet {
 		return
 	}
-	if err := model.TouchUserAccessToken(lookup.token.Id, c.ClientIP(), common.GetTimestamp()); err != nil {
+	if err := model.TouchUserAccessTokenWithDB(model.DB.WithContext(c.Request.Context()), lookup.token.Id, c.ClientIP(), common.GetTimestamp()); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("access token last-use update failed (token_id=%d): %v", lookup.token.Id, err))
 	}
 }
@@ -476,14 +476,23 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			c.Abort()
 			return
 		}
-		if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
-			key = strings.TrimSpace(key[7:])
+		usage := c.FullPath() == "/api/usage/token/" || c.FullPath() == "/api/usage/cost/"
+		if usage {
+			// Authorize the exact key being reported, including any hyphens.
+			parts := strings.Split(key, " ")
+			if len(c.Request.Header.Values("Authorization")) != 1 || len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"success": false, "message": "Invalid Bearer token"})
+				return
+			}
+			key = strings.TrimPrefix(parts[1], "sk-")
+		} else {
+			if strings.HasPrefix(key, "Bearer ") || strings.HasPrefix(key, "bearer ") {
+				key = strings.TrimSpace(key[7:])
+			}
+			key, _, _ = strings.Cut(strings.TrimPrefix(key, "sk-"), "-")
 		}
-		key = strings.TrimPrefix(key, "sk-")
-		parts := strings.Split(key, "-")
-		key = parts[0]
 
-		token, err := model.GetTokenByKey(key, false)
+		token, err := model.GetTokenByKeyWithContext(c.Request.Context(), key, false)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenInvalid)))
@@ -521,7 +530,7 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			}
 		}
 
-		userCache, err := model.GetUserCache(token.UserId)
+		userCache, err := model.GetUserCacheWithContext(c.Request.Context(), token.UserId)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// A self-deleted account keeps its API keys; they must read as invalid.
 			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenInvalid)))
@@ -543,6 +552,13 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		c.Set("id", token.UserId)
 		c.Set("token_id", token.Id)
 		c.Set("token_key", token.Key)
+		if usage && !validUsageKey(token) {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": false, "message": common.TranslateMessage(c, i18n.MsgTokenInvalid)})
+			return
+		}
+		if usage {
+			c.Set("customer_query_token", token)
+		}
 		c.Next()
 	}
 }

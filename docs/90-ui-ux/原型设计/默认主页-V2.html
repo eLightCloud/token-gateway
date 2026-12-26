@@ -1,0 +1,1306 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Lighting 企业级 AI 网关主页交互原型：工具接入、模型与价格、连接测试、企业治理、使用监控与产品动态。">
+  <title>Lighting · 企业级 AI 网关 · 首页 V2</title>
+  <link rel="icon" href="../../../web/public/lighting-mark.svg">
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #101c37;
+      --secondary: #536381;
+      --muted: #667085;
+      --brand: #2457d6;
+      --brand-hover: #1946b8;
+      --line: #dbe2ed;
+      --surface: #fff;
+      --canvas: #f6f8fc;
+      --good: #03694b;
+      --good-soft: #d9f8ed;
+      --warning: #90400c;
+      --warning-soft: #fff0d8;
+      --dark: #10203e;
+      font-family: Inter, "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+    body { margin: 0; min-width: 320px; color: var(--ink); background: var(--surface); font-size: 15px; line-height: 1.7; }
+    button, input { font: inherit; }
+    button, a, summary { touch-action: manipulation; }
+    button, summary { cursor: pointer; }
+    a { color: var(--brand); text-decoration: none; }
+    a:hover { text-decoration: underline; text-underline-offset: 4px; }
+    h1, h2, h3, p, dl, dd, pre { margin: 0; }
+    h1, h2, h3 { text-wrap: balance; }
+    ol { padding-left: 23px; }
+    li { margin-bottom: 10px; color: var(--secondary); }
+    li::marker { color: var(--brand); font-weight: 600; }
+    img, svg { display: block; }
+    [hidden] { display: none !important; }
+    :focus-visible { outline: 3px solid #a66a00; outline-offset: 3px; }
+    ::selection { background: #d6e6ff; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+    .skip-link { position: fixed; top: 8px; left: 8px; z-index: 100; padding: 8px 12px; border-radius: 8px; background: var(--surface); box-shadow: 0 8px 30px #101c3720; }
+    .skip-link:not(:focus) { clip-path: inset(50%); }
+    .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .wrap { width: min(1152px, 92vw); margin-inline: auto; }
+    .row, .flex, .tabs { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .row { justify-content: space-between; }
+    .k { color: var(--brand); font-size: 12px; font-weight: 700; letter-spacing: 1.4px; }
+    .small, small { color: var(--secondary); font-size: 13px; }
+    .lead { max-width: 780px; color: var(--secondary); font-size: 17px; line-height: 1.85; }
+    .btn, button, input { min-height: 40px; padding: 9px 15px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: inherit; font-weight: 550; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; color: #162645; }
+    .btn:hover, button:hover { border-color: var(--brand); color: var(--brand); text-decoration: none; }
+    .btn-primary, button[aria-pressed="true"] { border-color: var(--brand); background: var(--brand); color: #fff; }
+    .btn-primary:hover, button[aria-pressed="true"]:hover { border-color: var(--brand-hover); background: var(--brand-hover); color: #fff; }
+    .btn-text { padding-inline: 8px; border-color: transparent; background: transparent; }
+    .icon-button { display: inline-grid; place-items: center; width: 40px; min-height: 40px; padding: 0; border-color: transparent; color: var(--secondary); }
+    .brand { display: inline-flex; align-items: center; gap: 12px; color: var(--ink); }
+    .brand:hover { text-decoration: none; }
+    .brand-mark { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; background: var(--brand); color: #fff; box-shadow: 0 7px 18px #2457d626; }
+    .brand-mark .icon { width: 22px; height: 22px; stroke-width: 2.1; }
+    .brand-name { display: block; font-size: 20px; font-weight: 700; line-height: 1.1; letter-spacing: -.6px; }
+    .brand-caption { display: block; margin-top: 3px; color: var(--muted); font-size: 8px; line-height: 1; letter-spacing: 1px; text-transform: uppercase; }
+    .site-header { position: sticky; top: 0; z-index: 40; border-bottom: 1px solid var(--line); background: #ffffffed; backdrop-filter: blur(16px); }
+    .header-inner { display: flex; align-items: center; gap: 24px; height: 72px; }
+    .desktop-nav { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+    .desktop-nav a { padding: 8px 12px; color: #354465; font-size: 14px; font-weight: 600; }
+    .header-actions { display: flex; align-items: center; gap: 8px; }
+    .header-actions > .login { padding: 8px 10px; font-size: 14px; font-weight: 600; }
+    .mobile-sections { display: none; }
+    .hero { display: grid; grid-template-columns: 1fr 1fr; gap: 6%; align-items: center; padding: 72px 0; }
+    .hero > *, .pair > *, .tools > *, .trace-grid > * { min-width: 0; }
+    h1 { margin: 16px 0 20px; font-size: clamp(36px, 4.25vw, 60px); line-height: 1.21; letter-spacing: -.045em; }
+    h1 span { color: var(--brand); }
+    h2 { margin: 8px 0 14px; font-size: clamp(26px, 3vw, 38px); line-height: 1.32; letter-spacing: -.035em; }
+    h3 { font-size: 22px; line-height: 1.45; }
+    .hero .flex { margin: 28px 0 18px; }
+    pre { overflow: auto; color: inherit; font: 13px/1.7 Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    main > section { padding: 64px 0; border-top: 1px solid var(--line);  }
+    main > section:nth-of-type(odd) { background: var(--canvas); }
+    .panel, .article { min-width: 0; padding: 28px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+    #guide-steps { overflow-wrap: anywhere; }
+    .note { padding: 14px 18px; margin: 14px 0; border-left: 3px solid #5f8df7; border-radius: 3px; background: #f0f5ff; color: #344e7b; font-size: 14px; }
+    .code { min-width: 0; padding: 16px; margin: 16px 0; border-radius: 12px; background: #111f39; color: #dce9ff; }
+    .code .row { color: #a8bfe0; font-size: 12px; letter-spacing: .4px; }
+    .code button, .code a[data-button] { min-height: 30px; padding: 5px 10px; border: 1px solid #466191; border-radius: 8px; background: #233b5b; color: #fff; font-size: 13px; font-weight: 550; }
+    .code button:hover, .code a[data-button]:hover { border-color: #7c9ac5; background: #314e79; color: #fff; }
+    .code pre { margin: 13px 0; color: inherit; background: transparent; }
+    .tabs { gap: 7px; margin: 20px 0; }
+    .tabs button { font-size: 14px; }
+    details { padding: 15px 0; border-bottom: 1px solid var(--line); }
+    summary { font-weight: 600; }
+    details p { margin-top: 9px; color: var(--secondary); }
+    .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6%; align-items: center; }
+    .stat { font-size: 34px; font-weight: 700; letter-spacing: -1px; }
+    .bar { height: 9px; margin: 10px 0; border-radius: 9px; background: #e9eef7; overflow: hidden; }
+    .bar i { display: block; height: 100%; border-radius: inherit; background: var(--brand); }
+    .people { margin: 20px 0; }
+    .people .row { font-weight: 550; }
+    .tag { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 5px; background: var(--good-soft); color: var(--good); font-size: 12px; white-space: nowrap; }
+    .tag.warn { background: var(--warning-soft); color: var(--warning); }
+    .trace-grid { display: grid; grid-template-columns: .9fr 1.1fr; gap: 20px; margin-top: 28px; }
+    #records { display: grid; gap: 10px; margin-top: 20px; }
+    #records button { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 15px; text-align: left; }
+    #records button[aria-pressed="true"] { border-color: #c7d7fe; background: #eff4ff; color: var(--brand); }
+    #records small { display: block; font-size: 12px; font-weight: 500; }
+    #trace pre { padding: 12px; margin-block: 14px; border-radius: 8px; background: #f5f8ff; color: var(--brand); font-size: 14px; }
+    #trace dl { margin-block: 14px; }
+    #trace dt { color: var(--secondary); }
+    #trace dd { margin: 0; font-variant-numeric: tabular-nums; }
+    #trace dl .row { padding: 5px 0; }
+    #trace .note { min-height: 78px; }
+    #records button > span:first-child { overflow-wrap: anywhere; min-width: 0; }
+    .updates { display: grid; gap: 12px; margin-top: 26px; }
+    .update-row {
+      display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 24px;
+      width: 100%; padding: 20px 26px; border-radius: 14px; text-align: left;
+    }
+    .update-row:hover { background: #fbfdff; }
+    .update-row small { font-weight: 500; }
+    .update-row .tag { font-weight: 600; }
+    .update-row b { display: block; margin: 5px 0 3px; font-size: 17px; color: var(--ink); }
+    .update-row:hover b { color: var(--brand); }
+    .update-summary { display: block; font-weight: 400; font-size: 14px; color: var(--secondary); }
+    .update-action { display: inline-flex; gap: 7px; align-items: center; color: var(--brand); font-size: 14px; }
+    .update-action .icon { width: 16px; }
+    @media (max-width: 640px) {
+      .update-row { grid-template-columns: 1fr; gap: 10px; padding: 17px; }
+      .update-row b { font-size: 16px; }
+      .update-action { justify-self: end; }
+    }
+    .site-footer { padding: 48px 0 24px; border-top: 1px solid var(--line); background: #fff; }
+    .footer-main { display: flex; justify-content: space-between; gap: 50px; padding-bottom: 40px; }
+    .footer-summary { max-width: 350px; margin-top: 14px; color: var(--muted); font-size: 13px; }
+    .footer-nav { display: flex; gap: 70px; }
+    .footer-heading { margin-bottom: 12px; font-size: 12px; font-weight: 700; }
+    .footer-links { display: grid; gap: 8px; }
+    .footer-links a { color: var(--muted); font-size: 12px; }
+    .footer-bottom { display: flex; justify-content: space-between; gap: 20px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+    .prototype-note { margin-top: 12px; color: var(--muted); font-size: 11px; }
+    dialog { width: min(560px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); box-shadow: 0 24px 64px #10182830; }
+    dialog::backdrop { background: #10182870; backdrop-filter: blur(3px); }
+    .dialog-header { display: flex; justify-content: space-between; gap: 20px; padding: 22px 24px; border-bottom: 1px solid var(--line); }
+    .dialog-body { padding: 22px 24px; color: var(--secondary); }
+    .dialog-body p { margin-top: 10px; }
+    .dialog-footer { display: flex; justify-content: flex-end; padding: 12px 24px; border-top: 1px solid var(--line); background: var(--canvas); }
+    .toast { position: fixed; right: 20px; bottom: 20px; z-index: 80; max-width: min(420px, calc(100vw - 32px)); padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 12px 40px #101c3720; color: var(--ink); font-size: 13px; }
+    @media (max-width: 1149px) {
+      .desktop-nav { display: none; }
+      .mobile-sections { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; width: 92vw; margin: auto; padding: 8px 0 16px; }
+      .mobile-sections a { padding-block: 4px; color: #354465; font-size: 14px; font-weight: 600; }
+      .header-inner { height: 68px; }
+      .header-actions { margin-left: auto; }
+    }
+    @media (max-width: 960px) {
+      .trace-grid { grid-template-columns: 1fr; }
+      #trace .note { min-height: 0; }
+    }
+    @media (max-width: 900px) {
+      .hero, .pair, .tools, .promo { grid-template-columns: 1fr; gap: 24px; }
+      .hero, main > section { padding: 44px 0; }
+      .hero h1 { font-size: clamp(32px, 7.9vw, 48px); }
+      .panel, .article, .promo, .preview { padding: 20px; }
+      .lead { font-size: 15px; }
+    }
+    @media (max-width: 640px) {
+      .mobile-sections { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .brand-caption { display: none; }
+      .brand-name { font-size: 17px; }
+      .brand-mark { width: 34px; height: 34px; }
+      .header-inner { gap: 8px; }
+      .header-actions { gap: 2px; }
+      .header-actions .btn { padding-inline: 10px; font-size: 13px; }
+      .header-actions > .login { padding-inline: 5px; }
+      .code { padding: 12px; }
+      .code pre { font-size: 12px; }
+      .footer-main { flex-direction: column; gap: 32px; }
+      .footer-nav { gap: 48px; }
+      .footer-bottom { flex-direction: column; gap: 6px; }
+      .toast { right: 16px; bottom: 16px; }
+    }
+    @media (max-width: 379px) {
+      .header-actions > .btn { display: none; }
+      .brand { gap: 8px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+    }
+    @media print {
+      .site-header, .mobile-sections, .hero .flex, .tool-actions, .toast, dialog { display: none !important; }
+      .hero, main > section { padding: 32px 0; }
+    }
+    /* V2 · 快速接入 */
+    button, a { transition: background-color .16s, border-color .16s, color .16s; }
+    button { cursor: pointer; }
+    :is(.admin, .dev, .launch .row a, .dev span, .plain, .shortcut span, .guide-end > *, #docs, .result-end a, .step-line, .guide h3, .result h3) { display: inline-flex; align-items: center; gap: 7px; }
+    .desktop-nav { margin-inline: auto; }
+    .header-actions .btn { font-size: 14px; padding: 7px 14px; }
+    .hero-bg { background: radial-gradient(ellipse 55% 90% at 83% 48%, #e6efff, transparent), linear-gradient(110deg,#fff 40%,#f7faff); }
+    .hero { grid-template-columns: 1.1fr 1fr; gap: 5%; padding-block: 64px; }
+    .intro .k { display: flex; gap: 11px; align-items: center; }
+    .intro .k::before { content: ""; width: 28px; border-top: 2px solid; }
+    .intro h1 { font-size: clamp(42px,4.4vw,60px); letter-spacing: -.035em; margin: 19px 0 18px; }
+    .hero .lead { font-size: clamp(15px,1.32vw,18px); line-height: 1.9; }
+    .intro .btn { min-height: 48px; padding-inline: 21px; gap: 12px; }
+    .admin { font-size: 14px; color: #47628a; }
+    .launch, .result { border-radius: 22px; background: radial-gradient(ellipse at top right,#244b95 0%,transparent 57%),linear-gradient(140deg,#162e59,#0d1c39 80%); color: white; padding: 26px 28px; }
+    .launch { box-shadow: 0 18px 40px -12px #0e2f6e52, inset 0 1px 0 #ffffff30; }
+    .launch a, .result a { color: #c6dafa; font-size: 14px; }
+    .launch a:hover, .result a:hover { color: white; text-decoration: none; }
+    .launch h3 { font-size: 20px; }
+    .launch a .icon, .guide .plain .icon, .guide-end .icon, #docs .icon { width: 16px; height: 16px; }
+    .shortcuts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 18px 0 20px; }
+    .shortcuts a { position: relative; border-radius: 14px; background: #ffffff0d; border: 1px solid #c3d9ff38; padding: 16px 18px; }
+    .shortcuts a:hover { border-color: #b4d6ff99; background: #ffffff19; }
+    .shortcuts a > .icon { position: absolute; top: 18px; right: 16px; color: #c3d9ffab; }
+    .shortcuts a:hover > .icon { color: white; }
+    .logo { display: inline-grid; place-items: center; width: 35px; height: 35px; border-radius: 10px; background: white; vertical-align: middle; }
+    .logo .icon, .launch .logo .icon { width: 25px; height: 25px; stroke: none; }
+    .vs { color: #1388d0; }
+    .switch { color: #6348c1; }
+    .switch .icon, .launch .switch .icon { stroke: currentColor; width: 21px; height: 21px; stroke-width: 2.2; }
+    .shortcuts strong { display: block; font-size: 17px; color: white; margin-top: 10px; line-height: 1.5; }
+    .shortcuts small { display: block; color: #bfd0ec; font-size: 13px; margin-top: 2px; }
+    .dev { width: 100%; border-top: 1px solid #ffffff26; padding-top: 18px; }
+    .dev b { color: white; font-size: 15px; }
+    .dev span { margin-left: auto; }
+    .section-head { margin-bottom: 30px; gap: 18px; }
+    .section-head h2 { margin-bottom: 8px; font-size: clamp(26px,2.65vw,36px); }
+    .section-head .lead { font-size: 16px; }
+    .section-head .btn { font-size: 14px; }
+    /* V2 · 工具向导 */
+    .workspace { display: grid; grid-template-columns: 210px minmax(0,1fr); gap: 24px; align-items: start; }
+    .workspace aside button { display: flex; gap: 11px; align-items: center; padding: 10px 13px; font-size: 15px; min-height: 48px; width: 100%; border-color: transparent; background: transparent; color: #354465; margin-bottom: 4px; }
+    .workspace aside button:hover { background: white; color: var(--brand); }
+    .workspace aside button[aria-pressed="true"] { border-color: #c6d8ff; background: #e7efff; color: #164cce; }
+    .workspace aside .logo, .guide h3 .logo { width: 26px; height: 26px; border-radius: 7px; }
+    .workspace aside .icon { width: 21px; height: 21px; }
+    #secondary { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+    #more { display: none; }
+    .guide { box-shadow: 0 5px 20px #1f3b6a06; padding: 28px 32px 22px; }
+    .guide-top h3 { gap: 11px; }
+    .plain, #docs, .guide-end a { color: var(--brand); font-size: 14px; font-weight: 550; background: none; border: none; padding: 0; min-height: 32px; }
+    .plain:hover { text-decoration: underline; }
+    .guide-top .flex { gap: 18px; }
+    .settings { margin: 20px 0; }
+    .settings label, .fields label, #play label { font-size: 14px; font-weight: 550; color: #445679; }
+    .settings label { display: flex; align-items: center; gap: 10px; }
+    .settings select { width: 224px; }
+    .segment { display: inline-flex; gap: 3px; border-radius: 10px; padding: 4px; background: #edf1f8; max-width: 100%; }
+    .segment button { background: transparent; color: #4a5b79; min-height: 36px; border: none; padding: 6px 15px; font-size: 14px; }
+    .segment button[aria-pressed="true"] { color: #184dcc; background: white; box-shadow: 0 1px 5px #0d285323; border-radius: 7px; }
+    .segment button:hover { color: var(--brand); }
+    .shortcut { color: #3b5589; font-size: 14px; background: #f1f6ff; padding: 6px 14px; border-radius: 8px; }
+    .steps { list-style: none; padding: 0; counter-reset: step; margin: 24px 0 8px; }
+    .steps li { position: relative; padding-left: 40px; padding-bottom: 24px; margin: 0; font-size: 14px; }
+    .steps li::before { counter-increment: step; content: counter(step); position: absolute; left: 0; top: 0; border-radius: 50%; width: 26px; height: 26px; display: grid; place-items: center; font-weight: 700; background: #e9f1ff; color: #194fcf; }
+    .steps li:not(:last-child)::after { content: ""; position: absolute; inset: 32px auto 6px 13px; border-left: 1px solid #d9e3f6; }
+    .steps li:last-child { padding-bottom: 10px; }
+    .steps strong { color: var(--ink); font-size: 16px; }
+    .steps p { margin-top: 4px; overflow-wrap: anywhere; }
+    .steps .btn { margin-top: 9px; min-height: 36px; padding: 5px 12px; color: var(--brand); }
+    .kv { display: grid; grid-template-columns: 120px minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 6px 12px 6px 16px; font-size: 13px; background: var(--canvas); }
+    .kv:first-of-type { margin-top: 12px; border-radius: 10px 10px 0 0; }
+    .kv:last-of-type { border-radius: 0 0 10px 10px; }
+    .kv + .kv { border-top: 1px solid #e3e9f4; }
+    .kv code { color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
+    .kv button { min-height: 32px; font-size: 13px; gap: 5px; }
+    #extras details, #source { padding: 11px 0; font-size: 14px; border: none; border-top: 1px solid #e8edf5; }
+    #extras p, .steps, .code, .fields > *, #options, #play, .result, .result code { min-width: 0; overflow-wrap: anywhere; }
+    .guide-end { padding-top: 16px; margin-top: 6px; border-top: 1px solid var(--line); }
+    .guide-end .icon { flex: none; }
+    .code pre { white-space: pre; overflow-x: auto; max-height: 336px; }
+    /* V2 · 连接测试 */
+    .test-grid { display: grid; grid-template-columns: 1.16fr 1fr; gap: 22px; align-items: stretch; }
+    #options { padding: 28px 28px 14px; }
+    .demo { font-size: 13px; color: var(--brand); }
+    .fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,190px),1fr)); gap: 14px; margin: 20px 0 12px; }
+    .fields select, #play select { width: 100%; display: block; margin-top: 5px; }
+    #address .kv { grid-template-columns: auto 1fr auto; border-radius: 9px; color: var(--secondary); }
+    #langs { margin: 20px 0 10px; display: flex; flex-wrap: wrap; }
+    #langs button { padding-inline: 9px; flex: auto; font-size: 13px; }
+    #run-hint, #tips p { font-size: 14px; color: var(--secondary); }
+    .commands { margin: 18px 0 8px; }
+    .commands button { font-size: 14px; }
+    #source { margin-top: 16px; }
+    #play button { margin: 22px 0 12px; }
+    #play small { display: block; }
+    .result { border-radius: 16px; background: linear-gradient(130deg,#142b51,#101e37); padding: 28px; display: flex; flex-direction: column; }
+    .result > .row:first-child span { font-size: 12px; color: #d0e2ff; padding: 2px 8px; background: #ffffff13; border-radius: 5px; }
+    .result h3 { color: #7cebc6; margin: 32px 0 12px; }
+    .result h3.error { color: #ffd3a6; }
+    .result h3 .icon { width: 24px; height: 24px; }
+    .result p { color: #cbdbf5; font-size: 14px; }
+    .result dl { margin: 16px 0 24px; }
+    .result dl .row { padding: 7px 0; font-size: 14px; }
+    .result dt { color: #afc2e0; }
+    .result dd { font-family: Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+    .result-end { border-top: 1px solid #ffffff28; padding-top: 18px; margin-top: auto; }
+    .result-end .lighting-select { width: 152px; }
+    #trouble { margin-top: 22px; }
+    #tips b { color: var(--ink); }
+    @media (max-width: 980px) {
+      .workspace { grid-template-columns: 1fr; gap: 12px; }
+      .workspace aside, #picks, #secondary { display: flex; flex-wrap: wrap; gap: 6px; }
+      .workspace aside button { width: auto; margin: 0; min-height: 40px; padding: 6px 9px; gap: 6px; font-size: 14px; }
+      #secondary { margin: 0; padding: 0; border: none; }
+      .test-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 900px) {
+      .hero { grid-template-columns: 1fr; padding-block: 40px; }
+      .hero .intro h1 { font-size: clamp(32px,6.5vw,50px); }
+      .hero .lead { font-size: 16px; }
+      .shortcuts { grid-template-columns: repeat(4,1fr); }
+      .shortcuts a { padding: 13px; }
+      .shortcuts small { font-size: 12px; }
+    }
+    @media (max-width: 720px) {
+      .shortcuts { grid-template-columns: 1fr 1fr; }
+      .launch, .result, .guide, #options { padding: 18px; border-radius: 16px; }
+      .launch .shortcuts { gap: 8px; margin: 14px 0; }
+      .shortcuts strong { margin-top: 6px; font-size: 15px; }
+      .shortcuts a > .icon { top: 13px; right: 11px; }
+      .intro .btn { padding-inline: 13px; gap: 7px; min-height: 44px; font-size: 14px; }
+      .intro .flex { gap: 9px; margin: 22px 0 12px; }
+      .hero .lead br { display: none; }
+      .hero .lead, .section-head .lead { font-size: 15px; }
+      .hero { padding-block: 32px; }
+      .mobile-sections { padding: 10px 0; text-align: center; }
+      .mobile-sections a { font-size: 13px; }
+      .section-head { margin-bottom: 20px; gap: 14px; }
+      #more { display: flex; }
+      #more[aria-expanded="false"] + #secondary { display: none; }
+      .workspace aside button { font-size: 13px; padding-inline: 6px; }
+      .workspace aside .logo, .workspace aside .icon { width: 18px; height: 18px; }
+      .settings { margin-block: 12px; }
+      .settings label { width: 100%; }
+      .settings select { flex: 1; min-width: 0; }
+      .segment { width: 100%; }
+      .segment button { flex: auto; padding-inline: 7px; font-size: 13px; }
+      .shortcut { font-size: 12px; padding: 6px 9px; gap: 5px; }
+      .shortcut .plain, #docs, .guide-top .plain { font-size: 13px; }
+      .guide-top { gap: 3px; }
+      .steps li { padding-left: 32px; }
+      .steps li .kv, #address .kv { grid-template-columns: minmax(0,1fr) auto; gap: 2px 8px; padding: 9px; }
+      .kv code { grid-row: 2; font-size: 12px; }
+      .kv button { grid-area: 1 / 2 / 3; }
+      .kv button .icon { display: none; }
+      #langs button { flex-basis: 46%; }
+      .commands { gap: 8px; }
+      .commands button { padding-inline: 9px; font-size: 13px; }
+      .result h3 { margin-top: 22px; }
+      .guide h3 { font-size: 19px; }
+      .guide-end { gap: 5px; }
+      .code .row { gap: 6px; }
+      .code .flex { gap: 6px; }
+    }
+    @media (max-width: 400px) {
+      .shortcuts small { font-size: 11px; }
+      .shortcuts a { padding: 11px 9px; }
+      #more .icon { display: none; }
+      .section-head .btn { padding-inline: 9px; font-size: 13px; }
+    }
+  </style>
+  <link rel="stylesheet" href="./lighting-select.css">
+  <link rel="stylesheet" href="./lighting-announcements.css">
+  <link rel="stylesheet" href="./lighting-visitor.css">
+</head>
+<body>
+  <!--
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+MIT License
+
+Copyright (c) 2026 GitHub Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+  -->
+  <!-- Lucide（ISC）及 Feather 派生图标（MIT），仅用于本地静态原型。 -->
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="icon-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m19 12-7 7-7-7M12 5v14"/></symbol>
+    <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M10.27 21a2 2 0 0 0 3.46 0M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/></symbol>
+    <symbol id="icon-language" viewBox="0 0 24 24"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="icon-ArrowRight" viewBox="0 0 24 24"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></symbol>
+    <symbol id="icon-ArrowRightLeft" viewBox="0 0 24 24"><path d="m16 3 4 4-4 4"></path><path d="M20 7H4"></path><path d="m8 21-4-4 4-4"></path><path d="M4 17h16"></path></symbol>
+    <symbol id="icon-ArrowUpRight" viewBox="0 0 24 24"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></symbol>
+    <symbol id="icon-BookOpen" viewBox="0 0 24 24"><path d="M12 5v16"></path><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"></path></symbol>
+    <symbol id="icon-Box" viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></symbol>
+    <symbol id="icon-Braces" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"></path><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"></path></symbol>
+    <symbol id="icon-Check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></symbol>
+    <symbol id="icon-ChevronRight" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></symbol>
+    <symbol id="icon-CircleCheck" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol>
+    <symbol id="icon-Claude" viewBox="0 0 24 24"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="#D97757" fill-rule="nonzero"></path></symbol>
+    <symbol id="icon-CodeXml" viewBox="0 0 24 24"><path d="m18 16 4-4-4-4"></path><path d="m6 8-4 4 4 4"></path><path d="m14.5 4-5 16"></path></symbol>
+    <symbol id="icon-Codex" viewBox="0 0 24 24"><path d="M19.503 0H4.496A4.496 4.496 0 000 4.496v15.007A4.496 4.496 0 004.496 24h15.007A4.496 4.496 0 0024 19.503V4.496A4.496 4.496 0 0019.503 0z" fill="#fff"></path><path d="M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z" fill="url(#lobe-icons-codex-_R_0_)"></path><defs><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-codex-_R_0_" x1="12" x2="12" y1="3" y2="21"><stop stop-color="#B1A7FF"></stop><stop offset=".5" stop-color="#7A9DFF"></stop><stop offset="1" stop-color="#3941FF"></stop></linearGradient></defs></symbol>
+    <symbol id="icon-DeepSeek" viewBox="0 0 24 24"><path d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" fill="#4D6BFE"></path></symbol>
+    <symbol id="icon-KeyRound" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"></path><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"></circle></symbol>
+    <symbol id="icon-Laptop" viewBox="0 0 24 24"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"></path><path d="M20.054 15.987H3.946"></path></symbol>
+    <symbol id="icon-LayoutGrid" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="14" rx="1"></rect><rect width="7" height="7" x="3" y="14" rx="1"></rect></symbol>
+    <symbol id="icon-Link2" viewBox="0 0 24 24"><path d="M9 17H7A5 5 0 0 1 7 7h2"></path><path d="M15 7h2a5 5 0 1 1 0 10h-2"></path><line x1="8" x2="16" y1="12" y2="12"></line></symbol>
+    <symbol id="icon-Megaphone" viewBox="0 0 24 24"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"></path><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"></path><path d="M8 6v8"></path></symbol>
+    <symbol id="icon-MessageSquare" viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"></path></symbol>
+    <symbol id="icon-Monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></symbol>
+    <symbol id="icon-Plug" viewBox="0 0 24 24"><path d="M12 22v-5"></path><path d="M15 8V2"></path><path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z"></path><path d="M9 8V2"></path></symbol>
+    <symbol id="icon-Qoder" viewBox="0 0 24 24"><path d="M23.376 14.458v-4.056c0-2.304-1.003-4.154-2.748-5.075L11.612.574l-.046.086-.045.086c1.68.886 2.644 2.673 2.644 4.902v4.056a7.928 7.928 0 01-.014.454l-.005.061c-.005.081-.01.164-.018.245a4.897 4.897 0 01-.011.1l-.01.076c-.008.068-.015.135-.025.203l-.018.113-.01.058a9.99 9.99 0 01-.098.513l-.007.03a7.209 7.209 0 01-.074.294l-.024.086c-.027.099-.056.197-.087.296l-.027.085a9.592 9.592 0 01-.111.323l-.033.085-.018.046c-.032.082-.064.166-.098.248-.019.048-.04.096-.061.145l-.007.017a6 6 0 01-.084.187c-.024.056-.05.11-.077.165-.03.061-.058.122-.089.182a9.423 9.423 0 01-.176.332c-.03.056-.062.111-.094.167-.031.053-.062.108-.095.16-.033.055-.066.11-.101.164-.033.053-.065.104-.1.155-.034.055-.07.107-.111.169l-.099.144a15.193 15.193 0 01-.34.457c-.04.05-.08.102-.121.151l-.107.128-.007.008a6.987 6.987 0 01-.262.298l-.149.16-.116.12a9.562 9.562 0 01-.204.198l-.03.03-.072.069a9.05 9.05 0 01-.263.235l-.025.022-.029.026-.042.035a11.7 11.7 0 01-.22.18l-.07.055-.018.013a8.904 8.904 0 01-.194.146c-.029.02-.057.042-.086.063a7.7 7.7 0 01-.22.152l-.057.04a8.865 8.865 0 01-.293.185l-.062.037a10.424 10.424 0 01-.307.173l-.037.02-.196.103-.108.052-.012.006a6.196 6.196 0 01-.315.143c-.065.028-.13.054-.196.08l-.035.014-.086.034c-.07.026-.143.05-.215.075l-.039.014-.064.023a8.056 8.056 0 01-.323.097l-.63.173a7.285 7.285 0 01-.33.08l-.07.015c-.053.012-.104.023-.157.032l-.065.011-.085.015a2.332 2.332 0 01-.194.027l-.085.01a4.715 4.715 0 01-.16.018l-.034.003a4.861 4.861 0 01-.246.016h-.033a2.714 2.714 0 01-.155.005h-.106a3.384 3.384 0 01-.225-.007H4.86l-.15-.012-.066-.006a5.586 5.586 0 01-.187-.02l-.04-.005a5.14 5.14 0 01-.219-.035l-.054-.01a6.943 6.943 0 01-.347-.082l-.03-.008-.038-.01a5.034 5.034 0 01-.269-.086l-.063-.023a4.216 4.216 0 01-.188-.073l-.071-.031-.016-.007a4.959 4.959 0 01-.16-.074l-.026-.013a.164.164 0 00-.014-.007l-.671-.351.486.486h.016l8.995 4.742.093.048.03.014.02.01c.056.026.111.052.169.076l.016.008.073.032.195.076.022.008a.718.718 0 01.03.012l.014.004a4.693 4.693 0 00.323.1l.027.007c.073.02.147.038.22.055l.018.004.027.006.066.013.088.016c.075.014.15.026.226.038l.042.004c.064.009.128.016.193.022l.126.012.06.003.05.002.098.005c.046.002.094.002.14.003h.12c.05 0 .1-.002.161-.005h.033l.07-.004a6.17 6.17 0 00.184-.014l.033-.003a.753.753 0 00.058-.005l.108-.012.081-.01.08-.01.129-.021.082-.014.071-.012c.054-.01.107-.021.16-.033l.066-.013.059-.013c.096-.022.192-.046.287-.073l.63-.172a7.354 7.354 0 00.397-.122l.04-.015c.075-.025.149-.051.222-.078.032-.011.062-.024.093-.037l.03-.012c.067-.027.135-.054.2-.082l.128-.056.195-.09.021-.01.102-.05c.068-.034.135-.069.202-.105l.037-.02.073-.038c.08-.044.16-.092.24-.139l.026-.015a8.086 8.086 0 00.322-.2l.065-.045 1.98.902a1.748 1.748 0 002.472-1.59v-7.33l.004.004z" fill="#2ADB5C"></path><path d="M11.617.576a3.904 3.904 0 00-.093-.047c-.016-.009-.033-.016-.05-.024a5.854 5.854 0 00-.166-.077l-.09-.04a4.094 4.094 0 00-.194-.074c-.017-.006-.035-.015-.053-.02l-.013-.005a5.18 5.18 0 00-.277-.088l-.07-.019a4.034 4.034 0 00-.219-.053c-.015-.003-.03-.008-.044-.012L10.253.1l-.057-.011a5.177 5.177 0 00-.225-.036L9.928.047a5.972 5.972 0 00-.191-.022L9.669.02a1.33 1.33 0 00-.058-.005L9.515.009a4.058 4.058 0 00-.111-.005C9.354 0 9.304 0 9.254 0h-.109c-.052 0-.106.004-.16.004L8.884.01A5.32 5.32 0 008.7.022l-.083.006h-.008c-.05.005-.1.013-.15.019l-.12.014c-.056.008-.112.018-.169.028-.037.006-.074.011-.11.018a7.054 7.054 0 00-.572.133l-.63.172c-.111.031-.22.064-.33.1-.037.011-.072.025-.108.037a12.91 12.91 0 00-.345.126c-.067.027-.133.054-.2.083l-.128.055a11.916 11.916 0 00-.318.15 7.376 7.376 0 00-.311.163c-.082.045-.16.092-.24.14a9.424 9.424 0 00-.35.218l-.016.01-.06.04a9.242 9.242 0 00-.51.37 12.54 12.54 0 00-.315.254l-.043.034-.01.007-.045.041c-.09.078-.18.158-.268.24l-.106.101c-.07.067-.139.135-.207.204l-.056.054-.063.067-.153.164-.12.133-.148.17c-.024.03-.049.057-.073.086l-.043.053a5.96 5.96 0 00-.123.155l-.118.151c-.04.053-.08.106-.118.16l-.075.101-.038.056-.107.155-.11.164a9.91 9.91 0 00-.168.265c-.012.02-.023.043-.037.063a12.43 12.43 0 00-.192.335l-.09.168c-.019.034-.04.07-.057.105-.011.022-.02.043-.032.065l-.092.188-.08.167a19.15 19.15 0 00-.083.192c-.017.038-.035.076-.05.115-.008.016-.014.034-.021.051-.035.083-.067.167-.1.253l-.051.134c-.04.11-.077.22-.113.33l-.02.057c0 .002 0 .005-.002.007l-.008.026c-.032.1-.06.2-.09.301l-.023.089c-.027.1-.052.2-.075.301l-.007.03a7.63 7.63 0 00-.057.267l-.008.048c-.015.074-.026.148-.038.223L.082 8.4c-.011.078-.02.156-.029.234-.006.051-.013.103-.017.154a6.57 6.57 0 00-.02.26c-.003.044-.007.086-.009.13-.004.128-.007.257-.007.386v4.056c0 1.478.42 2.741 1.138 3.692A4.75 4.75 0 002.73 18.67l9.015 4.753c-1.656-.874-2.728-2.685-2.73-5.051v-4.056c0-.13.004-.26.01-.39.002-.043.006-.085.01-.128.005-.088.01-.174.019-.261l.017-.155c.01-.077.018-.155.029-.234l.026-.164c.013-.074.025-.15.039-.223.02-.105.04-.21.064-.313l.008-.031c.023-.1.048-.201.075-.301l.023-.088c.028-.1.058-.202.09-.302l.008-.025.021-.063c.036-.11.073-.22.113-.33l.052-.134c.031-.085.065-.169.1-.253.022-.056.047-.111.07-.166a13.856 13.856 0 01.164-.358c.03-.063.06-.126.092-.188l.088-.172a9.22 9.22 0 01.187-.338l.096-.164c.034-.057.069-.112.104-.168l.1-.159a10.49 10.49 0 01.567-.786l.123-.155.116-.139c.05-.057.098-.115.148-.171a14.092 14.092 0 01.272-.297 9.706 9.706 0 01.432-.425c.088-.083.177-.163.268-.241l.054-.048a10.08 10.08 0 01.553-.435l.092-.068c.075-.053.15-.105.226-.156.019-.013.038-.028.06-.04a9.18 9.18 0 01.362-.227c.08-.047.16-.094.241-.139l.11-.058a7.643 7.643 0 01.521-.256l.126-.056a7.509 7.509 0 01.546-.208l.107-.037c.11-.036.22-.069.33-.1l.63-.172c.095-.026.191-.05.287-.072l.097-.02c.062-.014.125-.029.187-.04l.114-.018c.055-.01.11-.02.166-.028.04-.006.08-.01.12-.014.053-.007.105-.014.157-.019l.083-.006c.061-.005.123-.01.184-.013.034-.003.067-.003.101-.004l.16-.006h.11a3.187 3.187 0 01.261.008l.153.01.067.007c.064.006.128.013.192.022l.043.005a5.232 5.232 0 01.281.047l.141.03c.073.016.146.035.218.053l.07.019c.094.026.187.055.278.087l.067.025a4.326 4.326 0 01.449.19l.143.072L11.617.576z"></path></symbol>
+    <symbol id="icon-Send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"></path><path d="m21.854 2.147-10.94 10.939"></path></symbol>
+    <symbol id="icon-Settings2" viewBox="0 0 24 24"><path d="M14 17H5"></path><path d="M19 7h-9"></path><circle cx="17" cy="17" r="3"></circle><circle cx="7" cy="7" r="3"></circle></symbol>
+    <symbol id="icon-ShieldCheck" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></symbol>
+    <symbol id="icon-Terminal" viewBox="0 0 24 24"><path d="M12 19h8"></path><path d="m4 17 6-6-6-6"></path></symbol>
+    <symbol id="icon-VSCode" viewBox="0 0 24 24"><path fill="currentColor" fill-rule="evenodd" d="M16.8677 1.01987c.28-.04811.5684-.00852.8241.1151l4.5302 2.19147c.4754.23019.778.71482.778 1.24613V19.4279c-.0002.531-.303 1.0144-.778 1.2446l-4.5302 2.1899c-.1686.0827-.354.1293-.5417.1366-.1874.0072-.375-.0244-.5494-.0936-.1772-.0686-.3376-.1748-.4711-.31l-8.67201-7.951-3.77665 2.8821c-.1701.1294-.38039.1951-.59389.1857-.21364-.0096-.41752-.0937-.57547-.2379l-1.21233-1.108c-.09442-.0866-.16941-.1928-.22099-.31-.05143-.1171-.07824-.2435-.07826-.3714 0-.1281.02668-.2557.07826-.3729.05155-.117.12679-.2221.22099-.3085l3.27483-3.0033-3.27483-3.0048c-.09419-.08646-.16949-.19143-.22099-.30846C1.02678 8.5699 1.0001 8.44341 1 8.31556c0-.12811.02668-.25566.07826-.37292.0515-.11703.1268-.22201.22099-.30847l1.21233-1.10954c.1579-.14398.36199-.22829.57547-.23787.21349-.00945.4238.05631.59389.18569l3.77665 2.88206 8.67201-7.94944c.1998-.20219.4581-.33695.7381-.3852M10.9242 12.0002l6.5789 5.0183v-.3039H17.5V8.85728h.0031V6.98042z" clip-rule="evenodd"/></symbol>
+  </svg>
+
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#main-content" aria-label="Lighting 默认主页">
+        <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-zap"></use></svg></span>
+        <span><span class="brand-name">Lighting</span><span class="brand-caption">Enterprise AI Access</span></span>
+      </a>
+      <nav class="desktop-nav" aria-label="主页导航">
+        <a href="#tools">工具接入</a>
+        <a href="./模型与价格-V2.html">模型与价格</a>
+        <a href="#test">连接测试</a>
+        <a href="#govern">企业治理</a>
+        <a href="#monitor">使用监控</a>
+        <a href="#news">平台动态</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-primary" href="#tools">开始接入 <svg class="icon" aria-hidden="true"><use href="#icon-down"></use></svg></a>
+        <button class="icon-button" type="button" data-language aria-label="语言说明" title="语言说明"><svg class="icon" aria-hidden="true"><use href="#icon-language"></use></svg></button>
+        <span class="notification-link"></span>
+        <a class="login" href="./登录-V2.html">登录</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <div class="announcement"></div>
+    <nav class="mobile-sections" aria-label="页面章节">
+      <a href="#tools">工具接入</a><a href="./模型与价格-V2.html">模型与价格</a><a href="#test">连接测试</a><a href="#govern">企业治理</a><a href="#monitor">使用监控</a><a href="#news">平台动态</a>
+    </nav>
+
+    <div class="hero-bg">
+      <div class="wrap hero">
+        <div class="intro">
+          <div class="k">LIGHTING　 /　 企业级 AI 网关</div>
+          <h1>一个企业入口，<br><span>接入常用 AI 工具。</span></h1>
+          <p class="lead">在 Codex、Claude Code 和 VS Code 里继续工作。<br>用一个密钥访问多种模型，团队统一管理权限和用量。</p>
+          <div class="flex">
+            <a class="btn btn-primary" href="#tools">配置我的工具 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowRight"></use></svg></a>
+            <a class="btn" href="#test" data-verify><svg class="icon" aria-hidden="true"><use href="#icon-Terminal"></use></svg> 测试 API 密钥</a>
+          </div>
+          <a class="admin" href="#govern">我是管理员，查看如何分配预算 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg></a>
+        </div>
+        <aside class="launch" aria-label="快速接入">
+          <div class="row"><h3>快速接入</h3><a href="#tools" data-more>全部工具 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowRight"></use></svg></a></div>
+          <div class="shortcuts">
+            <a href="#tools" data-pick="codex"><span class="logo"><svg class="icon" aria-hidden="true"><use href="#icon-Codex"></use></svg></span><strong>Codex</strong><small>桌面应用 · VS Code · CLI</small><svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg></a>
+            <a href="#tools" data-pick="claude"><span class="logo"><svg class="icon" aria-hidden="true"><use href="#icon-Claude"></use></svg></span><strong>Claude Code</strong><small>VS Code · 终端</small><svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg></a>
+            <a href="#tools" data-pick="vscode"><span class="logo vs"><svg class="icon" aria-hidden="true"><use href="#icon-VSCode"></use></svg></span><strong>VS Code</strong><small>选择官方扩展</small><svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg></a>
+            <a href="#tools" data-pick="cc-switch"><span class="logo switch"><svg class="icon" aria-hidden="true"><use href="#icon-ArrowRightLeft"></use></svg></span><strong>CC Switch</strong><small>导入本机配置</small><svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg></a>
+          </div>
+          <a class="dev" href="#test" data-verify id="dev-link"><svg class="icon" aria-hidden="true"><use href="#icon-CodeXml"></use></svg> <b>API 开发</b><span>查看调用示例 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowRight"></use></svg></span></a>
+        </aside>
+      </div>
+    </div>
+    <section id="tools" aria-labelledby="tools-title">
+      <div class="wrap">
+        <div class="k">01　/　工具接入</div>
+        <div class="row section-head">
+          <div><h2 id="tools-title">你在哪个工具里使用 AI？</h2>
+            <p class="lead">选好工具和模型，我们会填好网关地址和配置参数。</p></div>
+          <div class="flex"><a class="btn" href="./模型与价格-V2.html" target="_blank" rel="noopener">模型与价格 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg></a>
+            <a class="btn btn-primary" href="./控制台总览.html#/keys" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="#icon-KeyRound"></use></svg> 获取 API 密钥</a></div>
+        </div>
+        <div class="workspace">
+          <aside aria-label="选择工具">
+            <div id="picks"></div>
+            <button id="more" aria-expanded="false" aria-controls="secondary"><svg class="icon" aria-hidden="true"><use href="#icon-LayoutGrid"></use></svg> 更多工具</button>
+            <div id="secondary"></div>
+          </aside>
+          <article class="guide panel">
+            <div class="row guide-top"><h3 id="guide-title" aria-live="polite"></h3>
+              <div class="flex"><a id="docs" target="_blank" rel="noreferrer">官方文档 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg></a><button class="plain" id="share"><svg class="icon" aria-hidden="true"><use href="#icon-Link2"></use></svg> 复制教程链接</button></div>
+            </div>
+            <div class="row settings">
+              <div class="segment" id="clients" role="group" aria-label="客户端"></div>
+              <label>模型 <select class="lighting-select" id="model" aria-label="接入模型"></select></label>
+            </div>
+            <div class="shortcut row" id="import"><span><svg class="icon" aria-hidden="true"><use href="#icon-ArrowRightLeft"></use></svg> 已安装 CC Switch？</span><button class="plain" id="use-switch">导入配置 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowRight"></use></svg></button></div>
+            <ol class="steps" id="steps"></ol>
+            <div id="extras"></div>
+            <div class="row guide-end"><small><svg class="icon" aria-hidden="true"><use href="#icon-ShieldCheck"></use></svg> 密钥仅在本机设置，示例模型以实际权限为准。</small><a href="#test" id="guide-test">测试模型接口 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowRight"></use></svg></a></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="test" aria-labelledby="test-title">
+      <div class="wrap">
+        <div class="k">02　/　连接测试</div>
+        <div class="row section-head">
+          <div><h2 id="test-title">收到第一条 AI 回复</h2><p class="lead" id="mode-text"></p></div>
+          <div class="segment" id="modes" role="group" aria-label="测试方式"></div>
+        </div>
+        <div class="test-grid">
+          <div class="panel" id="options">
+            <div class="row"><h3 id="test-action"></h3><span class="demo" id="context"></span></div>
+            <div class="fields">
+              <label id="protocol-label">请求协议<select class="lighting-select" id="protocol"></select></label>
+              <label>模型<select class="lighting-select" id="test-model"></select></label>
+            </div>
+            <div id="verify">
+              <div id="address"></div>
+              <div class="segment" id="langs" role="group" aria-label="运行环境"></div>
+              <p id="run-hint"></p>
+              <div class="flex commands"><button class="btn btn-primary" id="copy-script"><svg class="icon" aria-hidden="true"><use href="#icon-Terminal"></use></svg> 复制测试命令</button><button id="list-only">复制查询命令</button></div>
+              <small class="cost">仅在本机运行。生成回复可能计费，请先核对目标域名。</small>
+              <details id="source"><summary>查看命令与请求路径</summary><div id="code"></div></details>
+            </div>
+            <form id="play" hidden>
+              <label for="question">消息</label>
+              <select class="lighting-select" id="question"><option>只回复 OK</option><option>用一句话介绍 Lighting</option><option>用三种语言说你好</option></select>
+              <button class="btn btn-primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#icon-Send"></use></svg> 发送演示消息</button>
+              <small>本地模拟回复，不消耗额度，也不会验证个人密钥。</small>
+            </form>
+          </div>
+          <aside class="result" aria-label="结果预览">
+            <div class="row"><b id="result-label">预期输出</b><span>演示数据</span></div>
+            <div id="result" aria-live="polite"></div>
+            <div class="row result-end"><select class="lighting-select" id="example" data-size="sm" data-tone="dark" aria-label="查看不同结果示例"></select><a href="./控制台总览.html#/logs" target="_blank" rel="noopener">查看使用日志 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg></a></div>
+          </aside>
+        </div>
+        <details id="trouble"><summary>请求没有成功？查看排查方法</summary><div id="tips"></div></details>
+      </div>
+    </section>
+    <dialog id="cc" aria-labelledby="cc-title">
+      <div class="dialog-header"><h3 id="cc-title">导入 CC Switch</h3><form method="dialog"><button class="icon-button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#icon-close"></use></svg></button></form></div>
+      <div class="dialog-body"><p id="cc-target"></p>
+        <ol><li>前往「API 密钥」，打开对应密钥的操作菜单。</li><li>选择 CC Switch，核对应用、模型和地址。</li><li>点击「打开 CC Switch」，在本机确认导入并启用。</li></ol>
+        <small>正式导入会将密钥交给本机第三方应用。此原型仅展示步骤，不读取或传递任何密钥。</small>
+      </div>
+      <div class="dialog-footer"><a class="btn btn-primary" href="./控制台总览.html#/keys" target="_blank" rel="noopener">前往 API 密钥 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg></a></div>
+    </dialog>
+    <section id="govern" aria-labelledby="govern-title">
+      <div class="wrap">
+        <div class="k">03　/　治理与计量</div>
+        <h2 id="govern-title">预算分给谁，费用花在哪？</h2>
+        <div class="tabs" id="role-tabs" aria-label="治理角色"></div>
+        <div class="pair">
+          <div><h3 id="role-title"></h3><ol id="role-steps"></ol><small>示例数据，单位为站点显示额度。具体可见范围取决于角色授权。</small></div>
+          <div class="panel">
+            <div class="row"><b id="role-heading"></b><span class="tag">演示数据</span></div>
+            <div class="stat" id="role-total"></div><small id="role-label"></small>
+            <div id="role-rows"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="monitor" aria-labelledby="monitor-title">
+      <div class="wrap">
+        <div class="row section-head"><div><div class="k">04　/　使用监控</div><h2 id="monitor-title">从一条请求查到耗时与费用</h2>
+          <p class="lead">选择请求，查看调用接口、Token 用量和失败原因。</p></div>
+          <div class="flex"><span class="tag">演示数据</span><a class="btn" href="./控制台总览.html#/logs" target="_blank" rel="noopener">查看我的日志 <svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg></a></div>
+        </div>
+        <div class="trace-grid">
+          <div class="panel">
+            <div class="row"><h3>最近请求</h3><label class="flex" for="filter">状态<select class="lighting-select" id="filter" data-size="sm"><option value="all">全部</option><option value="success">成功</option><option value="failed">失败</option></select></label></div>
+            <div id="records"></div>
+          </div>
+          <div class="panel" id="trace" aria-live="polite">
+            <div class="row"><h3>请求详情</h3><span class="tag" id="trace-status"></span></div>
+            <pre id="trace-path"></pre>
+            <dl id="trace-fields"></dl>
+            <p class="note" id="trace-note"></p>
+            <a href="#test" id="trace-test">查看对应协议的测试示例 ↑</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="news" aria-labelledby="news-title">
+      <div class="wrap">
+        <div class="k">05　/　平台动态</div>
+        <div class="lv-heading"><h2 id="news-title">最近有哪些更新？</h2></div>
+        <div class="updates"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-main">
+        <div><a class="brand" href="#main-content"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-zap"></use></svg></span><span><span class="brand-name">Lighting</span><span class="brand-caption">Enterprise AI Access</span></span></a><p class="footer-summary">企业 AI 统一接入、交付与运营服务平台</p></div>
+        <nav class="footer-nav" aria-label="页脚">
+          <div><p class="footer-heading">平台</p><div class="footer-links"><a href="./控制台总览.html">控制台</a></div></div>
+          <div><p class="footer-heading">法律</p><div class="footer-links"><a href="#privacy" data-legal="隐私政策">隐私政策</a><a href="#terms" data-legal="用户协议">用户协议</a></div></div>
+        </nav>
+      </div>
+      <div class="footer-bottom"><p>© 2026 Lighting. 保留所有权利。</p><p>企业 AI 统一接入、交付与运营服务</p></div>
+      <p class="prototype-note">交互原型 · 示例数据。所有模板在浏览器本地生成，不接收密钥，不发送模型请求。正式内容以部署站点配置为准。</p>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./lighting-copy.js"></script>
+  <script src="./lighting-visitor.js"></script>
+  <script src="./lighting-announcements.js" data-ann-view="home"></script>
+  <script>
+    (() => {
+      "use strict";
+      const $ = (selector, root = document) => root.querySelector(selector);
+      const protocols = ["Chat Completions", "Responses", "Claude Messages", "Gemini"];
+      const slugs = ["codex", "claude", "cc-switch", "workbuddy", "zcode", "dsh", "qoder", "other"];
+      const sources = [
+        "https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway?gateway-auth=api-key",
+        "https://code.claude.com/docs/en/llm-gateway-connect",
+        "https://github.com/farion1231/cc-switch/blob/main/src-tauri/src/deeplink/provider.rs",
+        "https://wb.tencentbuddy.com/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model",
+        "https://www.zcode.network/cn/docs/configuration/",
+        "https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md",
+        "https://docs.qoder.com/zh/qoder/custom-models",
+        ""
+      ];
+      // 与网关目录中的当前模型及已验证的协议保持一致，所有展示和生成代码共享选项。
+      const gpt = ["gpt-6.2-sol", "gpt-6.2-astra"];
+      const claude = ["claude-sonnet-5-5", "claude-opus-5-5"];
+      const gemini = ["gemini-4-neon", "gemini-4-carbon"];
+      const catalog = [[...gpt, ...claude, ...gemini], gpt, claude, gemini];
+      const roles = [
+        {
+          name: "平台管理员", title: "给三名同事分配额度", heading: "研发组 · 钱包用量示例", total: "480 / 1,000", label: "已用额度 / 初始分配合计",
+          steps: ["在用户管理中按权限调整个人钱包额度。例如研发成员各分配 500 和 300，测试成员分配 200。", "让成员按工作用途创建独立密钥，设置限额、允许的模型、IP 和有效期。密钥限额约束该密钥的使用，不会额外充值。", "离职或项目结束后按权限停用相关账号或密钥，并核对最后一次用量。"],
+          rows: [["研发 · 林", 312, 500], ["研发 · 陈", 130, 300], ["测试 · 李", 38, 200]]
+        },
+        {
+          name: "组织负责人", title: "核对研发组的用量与费用", heading: "研发组 · 按模型汇总", total: "480", label: "示例期间已确认消费",
+          steps: ["按成员有效归属期、模型和时间查看组织用量。切换到模型维度，查找费用增长来自哪个模型。", "在组织消费日志定位异常请求，按权限查看。核对账期内已确认的消费、退款和对应的组织费用账单。", "示例的 1,000 是三人的初始额度之和。当前体系按个人钱包或订阅扣费，组织只作汇总，不自动重置月预算。"],
+          rows: [[gpt[0], 288, 480], [claude[0], 144, 480], [gemini[0], 48, 480]]
+        },
+        {
+          name: "成员", title: "从一次请求核对实际扣费", heading: "使用日志 · 单次请求", total: "2", label: "本次消费 · 示例请求 req_demo_01",
+          steps: ["为 Codex 和日常 AI 助手分别建立密钥。示例中 Codex 密钥限额为 120，个人钱包初始额度为 500。", "使用日志里查看请求编号、状态、模型、输入与输出 Token、耗时及实际费用。不同模型的缓存、按次或阶梯计费规则可能不同。", "本例采用钱包扣费。假设这一笔费用为 2，密钥与个人余额分别减少 2，只产生一笔实际费用。"],
+          rows: [["个人钱包 · 余额", 498, 500], ["Codex 密钥 · 剩余限额", 118, 120]]
+        }
+      ];
+      const records = [
+        { time: "10:42:16", model: gpt[0], protocol: 1, status: 200, latency: "1.4 s", input: "1,280", output: "296", cost: "2", note: "按请求编号在使用日志中查看计价明细，并核对个人钱包和密钥剩余额度。" },
+        { time: "10:39:20", model: claude[0], protocol: 2, status: 429, latency: "0.2 s", input: "—", output: "—", cost: "—", note: "示例请求触发了频率限制。请降低并发，等待重试窗口结束后再试。" },
+        { time: "10:35:08", model: gemini[0], protocol: 3, status: 200, latency: "0.9 s", input: "864", output: "156", cost: "1", note: "请求成功。若工具仍然报错，请核对工具实际使用的协议、流式输出和工具调用能力。" },
+        { time: "10:28:43", model: gpt[1], protocol: 1, status: 403, latency: "0.1 s", input: "—", output: "—", cost: "—", note: "该密钥的模型白名单未包含本次请求的模型。请在控制台检查密钥权限，或切换到已授权的模型。" }
+      ];
+      if (location.hash === "#pricing") location.replace("./模型与价格-V2.html");
+      const params = new URLSearchParams(location.search);
+      let selectedRecord = 0;
+      let toastTimer;
+
+      function element(tag, text, className) {
+        const node = document.createElement(tag);
+        if (text !== undefined) node.textContent = text;
+        if (className) node.className = className;
+        return node;
+      }
+      function icon(name) {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("class", "icon");
+        svg.setAttribute("aria-hidden", "true");
+        const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+        use.setAttribute("href", `#icon-${name}`);
+        svg.append(use);
+        return svg;
+      }
+      function showToast(message) {
+        const toast = $("#toast");
+        toast.textContent = message;
+        toast.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toast.hidden = true; }, 3600);
+      }
+      async function copyText(text) {
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast("已复制到剪贴板");
+        } catch {
+          const field = document.createElement("textarea");
+          field.value = text;
+          field.style.position = "fixed";
+          field.style.opacity = "0";
+          document.body.append(field);
+          field.select();
+          const copied = document.execCommand("copy");
+          field.remove();
+          showToast(copied ? "已复制到剪贴板。" : "复制失败，请手动选择文本。");
+        }
+      }
+      function buttonChoices(container, labels, current, onSelect) {
+        container.replaceChildren();
+        labels.forEach((label, index) => {
+          const button = element("button", label);
+          button.type = "button";
+          button.setAttribute("aria-pressed", String(index === current));
+          button.addEventListener("click", () => onSelect(index));
+          container.append(button);
+        });
+      }
+      function snippet(title, code, filename) {
+        const block = element("div", undefined, "code");
+        const header = element("div", undefined, "row");
+        header.append(element("span", title));
+        const actions = element("div", undefined, "flex");
+        if (filename) {
+          const download = element("a", "下载模板");
+          download.dataset.button = "true";
+          download.href = `data:text/plain;charset=utf-8,${encodeURIComponent(code)}`;
+          download.download = filename;
+          download.title = filename;
+          download.prepend(icon("download"));
+          download.style.display = "inline-flex";
+          download.style.alignItems = "center";
+          download.style.gap = "6px";
+          actions.append(download);
+        }
+        const copy = element("button", "复制");
+        copy.type = "button";
+        copy.setAttribute("aria-label", "复制 " + title);
+        copy.addEventListener("click", () => copyText(code));
+        copy.prepend(icon("copy"));
+        copy.style.display = "inline-flex";
+        copy.style.alignItems = "center";
+        copy.style.gap = "6px";
+        actions.append(copy);
+        header.append(actions);
+        block.append(header, element("pre", code));
+        return block;
+      }
+      function paths(model) {
+        return ["/v1/chat/completions", "/v1/responses", "/v1/messages", `/v1beta/models/${model}:generateContent`];
+      }
+      function selectRole(role) {
+        const item = roles[role];
+        buttonChoices($("#role-tabs"), roles.map((entry) => entry.name), role, selectRole);
+        $("#role-title").textContent = item.title;
+        $("#role-steps").replaceChildren(...item.steps.map((step) => element("li", step)));
+        $("#role-heading").textContent = item.heading;
+        $("#role-total").textContent = item.total;
+        $("#role-label").textContent = item.label;
+        $("#role-rows").replaceChildren(...item.rows.map(([label, value, limit]) => {
+          const row = element("div", undefined, "people");
+          const heading = element("div", undefined, "row");
+          heading.append(element("span", label), element("small", `${value} / ${limit}`));
+          const bar = element("div", undefined, "bar");
+          const fill = element("i");
+          fill.style.width = `${(value / limit) * 100}%`;
+          bar.append(fill);
+          row.append(heading, bar);
+          return row;
+        }));
+      }
+      function renderRecords() {
+        const filter = $("#filter").value;
+        const visible = records.map((record, index) => ({ ...record, index })).filter((record) => filter === "all" || (record.status === 200) === (filter === "success"));
+        const selected = visible.find((record) => record.index === selectedRecord) ?? visible[0];
+        selectedRecord = selected.index;
+        $("#records").replaceChildren(...visible.map((record) => {
+          const button = element("button");
+          button.type = "button";
+          button.setAttribute("aria-pressed", String(record.index === selectedRecord));
+          const content = element("span", record.model);
+          content.append(element("small", `${record.time}　·　${record.latency}`));
+          button.append(content, element("span", String(record.status), record.status === 200 ? "tag" : "tag warn"));
+          button.addEventListener("click", () => { selectedRecord = record.index; renderRecords(); });
+          return button;
+        }));
+        $("#trace-status").textContent = `${selected.status} ${selected.status === 200 ? "成功" : "失败"}`;
+        $("#trace-status").className = selected.status === 200 ? "tag" : "tag warn";
+        $("#trace-path").textContent = `POST ${paths(selected.model)[selected.protocol]}`;
+        const fields = [["请求 ID", `req_demo_0${selected.index + 1}`], ["延迟", selected.latency], ["输入 / 输出 Token", selected.input === "—" ? "—" : `${selected.input} / ${selected.output}`], ["消费额度", selected.cost]];
+        $("#trace-fields").replaceChildren(...fields.map(([label, value]) => {
+          const row = element("div", undefined, "row");
+          row.append(element("dt", label), element("dd", value));
+          return row;
+        }));
+        $("#trace-note").textContent = selected.note;
+      }
+      $("#filter").addEventListener("change", renderRecords);
+
+      document.querySelectorAll("[data-legal]").forEach((link) => link.addEventListener("click", (event) => {
+        event.preventDefault();
+        showToast(`${link.dataset.legal}由实际部署站点配置，本原型不包含正式法律文本。`);
+      }));
+      // 原型使用示例目录。实际权限在用户本机根据 /v1/models 复核。
+      const host = "https://lightingtheword.com";
+      const tools = [
+        ["Codex", "Codex", ["桌面应用", "VS Code", "CLI"], [1,1,1]],
+        ["Claude Code", "Claude", ["VS Code","终端"], [2,2]],
+        ["CC Switch", "ArrowRightLeft", ["Codex","Claude","Gemini"], [1,2,3]],
+        ["WorkBuddy", "Box", ["OpenAI Chat"], [0]],
+        ["ZCode", "CodeXml", ["OpenAI Chat","Anthropic"], [0,2]],
+        ["DSH", "DeepSeek", ["Responses"], [1]],
+        ["Qoder", "Qoder", ["Chat","Responses","Messages"], [0,1,2]],
+        ["其他 AI 工具", "Plug", ["Chat","Responses","Messages","Gemini"], [0,1,2,3]],
+        ["VS Code", "VSCode", ["Codex","Claude Code"], [1,2]]
+      ];
+      slugs.push("vscode");
+      const labels = ["OpenAI Base URL","OpenAI Base URL","Anthropic 根地址","Gemini API 地址"];
+      const flavors = ["openai","openai-response","anthropic","gemini"];
+      const urls = [host+"/v1",host+"/v1",host,host+"/v1beta"];
+      const logs = "./控制台总览.html#/logs";
+      let tool = Math.max(0, slugs.indexOf(params.get("tool")));
+      let client = Math.max(0, tools[tool][2].indexOf(params.get("client")));
+      let guideProtocol = tools[tool][3][client];
+      let guideModel = catalog[guideProtocol][0];
+      let protocol = guideProtocol, model = guideModel;
+      let mode = 1, language = /Windows/.test(navigator.userAgent) ? 1 : 0;
+      const examples = [
+        ["成功示例", "已收到回复", "本次测试验证单次文本回复。流式输出和工具调用需另行验证。"],
+        ["401 · 密钥无效", "密钥验证未通过", "请检查密钥是否完整、是否过期，确认使用了正确的认证方式。"],
+        ["403 · 无权限", "访问被拒绝", "检查密钥允许的模型、分组及来源 IP 限制。"],
+        ["404 · 地址错误", "找不到接口", "核对模型 ID 和网关地址，检查是否重复填写 /v1。"],
+        ["429 · 限流", "请求受到限制", "请查看重试时间、额度与并发限制，稍后再试。"],
+        ["模型不匹配", "没有可确认的匹配模型", "请选择此密钥可用且支持当前协议的模型。未发送测试消息。"],
+        ["超时", "暂未收到结果", "先查看使用日志，确认请求是否已处理，避免重复发送。"],
+        ["空回复", "没有可显示的文字", "查看原始响应的结束原因，检查是否被拦截或截断。"],
+        ["5xx · 服务异常", "服务暂时不可用", "记录请求 ID、时间与错误码，联系管理员排查。"]
+      ];
+
+      function choices(target, items, selected, action) {
+        buttonChoices($(target),items,selected,(i) => {
+          action(i);
+          $(target).children[i]?.focus({preventScroll:true});
+        });
+      }
+      function options(target, items, selected) {
+        $(target).replaceChildren(...items.map((name) => new Option(name,name,false,name===selected)));
+      }
+      function logo(index) {
+        const mark = element("span", undefined, "logo");
+        if (index === 8) mark.classList.add("vs");
+        if ([2,3,4,7].includes(index)) mark.classList.add("switch");
+        mark.append(icon(tools[index][1]));
+        return mark;
+      }
+      function field(name, value) {
+        const row = element("div", undefined, "kv");
+        const button = element("button", "复制", "plain");
+        button.prepend(icon("copy"));
+        button.setAttribute("aria-label", "复制" + name);
+        button.addEventListener("click", () => copyText(value));
+        row.append(element("span", name), element("code", value), button);
+        return row;
+      }
+      function external(label, url) {
+        const a = element("a", label, "btn");
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noreferrer";
+        a.append(icon("ArrowUpRight"));
+        return a;
+      }
+      function step(heading, copy, ...items) {
+        const li = element("li");
+        li.append(element("strong",heading),element("p",copy),...items);
+        $("#steps").append(li);
+      }
+      function help(title, ...items) {
+        const detail = element("details");
+        detail.append(element("summary",title),...items);
+        $("#extras").append(detail);
+      }
+      function chooseTool(index, surface=0) {
+        tool=index;
+        client=surface;
+        guideProtocol=tools[tool][3][client];
+        if (!catalog[guideProtocol].includes(guideModel)) guideModel=catalog[guideProtocol][0];
+        if (tool>1) $("#more").setAttribute("aria-expanded","true");
+        renderGuide();
+        syncTest();
+      }
+      function renderGuide() {
+        const [name,,clients]=tools[tool];
+        const product = tool === 8 ? client : tool;
+        const vscode = clients[client] === "VS Code" || tool === 8;
+        const address = urls[guideProtocol];
+        const target = guideModel;
+        const app = clients[client];
+        for(const entry of document.querySelectorAll("[data-tool]")) {
+          entry.setAttribute("aria-pressed",String(Number(entry.dataset.tool)===tool));
+        }
+        $("#guide-title").replaceChildren(logo(tool),name);
+        $("#docs").hidden=!sources[product];
+        $("#docs").href=sources[product] || "#tools";
+        $("#import").hidden = product>1;
+        $("#clients").hidden=clients.length<2;
+        choices("#clients",clients,client,i=>chooseTool(tool,i));
+        options("#model",catalog[guideProtocol],target);
+        $("#steps").replaceChildren();
+        $("#extras").replaceChildren();
+        const config=`model = "${target}"
+model_provider = "lighting"
+
+[model_providers.lighting]
+name = "Lighting"
+base_url = "${address}"
+wire_api = "responses"
+env_key = "LIGHTING_API_KEY"
+requires_openai_auth = false`;
+        const testCopy="新建对话，发送「只回复 OK」。在使用日志中核对时间和模型，确认请求经过 Lighting。";
+        if (product===0) {
+          const manual=snippet("config.toml · 合并配置",config,"lighting-codex.toml");
+          if (app==="桌面应用") {
+            step("添加网关","打开 Settings → Model Providers → Add → Gateway or custom provider。已有 Lighting 时，直接切换供应商。");
+            step("填写连接信息","选择 Environment variable 认证。变量名栏只填名称，密钥在本机设置。勾选 Set as current provider 后保存。",
+              field("网关名称","Lighting"),field("Base URL",address),field("密钥变量名","LIGHTING_API_KEY"));
+            step("选择 "+target+" 并验证",testCopy);
+            help("找不到添加网关的入口？",element("p","检查版本或组织限制。允许手动配置时，将以下内容合并到用户目录的 .codex/config.toml。顶层参数放在第一个表之前，已有字段请更新原值。"),manual);
+          } else {
+            if (vscode) step("打开 Codex 扩展","已有同一环境的 Lighting 配置可直接验证。首次安装请使用 OpenAI 官方扩展。",external("安装 Codex 扩展","https://marketplace.visualstudio.com/items?itemName=openai.chatgpt"));
+            else step("打开用户配置文件","macOS / Linux 使用 ~/.codex/config.toml，Windows 使用 %USERPROFILE%\\.codex\\config.toml。先备份现有配置。");
+            step("合并网关配置",(vscode?"点击侧栏齿轮 → Codex Settings → Open config.toml。":"")+"顶层参数放在第一个表之前，已有字段更新原值。",manual);
+            step("设置本机密钥并重启"+(vscode?" VS Code":" Codex"),"确保进程能读取 LIGHTING_API_KEY。"+testCopy);
+          }
+          help("如何设置本机密钥？",element("p","如果管理员已经为设备配置了凭据，可直接选择 Lighting。个人设备可按系统设置 LIGHTING_API_KEY，值为控制台生成的 API 密钥。"),element("p","Windows：搜索「编辑账户的环境变量」，在用户变量中新建 LIGHTING_API_KEY。该方式会明文保存，只适用于可信的个人账户。保存后完全退出并重启客户端。"),element("p","macOS：优先使用组织的凭据管理工具或已安装的 CC Switch。终端临时变量只对从该终端启动的进程生效，从 Dock 启动的应用可能读不到。"),element("p","不要在 TOML、项目文件或分享链接中写入密钥。"),external("查看官方配置说明",sources[0]));
+        } else if (product===1) {
+          if (vscode) {
+            step("打开 Claude Code 扩展","安装 Anthropic 官方扩展。按 ⌘ Shift P 或 Ctrl Shift P，选择 Preferences: Open User Settings (JSON)。",external("安装 Claude Code 扩展","https://marketplace.visualstudio.com/items?itemName=anthropic.claude-code"));
+            const settings={"claudeCode.environmentVariables":[{name:"ANTHROPIC_BASE_URL",value:host},{name:"ANTHROPIC_MODEL",value:target}]};
+            step("合并用户设置","如果已有同名数组，只更新对应项。网关根地址不带 /v1。",snippet("用户设置 · 不含密钥",JSON.stringify(settings,null,2),"lighting-claude.json"));
+            step("提供本机凭据，重新打开扩展","通过组织凭据配置或扩展启动环境提供 ANTHROPIC_AUTH_TOKEN。"+testCopy);
+          } else {
+            step("获取 API 密钥","在控制台确认密钥可以使用 "+target+"。",external("查看 API 密钥","./控制台总览.html#/keys"));
+            const shell=snippet("macOS / Linux · Bash 或 Zsh",`(
+  printf 'Lighting API Key: ' >&2
+  IFS= read -rs ANTHROPIC_AUTH_TOKEN </dev/tty || exit 1
+  printf '\\n'
+  export ANTHROPIC_AUTH_TOKEN
+  export ANTHROPIC_BASE_URL='${host}'
+  claude --model '${target}'
+)`);
+            step("在已安装 Claude Code 的终端运行","按提示输入密钥，输入时不显示字符。",shell);
+            step("确认当前网关","用 /status 核对 Base URL。"+testCopy);
+            help("Windows PowerShell 命令",snippet("PowerShell",`$old = $env:ANTHROPIC_AUTH_TOKEN
+$base = $env:ANTHROPIC_BASE_URL
+try {
+  $key = Read-Host 'Lighting API Key' -AsSecureString
+  $env:ANTHROPIC_AUTH_TOKEN = [System.Net.NetworkCredential]::new('', $key).Password
+  $env:ANTHROPIC_BASE_URL = '${host}'
+  claude --model '${target}'
+} finally {
+  $env:ANTHROPIC_AUTH_TOKEN = $old
+  $env:ANTHROPIC_BASE_URL = $base
+  Remove-Variable old, key -ErrorAction SilentlyContinue
+}`));
+          }
+          help("仍提示登录或子任务失败？",element("p","核对扩展或终端进程是否能读取网关凭据，检查是否有组织登录限制。主对话成功后，子任务仍可能需要其他模型权限。"));
+        } else if(tool===2) {
+          step("选择要导入的密钥","进入控制台的 API 密钥页面，在密钥菜单中选择 CC Switch。",external("前往 API 密钥","./控制台总览.html#/keys"));
+          const open=element("button","预览导入步骤","btn");
+          open.onclick=openImport;
+          step("选择 "+app+"，确认主模型","核对目标应用和地址，导入前确认信任本机安装的 CC Switch。",field("网关地址",guideProtocol===1?address:host),field("主模型",target),open);
+          step("确认启用并重启客户端",testCopy);
+        } else {
+          const pathsByTool={
+            3:"打开设置 → 模型 → 添加自定义模型，选择 OpenAI Chat 兼容接口。",
+            4:"点击对话中的模型名 → 管理模型 → 模型设置，添加自定义供应商。",
+            5:"打开模型设置中的自定义模型 API，选择 OpenAI Responses，提供商 ID 可填 lighting-responses。",
+            6:"打开 Settings → Models → Add model，选择与上方协议一致的自定义供应商。",
+            7:"在工具设置中找到自定义供应商，确认客户端支持所选协议。"
+          };
+          step("添加自定义供应商",pathsByTool[tool]);
+          step("填写模型和地址","将 API 密钥粘贴到受信任的客户端。仅当工具要求完整 URL 时才使用下方的完整请求地址。",field(labels[guideProtocol],address),field("模型 ID",target));
+          step("保存并切换模型",testCopy);
+          help("工具要求完整请求地址？",field("POST 地址",host+paths(target)[guideProtocol]));
+        }
+      }
+      function openImport(){
+        const app=tool===2?tools[2][2][client]:guideProtocol===1?"Codex":"Claude";
+        $("#cc-target").textContent=app+" · "+guideModel+" · "+(guideProtocol===1?host+"/v1":host);
+        $("#cc").showModal();
+      }
+      $("#use-switch").onclick=openImport;
+      for (const i of [0,1,8,2,3,6,4,5,7]) {
+        const button=element("button",tools[i][0]);
+        button.prepend(logo(i));
+        button.dataset.tool=i;
+        button.onclick=()=>chooseTool(i);
+        $(i<2?"#picks":"#secondary").append(button);
+      }
+      $("#more").onclick=()=>$("#more").setAttribute("aria-expanded",String($("#more").getAttribute("aria-expanded")!=="true"));
+      $("[data-more]").onclick=()=>$("#more").setAttribute("aria-expanded","true");
+      document.querySelectorAll("[data-pick]").forEach(a=>a.addEventListener("click",()=>chooseTool(slugs.indexOf(a.dataset.pick))));
+      $("#model").onchange=event=>{guideModel=event.target.value;renderGuide();syncTest()};
+      $("#share").onclick=()=>{
+        const link=new URL(location.href);
+        link.search=new URLSearchParams({tool:slugs[tool],client:tools[tool][2][client],model:guideModel});
+        link.hash="tools";
+        copyText(link.href);
+      };
+
+
+      // 只生成本机示例。首页不读取密钥，也不执行示例。
+      function sample(listOnly) {
+        const text="Reply with OK only.";
+        const messages=[{role:"user",content:text}];
+        const body=JSON.stringify([{model,messages},{model,input:text},{model,max_tokens:64,messages},{contents:[{parts:[{text}]}]}][protocol]);
+        const endpoint=host+paths(model)[protocol];
+        // 目录对这两个 GPT 型号补充了已验证的 Responses 能力。
+        // /v1/models 可能仅标记 openai。仍要求密钥列表包含完整、大小写一致的模型 ID。
+        const types = [flavors[protocol]];
+        if (protocol === 1 && ["gpt-6.2-sol", "gpt-6.2-astra"].includes(model)) types.push("openai");
+        const header=["Authorization","Authorization","x-api-key","x-goog-api-key"][protocol];
+        const prefix=protocol<2?"Bearer ":"";
+        const python=`import getpass, json, urllib.request, urllib.error
+class Direct(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+def request(url, headers, data=None):
+    req = urllib.request.Request(url, data=data, headers=headers)
+    try:
+        with urllib.request.build_opener(Direct).open(req, timeout=60) as r:
+            result = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"HTTP {e.code} · Check access and usage logs")
+    except (OSError, ValueError):
+        raise SystemExit("Network or response error. Check logs before retrying.")
+    if result.get("error") or result.get("success") is False:
+        raise SystemExit("Gateway error. Check usage logs.")
+    return result
+
+key = getpass.getpass("${host} · API Key: ").strip()
+if not key:
+    raise SystemExit("Missing API key")
+items = request("${host}/v1/models", {"Authorization": "Bearer " + key}).get("data") or []
+${listOnly?'print("\\n".join(i["id"] for i in items) or "No models")':`model = "${model}"
+accepted = set(${JSON.stringify(types)})
+if not any(i.get("id") == model and accepted.intersection(i.get("supported_endpoint_types") or []) for i in items):
+    raise SystemExit("Model or protocol not confirmed. No message sent.")
+headers = {"Content-Type":"application/json", "${header}":"${prefix}" + key${protocol===2?', "anthropic-version":"2023-06-01"':''}}
+r = request("${endpoint}", headers, b'${body}')
+${[
+  'c = (r.get("choices") or [{}])[0]\nreply = c.get("message", {}).get("content") if c.get("finish_reason") == "stop" else None',
+  'reply = "".join(p["text"] for m in r.get("output", []) if m.get("type")=="message" for p in m.get("content", []) if p.get("type")=="output_text") if r.get("status") == "completed" else None',
+  'reply = "".join(p["text"] for p in r.get("content", []) if p.get("type")=="text") if r.get("stop_reason") in ("end_turn","stop_sequence") else None',
+  'c = (r.get("candidates") or [{}])[0]\nreply = "".join(p.get("text","") for p in c.get("content",{}).get("parts",[]) if not p.get("thought")) if c.get("finishReason")=="STOP" else None'
+][protocol]}
+if not isinstance(reply,str) or not reply.strip():
+    raise SystemExit("Empty or incomplete response. Check logs.")
+print(model, "· ${protocols[protocol]} ·", reply)`}`;
+        if(language===0) return "python3 - <<'LIGHTING'\n"+python+"\nLIGHTING";
+        if(language===2) return python;
+        if(language===1) return `& {
+  $ErrorActionPreference = 'Stop'
+  $secret = Read-Host '${host} · API Key' -AsSecureString
+  $key = [System.Net.NetworkCredential]::new('', $secret).Password.Trim()
+  if (!$key) { throw 'Missing API key' }
+  $list = Invoke-RestMethod '${host}/v1/models' -Headers @{ Authorization = "Bearer $key" } -MaximumRedirection 0 -TimeoutSec 30
+  if ($list.error -or $list.success -eq $false) { throw 'Model lookup failed' }
+  ${listOnly?'$list.data | Select-Object id':`$match = $list.data | Where-Object { $_.id -ceq '${model}' -and (${types.map(t => "$_.supported_endpoint_types -contains '" + t + "'").join(" -or ")}) }
+  if (!$match) { throw 'Model or protocol not confirmed. No message sent.' }
+  $headers = @{ '${header}' = "${prefix}$key"${protocol===2?"; 'anthropic-version' = '2023-06-01'":""} }
+  $r = Invoke-RestMethod '${endpoint}' -Headers $headers -Method Post -ContentType 'application/json' -Body '${body}' -MaximumRedirection 0 -TimeoutSec 60
+  if ($r.error -or $r.success -eq $false) { throw 'Gateway error' }
+  $reply = ${[
+    "if ($r.choices[0].finish_reason -eq 'stop') { $r.choices[0].message.content }",
+    "if ($r.status -eq 'completed') { (($r.output | Where-Object type -eq 'message').content | Where-Object type -eq 'output_text').text -join '' }",
+    "if ($r.stop_reason -in 'end_turn','stop_sequence') { ($r.content | Where-Object type -eq 'text').text -join '' }",
+    "if ($r.candidates[0].finishReason -eq 'STOP') { ($r.candidates[0].content.parts | Where-Object { !$_.thought }).text -join '' }"
+  ][protocol]}
+  if (!$reply) { throw 'Empty or incomplete response. Check logs.' }
+  "${model} · ${protocols[protocol]} · $reply"`}
+}`;
+        return `const key = process.env.LIGHTING_API_KEY?.trim()
+if (!key) throw Error('Missing LIGHTING_API_KEY')
+async function request(url, headers, body) {
+  const res = await fetch(url, { method: body ? 'POST' : 'GET', headers, body,
+    redirect:'error', signal:AbortSignal.timeout(60000) })
+  if (!res.ok) throw Error('HTTP ' + res.status)
+  const data = await res.json()
+  if (data.error || data.success === false) throw Error('Gateway error')
+  return data
+}
+const list = await request('${host}/v1/models', { Authorization:'Bearer ' + key })
+${listOnly?"console.log(list.data.map(m => m.id))":`if (!list.data.some(m => m.id === '${model}' && ${JSON.stringify(types)}.some(type => m.supported_endpoint_types?.includes(type)))) {
+  throw Error('Model or protocol not confirmed. No message sent.')
+}
+const r = await request('${endpoint}', {
+  'Content-Type':'application/json', '${header}':'${prefix}' + key${protocol===2?", 'anthropic-version':'2023-06-01'":""}
+}, '${body}')
+const reply = ${[
+  "r.choices?.[0]?.finish_reason === 'stop' && r.choices[0].message.content",
+  "r.status === 'completed' && r.output.filter(m => m.type==='message').flatMap(m => m.content).filter(p => p.type==='output_text').map(p => p.text).join('')",
+  "['end_turn','stop_sequence'].includes(r.stop_reason) && r.content.filter(p => p.type==='text').map(p => p.text).join('')",
+  "r.candidates?.[0]?.finishReason === 'STOP' && r.candidates[0].content.parts.filter(p=>!p.thought).map(p=>p.text).join('')"
+][protocol]}
+if (typeof reply!=='string' || !reply.trim()) throw Error('Empty or incomplete response. Check logs.')
+console.log('${model} · ${protocols[protocol]} ·',reply)`}`;
+      }
+
+      function syncTest(){
+        protocol=guideProtocol;
+        model=guideModel;
+        mode=1;
+        renderTest();
+      }
+      function renderTest() {
+        choices("#modes",["在线体验","验证 API 密钥"],mode,i=>{mode=i;renderTest()});
+        $("#mode-text").textContent=mode?"在本机运行一次，先核对模型权限，再发一条测试消息。":"选择一个模型，预览对话效果。演示不会连接真实服务。";
+        $("#options form").hidden=!!mode;
+        $("#verify").hidden=!mode;
+        $("#protocol-label").hidden=!mode;
+        $("#example").hidden=!mode;
+        $("#trouble").hidden=!mode;
+        $("#test-action").textContent=mode?"验证连接":"体验对话";
+        $("#context").textContent=mode && model===guideModel && protocol===guideProtocol?"沿用 "+tools[tool][0]+" 配置":"示例模型";
+        options("#protocol",protocols,protocols[protocol]);
+        options("#test-model",mode?catalog[protocol]:[...new Set(catalog.flat())],model);
+        $("#address").replaceChildren(field(labels[protocol],urls[protocol]));
+        $("#result-label").textContent=mode?"预期输出":"对话预览";
+        $("#example").selectedIndex=0;
+        renderCode();
+        renderResult();
+      }
+      function renderCode(){
+        const languages=["macOS / Linux","PowerShell","Python 3","Node.js"];
+        choices("#langs",languages,language,i=>{language=i;renderCode()});
+        $("#run-hint").textContent=[
+          "需要 Python 3。在终端粘贴整段命令，按提示输入密钥，输入时不会显示字符。",
+          "在 Windows PowerShell 中粘贴整段命令，按提示输入密钥。",
+          "保存为 lighting.py，在终端运行 python3 lighting.py，按提示输入密钥。",
+          "使用 Node.js 18+，在本机提供 LIGHTING_API_KEY，保存为 lighting.mjs 后运行 node lighting.mjs。"
+        ][language];
+        $("#list-only").textContent=language<2?"复制查询命令":"复制查询代码";
+        $("#copy-script").lastChild.textContent=language<2?" 复制测试命令":" 复制测试代码";
+        const extension=["sh","ps1","py","mjs"][language];
+        $("#code").replaceChildren(element("p","GET /v1/models → POST "+paths(model)[protocol]),snippet(languages[language],sample(false),"lighting."+extension),snippet("仅查询模型",sample(true),"models."+extension));
+      }
+      function renderResult(message="") {
+        const index=mode?$("#example").selectedIndex:0;
+        const [,title,note]=examples[index];
+        const heading=element("h3",mode?title:message?"收到演示回复":"准备就绪",index?"error":"");
+        heading.prepend(icon(index?"Settings2":mode||message?"CircleCheck":"MessageSquare"));
+        const info=element("dl");
+        const rows=[["模型",model]];
+        if(mode) rows.push(["协议",protocols[protocol]]);
+        if(!index && (mode||message)) rows.push(["回复",message||"OK"],["耗时","1.26 s"]);
+        if(mode && !index) rows.push(["请求 ID","req_demo_test"]);
+        for(const [key,value] of rows){
+          const row=element("div",undefined,"row");
+          row.append(element("dt",key),element("dd",value));
+          info.append(row);
+        }
+        const hint=mode?note:message?$("#question").value:"选择一条消息，点击发送，查看模拟回复。";
+        $("#result").replaceChildren(heading,element("p",hint),info);
+      }
+      $("#example").onchange=()=>renderResult();
+      $("#protocol").onchange=event=>{
+        protocol=event.target.selectedIndex;
+        if(!catalog[protocol].includes(model)) model=catalog[protocol][0];
+        renderTest();
+      };
+      $("#test-model").onchange=event=>{
+        model=event.target.value;
+        if(!catalog[protocol].includes(model)) protocol=catalog.findIndex(items=>items.includes(model));
+        renderTest();
+      };
+      $("#question").onchange=()=>renderResult();
+      $("#play").onsubmit=event=>{
+        event.preventDefault();
+        renderResult(["OK","Lighting 让团队通过同一个网关使用多种 AI 模型。","你好 · Hello · Bonjour"][$("#question").selectedIndex]);
+        if(matchMedia("(max-width:980px)").matches) $(".result").scrollIntoView({block:"nearest"});
+      };
+      $("#copy-script").onclick=()=>copyText(sample(false));
+      $("#list-only").onclick=()=>copyText(sample(true));
+      $("#guide-test").onclick=syncTest;
+      document.querySelectorAll("[data-verify]").forEach(link=>link.onclick=()=>{
+        mode=1;
+        $("#source").open=link.id==="dev-link";
+        renderTest();
+      });
+      $("#trace-test").onclick=()=>{
+        protocol=records[selectedRecord].protocol;
+        model=records[selectedRecord].model;
+        mode=1;
+        renderTest();
+      };
+      examples.forEach(([name,,note],i)=>{
+        $("#example").add(new Option(name));
+        if(!i) return;
+        const tip=element("p");
+        tip.append(element("b",name+"　"),note);
+        $("#tips").append(tip);
+      });
+      const initialModel=params.get("model");
+      if(catalog[guideProtocol].includes(initialModel)) guideModel=initialModel;
+      chooseTool(tool,client);
+      const incoming=protocols.indexOf(params.get("protocol"));
+      if(location.hash==="#test" && incoming>=0){
+        protocol=incoming;
+        model=catalog[incoming].includes(initialModel)?initialModel:catalog[incoming][0];
+        if(initialModel && initialModel!==model) showToast("当前示例目录没有此组合，请重新确认模型。");
+        renderTest();
+      }
+      selectRole(0);
+      renderRecords();
+      if(["#tools","#test","#govern","#monitor","#news"].includes(location.hash)){
+        $(location.hash).scrollIntoView({behavior:"instant"});
+      }
+
+
+    })();
+  </script>
+</body>
+</html>

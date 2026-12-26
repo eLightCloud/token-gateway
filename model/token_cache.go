@@ -71,6 +71,10 @@ func invalidateTokenCacheForMutation(key string) error {
 // longer integers are replaced from the snapshot.
 // Returns 0 when fenced, 1 after initialization, or 2 for an existing hash.
 func cacheInitToken(token Token) (int, error) {
+	return cacheInitTokenWithContext(context.Background(), token)
+}
+
+func cacheInitTokenWithContext(ctx context.Context, token Token) (int, error) {
 	if !common.RedisEnabled {
 		return 0, nil
 	}
@@ -80,10 +84,10 @@ func cacheInitToken(token Token) (int, error) {
 	}
 	cacheKey := getTokenCacheKey(token.Key)
 	var existing Token
-	readErr := common.RedisHGetObj(cacheKey, &existing)
+	readErr := common.RedisHGetObjWithContext(ctx, cacheKey, &existing)
 	if readErr != nil {
 		// Decoding stops at the first unreadable field, before CacheMAC.
-		existing.CacheMAC, _ = common.RDB.HGet(context.Background(), cacheKey, "CacheMAC").Result()
+		existing.CacheMAC, _ = common.RDB.HGet(ctx, cacheKey, "CacheMAC").Result()
 	}
 	existing.Key = token.Key
 	existingMAC, macErr := existing.cacheMAC()
@@ -121,7 +125,7 @@ if exists == 1 then
 end
 return 1`
 
-	return common.RDB.Eval(context.Background(), script, []string{
+	return common.RDB.Eval(ctx, script, []string{
 		cacheKey, getTokenCacheFenceKey(token.Key),
 	},
 		token.Id, token.UserId, token.Status, token.Name,
@@ -137,11 +141,15 @@ return 1`
 
 // cacheGetTokenByKey 从缓存读取 token；不完整的哈希（如仅有配额字段）会被拒绝。
 func cacheGetTokenByKey(key string) (*Token, error) {
+	return cacheGetTokenByKeyWithContext(context.Background(), key)
+}
+
+func cacheGetTokenByKeyWithContext(ctx context.Context, key string) (*Token, error) {
 	if !common.RedisEnabled {
 		return nil, fmt.Errorf("redis is not enabled")
 	}
 	var token Token
-	if err := common.RedisHGetObj(getTokenCacheKey(key), &token); err != nil {
+	if err := common.RedisHGetObjWithContext(ctx, getTokenCacheKey(key), &token); err != nil {
 		return nil, err
 	}
 	if token.Id <= 0 {

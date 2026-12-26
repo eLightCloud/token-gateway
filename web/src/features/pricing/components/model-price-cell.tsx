@@ -33,7 +33,7 @@ import {
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
-import { taskUsageUnitLabel } from '../lib/task-price-display'
+import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, TokenUnit } from '../types'
 
 export type ModelPriceCellOptions = {
@@ -48,6 +48,7 @@ export function ModelPriceCell(props: {
   model: PricingModel
   options?: ModelPriceCellOptions
   showExpression?: boolean
+  catalog?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const model = useMemo(() => withBasePricing(props.model), [props.model])
@@ -66,7 +67,7 @@ export function ModelPriceCell(props: {
         showRechargePrice: options.showRechargePrice,
         now: billingTime === undefined ? undefined : new Date(billingTime),
         tokenUnit,
-        showCurrencySymbol: false,
+        showCurrencySymbol: props.catalog ?? false,
         groupRatioMultiplier: getDynamicDisplayGroupRatio(
           model,
           options.selectedGroup
@@ -77,6 +78,7 @@ export function ModelPriceCell(props: {
     [
       model,
       tokenUnit,
+      props.catalog,
       options.priceRate,
       options.usdExchangeRate,
       options.showRechargePrice,
@@ -97,6 +99,7 @@ export function ModelPriceCell(props: {
     unit: tokenUnitLabel,
   })
 
+  const notes: string[] = []
   if (dynamic) {
     if (dynamic.isSpecialExpression) {
       return (
@@ -138,7 +141,11 @@ export function ModelPriceCell(props: {
         return {
           label:
             entry.labelKind === 'schema'
-              ? entry.shortLabel
+              ? taskPriceLabel(
+                  props.catalog ? entry.description : undefined,
+                  entry.shortLabel,
+                  i18n.language
+                )
               : t(entry.shortLabel),
           value: `${entry.formattedRange ?? entry.formatted}${suffix}`,
         }
@@ -160,14 +167,14 @@ export function ModelPriceCell(props: {
       )
     }
     if (dynamic.isTaskUsage || hasRequestPrice) caption = currencyLabel
-    if (dynamic.isTimePricing) caption += ` · ${t('Current period price')}`
+    if (dynamic.isTimePricing) notes.push(t('Current period price'))
     if (dynamic.isMixedBilling) {
-      caption += ` · ${t('Token or per-call pricing')}`
+      notes.push(t('Token or per-call pricing'))
     }
-    if (providerCaption) caption += ` · ${providerCaption}`
-    if (unconfiguredCaption) caption += ` · ${unconfiguredCaption}`
+    if (providerCaption) notes.push(providerCaption)
+    if (unconfiguredCaption) notes.push(unconfiguredCaption)
     if (dynamic.tierCount > 1) {
-      caption += ` · ${t('{{count}} tiers', { count: dynamic.tierCount })}`
+      notes.push(t('{{count}} tiers', { count: dynamic.tierCount }))
     }
   } else {
     if (isUnconfiguredTaskUsageModel(model)) {
@@ -197,7 +204,7 @@ export function ModelPriceCell(props: {
             options.priceRate,
             options.usdExchangeRate,
             options.selectedGroup,
-            false
+            props.catalog ?? false
           ),
         },
         {
@@ -210,7 +217,7 @@ export function ModelPriceCell(props: {
             options.priceRate,
             options.usdExchangeRate,
             options.selectedGroup,
-            false
+            props.catalog ?? false
           ),
         },
       ]
@@ -224,15 +231,27 @@ export function ModelPriceCell(props: {
             options.priceRate,
             options.usdExchangeRate,
             options.selectedGroup,
-            false
+            props.catalog ?? false
           ),
         },
       ]
       caption = `${currencyLabel} / ${t('request')}`
     }
   }
+  const paired =
+    props.catalog &&
+    metrics.length === 2 &&
+    (dynamic
+      ? dynamic.primaryEntries[0]?.field === 'inputPrice' &&
+        dynamic.primaryEntries[1]?.field === 'outputPrice'
+      : isTokenBasedModel(model))
+  if (!paired) notes.unshift(caption)
+  caption = notes.join(' · ')
   return (
-    <span className='block w-full max-w-full min-w-0 space-y-1.5'>
+    <span
+      data-paired={paired || undefined}
+      className='block w-full max-w-full min-w-0 space-y-1.5'
+    >
       <span
         className={metrics.length > 1 ? 'grid grid-cols-2 gap-x-4' : 'grid'}
       >
@@ -256,12 +275,14 @@ export function ModelPriceCell(props: {
           </span>
         ))}
       </span>
-      <span
-        className='text-muted-foreground block text-xs font-normal break-words whitespace-normal sm:truncate'
-        title={caption}
-      >
-        {caption}
-      </span>
+      {caption && (
+        <span
+          className='catalog-price-note text-muted-foreground block text-xs font-normal break-words whitespace-normal sm:truncate'
+          title={caption}
+        >
+          {caption}
+        </span>
+      )}
     </span>
   )
 }

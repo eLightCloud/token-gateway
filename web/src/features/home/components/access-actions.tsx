@@ -8,7 +8,8 @@ import { HomeLink } from './home-link'
 
 export function AccessActions(props: {
   isAuthenticated?: boolean
-  registrationLabel?: string
+  destination?: '/keys'
+  returnTo?: string
   showCatalog?: boolean
 }) {
   const { t } = useTranslation()
@@ -16,12 +17,17 @@ export function AccessActions(props: {
   const pricing = getModuleAccessFromStatus(status, 'pricing')
   let href = '/sign-in'
   let label = t('Sign in to console')
-  if (props.isAuthenticated) {
+  if (props.destination) {
+    href = props.returnTo
+      ? `/keys?connection=${encodeURIComponent(props.returnTo)}`
+      : props.destination
+    label = t('Get API key')
+  } else if (props.isAuthenticated) {
     href = '/dashboard'
     label = t('Open console')
   } else if (status?.register_enabled && !status.self_use_mode_enabled) {
     href = '/sign-up'
-    label = props.registrationLabel ?? t('Start building')
+    label = t('Start building')
   }
   return (
     <>

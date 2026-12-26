@@ -26,10 +26,11 @@ import {
   type QuotaTypeOption,
   type SortOption,
 } from '../constants'
-import type { ModelOrder, PricingModel } from '../types'
+import type { ModelOrder, PricingData, PricingModel } from '../types'
 import { compileBillingExpression } from './billing-expression/parser'
 import { visitExpression } from './billing-expression/types'
-import { getCatalogEndpointTypes } from './catalog-endpoints'
+import { getBillingModeLabelKey } from './billing-mode'
+import { getCatalogEndpointTypes, matchesEndpoint } from './catalog-endpoints'
 import {
   getCardExamplePrice,
   getDynamicPricingSummary,
@@ -49,17 +50,20 @@ import { calculateTokenPrice } from './price'
  */
 export function filterBySearch(
   models: PricingModel[],
-  query: string
+  query: string,
+  endpointMap?: PricingData['supported_endpoint']
 ): PricingModel[] {
   if (!query) return models
 
   const lowerQuery = query.toLowerCase()
   return models.filter(
     (m) =>
+      m.display_name?.toLowerCase().includes(lowerQuery) ||
       m.model_name?.toLowerCase().includes(lowerQuery) ||
       m.description?.toLowerCase().includes(lowerQuery) ||
       m.tags?.toLowerCase().includes(lowerQuery) ||
-      m.vendor_name?.toLowerCase().includes(lowerQuery)
+      m.vendor_name?.toLowerCase().includes(lowerQuery) ||
+      matchesEndpoint(m, lowerQuery, endpointMap)
   )
 }
 
@@ -127,6 +131,11 @@ export function filterByQuotaType(
   quotaType: string
 ): PricingModel[] {
   if (quotaType === QUOTA_TYPES.ALL) return models
+  if (quotaType === 'dynamic') {
+    return models.filter(
+      (model) => getBillingModeLabelKey(model) === 'Dynamic Pricing'
+    )
+  }
   return models.filter((model) => getModelQuotaType(model) === quotaType)
 }
 
@@ -163,14 +172,15 @@ const PRICE_SORTS: Partial<
  */
 function getSortPrice(
   listedModel: PricingModel,
-  kind: SortPriceKind
+  kind: SortPriceKind,
+  now?: Date
 ): number | undefined {
   const model = withBasePricing(listedModel)
   if (kind === 'request') {
-    const example = getCardExamplePrice(model, { tokenUnit: 'M' })
+    const example = getCardExamplePrice(model, { tokenUnit: 'M', now })
     if (example) return example.total
   }
-  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M' })
+  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M', now })
   if (kind === 'request') {
     if (summary) {
       return summary.entries.find(
@@ -216,7 +226,9 @@ export function compareModelUsage(
 export function sortModels(
   models: PricingModel[],
   sortBy: string,
-  modelOrder?: ModelOrder
+  modelOrder?: ModelOrder,
+  rateFor?: (model: PricingModel) => number,
+  now?: Date
 ): PricingModel[] {
   const sorted = [...models]
 
@@ -224,7 +236,13 @@ export function sortModels(
   if (priceSort) {
     // Extracting the price parses the billing expression, so compute once
     const price = new Map(
-      sorted.map((m) => [m, getSortPrice(m, priceSort.kind)])
+      sorted.map((m) => {
+        const value = getSortPrice(m, priceSort.kind, now)
+        return [
+          m,
+          value === undefined ? undefined : value * (rateFor?.(m) ?? 1),
+        ] as const
+      })
     )
     // Models without this kind of price stay last in both directions
     sorted.sort((a, b) => {
@@ -266,6 +284,7 @@ export function filterAndSortModels(
   models: PricingModel[],
   filters: {
     search: string
+    endpointMap?: PricingData['supported_endpoint']
     vendor: string
     group: string
     quotaType: string
@@ -273,15 +292,23 @@ export function filterAndSortModels(
     tag: string
     sortBy: string
     modelOrder?: ModelOrder
+    now?: Date
+    rateFor?: (model: PricingModel) => number
   }
 ): PricingModel[] {
-  let result = filterBySearch(models, filters.search)
+  let result = filterBySearch(models, filters.search, filters.endpointMap)
   result = filterByVendor(result, filters.vendor)
   result = filterByGroup(result, filters.group)
   result = filterByQuotaType(result, filters.quotaType)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
-  result = sortModels(result, filters.sortBy, filters.modelOrder)
+  result = sortModels(
+    result,
+    filters.sortBy,
+    filters.modelOrder,
+    filters.rateFor,
+    filters.now
+  )
 
   return result
 }

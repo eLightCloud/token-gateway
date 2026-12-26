@@ -152,6 +152,7 @@ func newRelayHarness(t *testing.T) *relayHarness {
 	token := model.Token{UserId: user.Id, Key: relayTestToken, Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100_000_000, Group: "default"}
 	require.NoError(t, model.DB.Create(&token).Error)
 	engine := gin.New()
+	engine.Use(middleware.RequestId())
 	SetRelayRouter(engine)
 	SetTaskPluginProtocolRouter(engine)
 	harness := &relayHarness{upstream: newFakeUpstream(t), userID: user.Id, tokenID: token.Id}
@@ -342,6 +343,65 @@ func (h *relayHarness) send(t *testing.T, path, contentType, body string) relayO
 	outcome.quota = int(before.RemainQuota - after.RemainQuota)
 	_ = model.LOG_DB.Where("id > ? AND type = ?", lastLog, model.LogTypeConsume).Order("id DESC").First(&outcome.log).Error
 	return outcome
+}
+
+func TestLightingOpenRouterHeaders(t *testing.T) {
+	h := newRelayHarness(t)
+	h.upstream.respond = func(w http.ResponseWriter, _ int, req capturedRequest) {
+		w.Header().Set("X-Oneapi-Request-Id", "upstream-id")
+		writeChat(w, req)
+	}
+	for _, tc := range []struct {
+		name                           string
+		channelType                    int
+		body, override, title, referer string
+	}{
+		{"default", constant.ChannelTypeOpenRouter, relayTestBody, "", "lighting", "https://lightingtheword.com"},
+		{"stream", constant.ChannelTypeOpenRouter, strings.TrimSuffix(relayTestBody, "}") + `,"stream":true}`, "", "lighting", "https://lightingtheword.com"},
+		{"title override", constant.ChannelTypeOpenRouter, relayTestBody, `{"X-OpenRouter-Title":"Custom"}`, "Custom", "https://lightingtheword.com"},
+		{"referer override", constant.ChannelTypeOpenRouter, relayTestBody, `{"HTTP-Referer":"https://example.org"}`, "lighting", "https://example.org"},
+		{"both overrides", constant.ChannelTypeOpenRouter, relayTestBody, `{"X-OpenRouter-Title":"Custom","HTTP-Referer":"https://example.org"}`, "Custom", "https://example.org"},
+		{"other provider", constant.ChannelTypeOpenAI, relayTestBody, "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.upstream.reset()
+			ch := h.newChannel(tc.channelType, "test-key")
+			if tc.override != "" {
+				ch.HeaderOverride = &tc.override
+			}
+			h.install(t, ch)
+			reply := h.post(t, "/v1/chat/completions", tc.body)
+			require.Equal(t, http.StatusOK, reply.status, reply.body)
+			sent := h.upstream.captured()
+			require.Len(t, sent, 1)
+			assert.Equal(t, tc.title, sent[0].Header.Get("X-OpenRouter-Title"))
+			assert.Equal(t, tc.referer, sent[0].Header.Get("HTTP-Referer"))
+			requestID := reply.header.Get("X-Lighting-Request-Id")
+			require.NotEmpty(t, requestID)
+			assert.Nil(t, reply.header.Values("X-Oneapi-Request-Id"))
+			assert.Equal(t, requestID, reply.log.RequestId)
+			assert.Equal(t, "upstream-id", reply.log.UpstreamRequestId)
+			assert.NotEqual(t, requestID, reply.log.UpstreamRequestId)
+		})
+	}
+}
+
+func TestRelayLogsUpstreamRequestIDFallback(t *testing.T) {
+	h := newRelayHarness(t)
+	h.install(t, h.newChannel(constant.ChannelTypeOpenAI, "test-key"))
+	h.upstream.respond = func(w http.ResponseWriter, _ int, req capturedRequest) {
+		w.Header().Set("X-Oneapi-Request-Id", "")
+		w.Header().Set("X-Request-ID", "standard-id")
+		w.Header().Set("X-Amzn-RequestId", "amazon-id")
+		writeChat(w, req)
+	}
+	reply := h.post(t, "/v1/chat/completions", relayTestBody)
+	require.Equal(t, http.StatusOK, reply.status, reply.body)
+	require.NotEmpty(t, reply.log.RequestId)
+	assert.Equal(t, reply.log.RequestId, reply.header.Get("X-Lighting-Request-Id"))
+	assert.Equal(t, "standard-id", reply.log.UpstreamRequestId)
+	assert.Nil(t, reply.header.Values("X-Oneapi-Request-Id"))
+	assert.Equal(t, "standard-id", reply.header.Get("X-Request-ID"))
 }
 
 func registerRelayPlugin(t *testing.T, source string) *jsplugin.LoadedPlugin {

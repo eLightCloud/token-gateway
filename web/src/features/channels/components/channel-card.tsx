@@ -117,6 +117,12 @@ function ChannelCardComponent({
                 </div>
               )}
               {nameCell}
+              {!isTagRow && (
+                <div className='mt-1 space-y-1 text-xs'>
+                  {renderCell('supplier')}
+                  {renderCell('models')}
+                </div>
+              )}
             </div>
             <div
               data-column-id='priority'

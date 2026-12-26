@@ -93,7 +93,7 @@ func TestGapsChannelConfigAndKeyCheckOnSave(t *testing.T) {
 	addBody := func(mode, key, settings string) string {
 		body, err := common.Marshal(map[string]any{"mode": mode, "channel": map[string]any{
 			"type": constant.ChannelTypeTaskPlugin, "name": "gaps", "key": key, "models": "m", "group": "default",
-			"base_url": "https://vendor.example", "setting": `{"task_plugin_key":"gaps-config"}`, "settings": settings,
+			"base_url": "https://vendor.example", "supply": channelTestSupply(t, "https://vendor.example"), "setting": `{"task_plugin_key":"gaps-config"}`, "settings": settings,
 		}})
 		require.NoError(t, err)
 		return string(body)

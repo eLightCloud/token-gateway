@@ -28,6 +28,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 const modelsSearchSchema = z.object({
+  detail: z.string().optional(),
   vPage: z.number().optional().catch(1),
   vPageSize: z.number().optional().catch(20),
   vFilter: z.string().optional().catch(''),

@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { getPerfMetricsSummary } from '@/features/performance-metrics/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { DEFAULT_PRICING_PAGE_SIZE, DEFAULT_TOKEN_UNIT } from '../constants'
 import { useCanViewModelPerformance } from '../hooks/use-can-view-model-performance'
@@ -33,6 +34,11 @@ import type { ModelPerfBadgeData } from './model-perf-badge'
 
 export interface ModelCardGridProps {
   models: PricingModel[]
+  paginated?: boolean
+  renderCard?: (
+    model: PricingModel,
+    perf?: ModelPerfBadgeData
+  ) => React.ReactNode
   onModelClick: (modelName: string) => void
   priceRate?: number
   usdExchangeRate?: number
@@ -47,7 +53,9 @@ export const ModelCardGrid = memo(function ModelCardGrid(
   const { t } = useTranslation()
   const canViewPerformance = useCanViewModelPerformance()
   const [page, setPage] = useState(1)
-  const pageSize = DEFAULT_PRICING_PAGE_SIZE
+  const pageSize = props.paginated
+    ? Math.max(1, props.models.length)
+    : DEFAULT_PRICING_PAGE_SIZE
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const totalPages = Math.max(1, Math.ceil(props.models.length / pageSize))
   const currentPage = Math.min(page, totalPages)
@@ -57,8 +65,14 @@ export const ModelCardGrid = memo(function ModelCardGrid(
     return props.models.slice(start, start + pageSize)
   }, [currentPage, pageSize, props.models])
   const recentModels = pagedModels.map((model) => model.model_name || '')
+  const viewer = useAuthStore((state) => state.auth.user?.id)
   const perfQuery = useQuery({
-    queryKey: ['perf-metrics-summary', 24, recentModels],
+    queryKey: [
+      'perf-metrics-summary',
+      24,
+      recentModels,
+      ...(viewer == null ? [] : [viewer]),
+    ],
     queryFn: async () =>
       requireServerSuccess(await getPerfMetricsSummary(24, recentModels)),
     enabled: canViewPerformance && recentModels.length > 0,
@@ -96,23 +110,30 @@ export const ModelCardGrid = memo(function ModelCardGrid(
   return (
     <div className='flex flex-col gap-4 sm:gap-5'>
       <div className='grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 xl:grid-cols-3'>
-        {pagedModels.map((model) => (
-          <ModelCard
-            key={model.id ?? model.model_name}
-            model={model}
-            tokenUnit={tokenUnit}
-            priceRate={props.priceRate}
-            usdExchangeRate={props.usdExchangeRate}
-            showRechargePrice={props.showRechargePrice}
-            selectedGroup={props.selectedGroup}
-            perf={
-              canViewPerformance
-                ? perfMap.get(model.model_name || '')
-                : undefined
-            }
-            onClick={props.onModelClick}
-          />
-        ))}
+        {pagedModels.map((model) =>
+          props.renderCard ? (
+            props.renderCard(
+              model,
+              canViewPerformance ? perfMap.get(model.model_name) : undefined
+            )
+          ) : (
+            <ModelCard
+              key={model.id ?? model.model_name}
+              model={model}
+              tokenUnit={tokenUnit}
+              priceRate={props.priceRate}
+              usdExchangeRate={props.usdExchangeRate}
+              showRechargePrice={props.showRechargePrice}
+              selectedGroup={props.selectedGroup}
+              perf={
+                canViewPerformance
+                  ? perfMap.get(model.model_name || '')
+                  : undefined
+              }
+              onClick={props.onModelClick}
+            />
+          )
+        )}
       </div>
 
       {totalPages > 1 && (

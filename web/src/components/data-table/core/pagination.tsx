@@ -40,18 +40,15 @@ type DataTablePaginationProps<TData> = {
   table: Table<TData>
   compact?: boolean
   wrap?: boolean
+  pageSizeOptions?: readonly number[]
 }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 40, 50, 100] as const
-const PAGE_SIZE_SELECT_ITEMS = PAGE_SIZE_OPTIONS.map((pageSize) => ({
-  value: `${pageSize}`,
-  label: pageSize,
-}))
-
 export function DataTablePagination<TData>({
   table,
   compact = false,
   wrap = false,
+  pageSizeOptions = PAGE_SIZE_OPTIONS,
 }: DataTablePaginationProps<TData>) {
   const { t } = useTranslation()
   const pagination = table.getState().pagination
@@ -129,7 +126,10 @@ export function DataTablePagination<TData>({
             {t('Rows per page')}
           </p>
           <Select
-            items={PAGE_SIZE_SELECT_ITEMS}
+            items={pageSizeOptions.map((size) => ({
+              value: String(size),
+              label: size,
+            }))}
             value={`${pageSize}`}
             onValueChange={(value) => {
               table.setPageSize(Number(value))
@@ -140,7 +140,7 @@ export function DataTablePagination<TData>({
             </SelectTrigger>
             <SelectContent side='top' alignItemWithTrigger={false}>
               <SelectGroup>
-                {PAGE_SIZE_OPTIONS.map((pageSize) => (
+                {pageSizeOptions.map((pageSize) => (
                   <SelectItem key={pageSize} value={`${pageSize}`}>
                     {pageSize}
                   </SelectItem>

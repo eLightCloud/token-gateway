@@ -45,6 +45,10 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import {
+  ChannelModels,
+  ChannelSupplier,
+} from '@/features/models/directory/related'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   formatCurrencyFromUSD,
@@ -1121,6 +1125,23 @@ export function useChannelsColumns(
         enableSorting: false,
       },
 
+      {
+        id: 'supplier',
+        header: t('Supplier / API address'),
+        size: 176,
+        enableSorting: false,
+        cell: ({ row }) => {
+          if (!sensitiveVisible) return SENSITIVE_MASK
+          if (isTagAggregateRow(row.original)) return null
+          return (
+            <ChannelSupplier
+              id={row.original.id}
+              baseUrl={row.original.base_url}
+            />
+          )
+        },
+      },
+
       // Models column
       {
         accessorKey: 'models',
@@ -1129,19 +1150,7 @@ export function useChannelsColumns(
         cell: ({ row }) => {
           const models = row.getValue('models') as string
           const modelArray = parseModelsList(models)
-          return (
-            <BadgeListCell
-              items={modelArray.map((model) => (
-                <StatusBadge
-                  key={model}
-                  label={model}
-                  autoColor={model}
-                  size='sm'
-                  className='font-mono'
-                />
-              ))}
-            />
-          )
+          return <ChannelModels ids={modelArray} />
         },
         size: 200,
         enableSorting: false,

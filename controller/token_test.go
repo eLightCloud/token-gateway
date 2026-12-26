@@ -656,7 +656,7 @@ func TestGetTokenUsageFollowsTheUserQuotaSwitchAndIPWhitelist(t *testing.T) {
 		{name: "switch off", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK},
 		{name: "switch on without IP whitelist", allow: true, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK, wantUserQuota: true},
 		{name: "switch on with matching IP whitelist", allow: true, allowIps: "198.51.100.1\n203.0.113.0/24", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK, wantUserQuota: true},
-		{name: "expired key with the switch on", allow: true, expired: true, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusOK, wantUserQuota: true},
+		{name: "expired key with the switch on", allow: true, expired: true, remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusUnauthorized},
 		{name: "switch on from an IP outside the whitelist", allow: true, allowIps: "198.51.100.1", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusForbidden},
 		{name: "switch off from an IP outside the whitelist", allowIps: "198.51.100.1", remoteAddr: "203.0.113.7:4321", wantStatus: http.StatusForbidden},
 		{name: "unresolved client IP with a whitelist", allow: true, allowIps: "203.0.113.0/24", remoteAddr: "unresolved", wantStatus: http.StatusForbidden},
@@ -875,7 +875,7 @@ func verifyAPITokenAudit(t *testing.T) {
 				assert.Greater(t, response.Body.Len(), 64*1024)
 			}
 			var events []model.AuditLog
-			require.NoError(t, model.LOG_DB.Where("request_id = ?", response.Header().Get(common.RequestIdKey)).Find(&events).Error)
+			require.NoError(t, model.LOG_DB.Where("request_id = ?", response.Header().Get(common.LightingRequestIDHeader)).Find(&events).Error)
 			expectedEvents := 1
 			if tc.usePAT {
 				expectedEvents = 2
@@ -956,7 +956,7 @@ func verifyAPITokenAudit(t *testing.T) {
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
 			var event model.AuditLog
-			require.NoError(t, model.LOG_DB.Where("request_id = ?", response.Header().Get(common.RequestIdKey)).First(&event).Error)
+			require.NoError(t, model.LOG_DB.Where("request_id = ?", response.Header().Get(common.LightingRequestIDHeader)).First(&event).Error)
 			var params struct {
 				IDs       []int `json:"requested_ids"`
 				Truncated bool  `json:"requested_ids_truncated"`
@@ -986,7 +986,7 @@ func verifyAPITokenAudit(t *testing.T) {
 		} {
 			response := auditRequest(router, tc.method, tc.path, tc.credential)
 			var count int64
-			require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("request_id = ?", response.Header().Get(common.RequestIdKey)).Count(&count).Error)
+			require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("request_id = ?", response.Header().Get(common.LightingRequestIDHeader)).Count(&count).Error)
 			assert.Zero(t, count)
 		}
 	})

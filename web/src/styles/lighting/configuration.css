@@ -1,11 +1,11 @@
-/* Shared single-column editor for channel settings and model metadata.
+/* Shared editor for channel settings and model metadata.
    Provider selection, pricing and the floating redirect tool keep their own layout. */
 [data-slot='sheet-content'][data-editor='configuration'] {
   @media (min-width: 640px) {
-    width: 520px;
-    height: min(560px, 100dvh - 40px);
+    width: min(760px, 100vw - 40px);
+    height: min(820px, 100dvh - 40px);
     &:has(#channel-form) {
-      height: min(586px, 100dvh - 40px);
+      width: min(960px, 100vw - 40px);
     }
   }
   & > [data-slot='sheet-header'] {
@@ -83,7 +83,6 @@
   & #channel-form > [data-slot='tabs'] {
     gap: 14px;
     & > [role='tabpanel'] > .grid {
-      grid-template-columns: minmax(0, 1fr);
       gap: 20px;
     }
     & > [role='tabpanel'] > [role='group'] {

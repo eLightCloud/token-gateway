@@ -141,6 +141,9 @@ func GetStatus(c *gin.Context) {
 	if contact, err := console_setting.ParseHomeContact(cs.HomeContact); err == nil {
 		data["home_contact"] = contact
 	}
+	if common.IsLightingBuild() {
+		data["version_source"] = "lighting"
+	}
 	if cs.AnnouncementsEnabled {
 		data["announcements"] = console_setting.GetAnnouncements()
 	}

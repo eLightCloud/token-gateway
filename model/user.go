@@ -507,15 +507,19 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 }
 
 func GetUserById(id int, selectAll bool) (*User, error) {
+	return getUserByID(DB, id, selectAll)
+}
+
+func getUserByID(db *gorm.DB, id int, selectAll bool) (*User, error) {
 	if id == 0 {
 		return nil, common.NewMessage("ID is empty!")
 	}
 	user := User{Id: id}
 	var err error = nil
 	if selectAll {
-		err = DB.First(&user, "id = ?", id).Error
+		err = db.First(&user, "id = ?", id).Error
 	} else {
-		err = DB.Omit("password", "access_token").First(&user, "id = ?", id).Error
+		err = db.Omit("password", "access_token").First(&user, "id = ?", id).Error
 	}
 	return &user, err
 }
@@ -1292,6 +1296,10 @@ func IsAdmin(userId int) bool {
 //
 // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
 func ValidateAccessToken(token string) (*User, error) {
+	return ValidateAccessTokenWithDB(DB, token)
+}
+
+func ValidateAccessTokenWithDB(db *gorm.DB, token string) (*User, error) {
 	if token == "" {
 		return nil, nil
 	}
@@ -1300,7 +1308,7 @@ func ValidateAccessToken(token string) (*User, error) {
 	}
 	token = strings.Replace(token, "Bearer ", "", 1)
 	user := &User{}
-	err := DB.Where("access_token = ?", token).First(user).Error
+	err := db.Where("access_token = ?", token).First(user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil

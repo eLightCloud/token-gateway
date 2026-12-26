@@ -62,7 +62,7 @@ func channelBillUpstreamRequestID(response *http.Response) string {
 		return ""
 	}
 	for _, header := range []string{common.RequestIdKey, "X-Request-ID", "X-Amzn-RequestId"} {
-		if value := common.BoundedUpstreamRequestID(response.Header.Get(header)); value != "" {
+		if value := firstValidUpstreamRequestID(response.Header.Values(header)); value != "" {
 			return value
 		}
 	}

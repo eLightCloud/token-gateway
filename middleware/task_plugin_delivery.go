@@ -14,7 +14,7 @@ func applyTaskDeliveryHeaders(c *gin.Context, tasks []*model.Task) {
 			continue
 		}
 		if task.UsagePending {
-			c.Header("X-NewAPI-Usage-Reconciliation", "pending")
+			c.Header(common.LightingUsageReconciliationHeader, "pending")
 		}
 		var state struct {
 			Delivery struct {
@@ -22,7 +22,7 @@ func applyTaskDeliveryHeaders(c *gin.Context, tasks []*model.Task) {
 			} `json:"delivery"`
 		}
 		if common.Unmarshal(task.PrivateData.PluginState, &state) == nil && state.Delivery.Status == "unavailable" {
-			c.Header("X-NewAPI-Media-Delivery", "unavailable")
+			c.Header(common.LightingMediaDeliveryHeader, "unavailable")
 		}
 	}
 }

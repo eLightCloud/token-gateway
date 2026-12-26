@@ -21,22 +21,27 @@ import { useTranslation } from 'react-i18next'
 
 import { EmptyState as CatalogEmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
-import { PublicLayout } from '@/components/layout'
 import { PageTitle } from '@/components/lighting/page-title'
 import { PageTransition } from '@/components/page-transition'
+import { CatalogLayout } from '@/features/pricing/components/catalog-layout'
 
 import {
   LoadingSkeleton,
   EmptyState,
   SearchBar,
-  PricingTable,
   PricingSidebar,
   PricingToolbar,
-  ModelCardGrid,
-  ModelDetailsDrawer,
 } from './components'
+import {
+  CatalogCategories,
+  ActiveCatalogFilters,
+} from './components/catalog-filters'
+import { CatalogResults } from './components/catalog-results'
+import { CatalogSummary } from './components/catalog-summary'
 import { EmptyCatalog } from './components/empty-catalog'
-import { EXCLUDED_GROUPS, VIEW_MODES } from './constants'
+import { CatalogDrawer } from './components/model-details'
+import { useCatalogPrices } from './hooks/use-catalog-prices'
+import { useCatalogUrl } from './hooks/use-catalog-url'
 import { useFilters } from './hooks/use-filters'
 import { useModelCatalog } from './hooks/use-model-catalog'
 
@@ -49,20 +54,19 @@ export function Pricing() {
   const {
     models,
     vendors,
-    groupRatio,
-    usableGroup,
     endpointMap,
-    autoGroups,
     modelOrder,
     isLoading,
     discountedOnly,
     isFetching,
     error,
     refetch,
-    priceRate,
-    usdExchangeRate,
   } = useModelCatalog()
 
+  const prices = useCatalogPrices()
+  const [apiFirst, setApiFirst] = useState(false)
+  const filters = useFilters(models, modelOrder, endpointMap, prices.rates)
+  useCatalogUrl(filters.filterState)
   const {
     searchInput,
     sortBy,
@@ -90,9 +94,10 @@ export function Pricing() {
     availableTags,
     clearFilters,
     clearSearch,
-  } = useFilters(models || [], modelOrder)
+  } = filters
 
-  const handleModelClick = useCallback((modelName: string) => {
+  const handleModelClick = useCallback((modelName: string, api = false) => {
+    setApiFirst(api)
     setSelectedModelName(modelName)
   }, [])
 
@@ -104,14 +109,6 @@ export function Pricing() {
           ) || null
         : null,
     [models, selectedModelName]
-  )
-
-  const availableGroups = useMemo(
-    () =>
-      Object.keys(usableGroup || {}).filter(
-        (g) => !EXCLUDED_GROUPS.includes(g)
-      ),
-    [usableGroup]
   )
 
   const handleClearAll = useCallback(() => {
@@ -152,28 +149,16 @@ export function Pricing() {
       )
     }
 
-    if (viewMode === VIEW_MODES.CARD) {
-      return (
-        <ModelCardGrid
-          models={filteredModels}
-          onModelClick={handleModelClick}
-          priceRate={priceRate}
-          usdExchangeRate={usdExchangeRate}
-          tokenUnit={tokenUnit}
-          showRechargePrice={showRechargePrice}
-          selectedGroup={groupFilter}
-        />
-      )
-    }
-
     return (
-      <PricingTable
+      <CatalogResults
+        initialEndpoint={endpointTypeFilter}
+        view={viewMode}
+        page={filters.filterState.page}
+        pageSize={filters.filterState.pageSize}
+        onPageChange={filters.setPagination}
         models={filteredModels}
-        priceRate={priceRate}
-        usdExchangeRate={usdExchangeRate}
         tokenUnit={tokenUnit}
-        showRechargePrice={showRechargePrice}
-        selectedGroup={groupFilter}
+        prices={prices}
         onModelClick={handleModelClick}
       />
     )
@@ -181,37 +166,46 @@ export function Pricing() {
 
   if (isLoading) {
     return (
-      <PublicLayout showMainContainer={false}>
+      <CatalogLayout>
         <div className='lighting-catalog'>
           <LoadingSkeleton viewMode={viewMode} />
         </div>
-      </PublicLayout>
+      </CatalogLayout>
     )
   }
 
   if (!models.length) {
     return (
-      <PublicLayout showMainContainer={false}>
+      <CatalogLayout>
         <main className='lighting-catalog'>
           <PageTitle>{t('Models and pricing')}</PageTitle>
           {renderPricingContent()}
         </main>
-      </PublicLayout>
+      </CatalogLayout>
     )
   }
 
   return (
-    <PublicLayout showMainContainer={false}>
+    <CatalogLayout>
       <div className='lighting-catalog'>
         <PageTransition>
           <header className='lighting-catalog-heading'>
             <div>
               <PageTitle>{t('Models and pricing')}</PageTitle>
-              <p className='text-muted-foreground mt-2 text-sm'>
-                {t('This site currently has {{count}} models enabled', {
-                  count: models.length,
-                })}
-              </p>
+              <CatalogSummary models={models} />
+              {prices.loading && (
+                <span className='text-muted-foreground text-xs' role='status'>
+                  {t('Loading personal prices…')}
+                </span>
+              )}
+              {prices.error && (
+                <ErrorState
+                  title={t(
+                    'Personal prices unavailable. Showing standard prices.'
+                  )}
+                  onRetry={() => void prices.retry()}
+                />
+              )}
             </div>
             <SearchBar
               value={searchInput}
@@ -224,7 +218,7 @@ export function Pricing() {
             />
           </header>
 
-          <div className='grid gap-4 xl:grid-cols-[280px_minmax(0,1fr)]'>
+          <div className='catalog-grid'>
             <PricingSidebar
               quotaTypeFilter={quotaTypeFilter}
               endpointTypeFilter={endpointTypeFilter}
@@ -237,16 +231,16 @@ export function Pricing() {
               onGroupChange={setGroupFilter}
               onTagChange={setTagFilter}
               vendors={vendors || []}
-              groups={availableGroups}
-              groupRatios={groupRatio}
+              groups={[]}
               tags={availableTags}
               models={models || []}
               hasActiveFilters={hasActiveFilters}
               onClearFilters={clearFilters}
-              className='hover-scrollbar sticky top-20 hidden max-h-[calc(100dvh-6rem)] self-start overflow-y-auto xl:block'
+              className='catalog-sidebar hover-scrollbar'
             />
 
             <main className='min-w-0 space-y-4'>
+              <CatalogCategories models={models} filters={filters} />
               <PricingToolbar
                 filteredCount={filteredModels.length}
                 totalCount={models?.length}
@@ -256,6 +250,12 @@ export function Pricing() {
                 onTokenUnitChange={setTokenUnit}
                 showRechargePrice={showRechargePrice}
                 onRechargePriceChange={setShowRechargePrice}
+                personal={models.some((model) => {
+                  const r = prices.rates.get(model.model_name)
+                  return r && (r.min !== 1 || r.max !== 1)
+                })}
+                discounted={filters.onlyDiscounted}
+                onDiscountedChange={filters.setOnlyDiscounted}
                 viewMode={viewMode}
                 onViewModeChange={setViewMode}
                 quotaTypeFilter={quotaTypeFilter}
@@ -269,8 +269,7 @@ export function Pricing() {
                 onGroupChange={setGroupFilter}
                 onTagChange={setTagFilter}
                 vendors={vendors || []}
-                groups={availableGroups}
-                groupRatios={groupRatio}
+                groups={[]}
                 tags={availableTags}
                 models={models || []}
                 hasActiveFilters={hasActiveFilters}
@@ -278,34 +277,25 @@ export function Pricing() {
                 onClearFilters={clearFilters}
               />
 
+              <ActiveCatalogFilters filters={filters} />
               {renderPricingContent()}
             </main>
           </div>
 
           {selectedModel && (
-            <ModelDetailsDrawer
-              open={Boolean(selectedModel)}
-              onOpenChange={(open) => {
-                if (!open) setSelectedModelName(null)
-              }}
+            <CatalogDrawer
+              key={selectedModel.model_name}
               model={selectedModel}
-              groupRatio={groupRatio || {}}
-              usableGroup={usableGroup || {}}
-              endpointMap={
-                (endpointMap as Record<
-                  string,
-                  { path?: string; method?: string }
-                >) || {}
-              }
-              autoGroups={autoGroups || []}
-              priceRate={priceRate ?? 1}
-              usdExchangeRate={usdExchangeRate ?? 1}
+              prices={prices}
+              endpointMap={endpointMap}
               tokenUnit={tokenUnit}
-              showRechargePrice={showRechargePrice}
+              initialEndpoint={endpointTypeFilter}
+              apiFirst={apiFirst}
+              onClose={() => setSelectedModelName(null)}
             />
           )}
         </PageTransition>
       </div>
-    </PublicLayout>
+    </CatalogLayout>
   )
 }

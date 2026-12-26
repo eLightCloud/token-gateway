@@ -49,6 +49,7 @@ const SENSITIVE_UPDATE_FIELDS = [
   'type',
   'key',
   'base_url',
+  'supply',
   'openai_organization',
   'param_override',
   'header_override',
@@ -75,6 +76,8 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
           data,
           props.currentRow.id
         )
+        // Do not normalize, clear or resend a manually entered legacy address.
+        if (!data.supply) delete payload.base_url
         if (!data.key?.trim()) {
           delete payload.key
         }

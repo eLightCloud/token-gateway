@@ -338,7 +338,7 @@ func TestFailureReportAccessAndSettings(t *testing.T) {
 			assert.Equal(t, "private, no-store", view.Header().Get("Cache-Control"))
 			assert.Equal(t, "nosniff", view.Header().Get("X-Content-Type-Options"))
 			var audit model.AuditLog
-			require.NoError(t, db.Where("request_id = ?", view.Header().Get(common.RequestIdKey)).First(&audit).Error)
+			require.NoError(t, db.Where("request_id = ?", view.Header().Get(common.LightingRequestIDHeader)).First(&audit).Error)
 			assert.Equal(t, "failure_report.raw", audit.Action)
 			assert.False(t, audit.Success)
 			serialized, err := common.Marshal(audit)

@@ -138,7 +138,7 @@ func TestAddChannelWithoutKeyForALoginPlugin(t *testing.T) {
 
 	for _, mode := range []string{"single", "multi_to_single"} {
 		t.Run(mode, func(t *testing.T) {
-			response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", body(mode, "null", "ctl-login", constant.ChannelTypeTaskPlugin))
+			response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", channelCreationWithSupplier(t, body(mode, "null", "ctl-login", constant.ChannelTypeTaskPlugin), ""))
 
 			require.True(t, response.Success, raw)
 			var data struct {
@@ -161,13 +161,13 @@ func TestAddChannelWithoutKeyForALoginPlugin(t *testing.T) {
 		"another channel type":   body("single", `""`, "ctl-login", constant.ChannelTypeOpenAI),
 	} {
 		t.Run(name, func(t *testing.T) {
-			response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", request)
+			response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", channelCreationWithSupplier(t, request, ""))
 			assert.False(t, response.Success, raw)
 		})
 	}
 
 	t.Run("a static key still works and returns its id", func(t *testing.T) {
-		response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", body("batch", `"sk-1\nsk-2"`, "ctl-login", constant.ChannelTypeTaskPlugin))
+		response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", channelCreationWithSupplier(t, body("batch", `"sk-1\nsk-2"`, "ctl-login", constant.ChannelTypeTaskPlugin), ""))
 		require.True(t, response.Success, raw)
 		var data struct {
 			IDs []int `json:"ids"`
@@ -187,7 +187,7 @@ func TestSubmittedCredentialsAreRejected(t *testing.T) {
 	forged := pluginCredentialLine(t, "ctl-forge", "forged")
 
 	addBody := fmt.Sprintf(`{"mode":"single","channel":{"type":61,"name":"forge","key":%q,"models":"m","group":"default","base_url":"https://vendor.example","setting":"{\"task_plugin_key\":\"ctl-forge\"}"}}`, forged)
-	response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", addBody)
+	response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", channelCreationWithSupplier(t, addBody, ""))
 	assert.False(t, response.Success, raw)
 	assert.Equal(t, "Plugin credentials can only be added by logging in", response.Message)
 
@@ -603,7 +603,7 @@ func TestProviderChannelManagementDatabaseMatrix(t *testing.T) {
 					mode, key, server.URL, pluginKey)
 			}
 
-			response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", addBody("single", "null"))
+			response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", channelCreationWithSupplier(t, addBody("single", "null"), ""))
 			require.True(t, response.Success, raw)
 			keyless := ids(response)
 			require.Len(t, keyless, 1)
@@ -612,7 +612,7 @@ func TestProviderChannelManagementDatabaseMatrix(t *testing.T) {
 			assert.Empty(t, stored.Key)
 			assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
 
-			response, raw = callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", addBody("batch", `"sk-1\nsk-2\nsk-3"`))
+			response, raw = callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", channelCreationWithSupplier(t, addBody("batch", `"sk-1\nsk-2\nsk-3"`), ""))
 			require.True(t, response.Success, raw)
 			batch := ids(response)
 			require.Len(t, batch, 3)

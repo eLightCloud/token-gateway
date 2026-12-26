@@ -148,6 +148,11 @@
   max-width: 84rem;
   margin-inline: auto;
 }
+.lighting-section[data-area='settings']
+  [data-slot='section-content']
+  > .settings-workspace {
+  max-width: 100%;
+}
 .lighting-section[data-area='finance'] [data-slot='section-content'],
 .lighting-section[data-area='analytics'] [data-slot='section-content'] {
   font-variant-numeric: tabular-nums;

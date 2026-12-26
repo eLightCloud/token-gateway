@@ -18,10 +18,13 @@ type BillingExportAmountFormatter struct {
 }
 
 func NewUSDBillingExportAmountFormatter(scale int32) (BillingExportAmountFormatter, error) {
-	if common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+	common.OptionMapRWMutex.RLock()
+	unit := common.QuotaPerUnit
+	common.OptionMapRWMutex.RUnlock()
+	if unit <= 0 || math.IsNaN(unit) || math.IsInf(unit, 0) {
 		return BillingExportAmountFormatter{}, fmt.Errorf("QuotaPerUnit must be a finite number greater than 0")
 	}
-	return BillingExportAmountFormatter{Currency: "USD", rate: decimal.NewFromInt(1), quotaPerUnit: decimal.NewFromFloat(common.QuotaPerUnit), scale: scale}, nil
+	return BillingExportAmountFormatter{Currency: "USD", rate: decimal.NewFromInt(1), quotaPerUnit: decimal.NewFromFloat(unit), scale: scale}, nil
 }
 
 func NewBillingExportAmountFormatter(scale int32) (BillingExportAmountFormatter, error) {

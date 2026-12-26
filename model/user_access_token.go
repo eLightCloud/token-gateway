@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -65,6 +66,11 @@ func (token *UserAccessToken) GetScopes() []string {
 		common.SysError(common.LogText("invalid access token scopes: %s", err.Error()))
 		return nil
 	}
+	for i, scope := range scopes {
+		if strings.HasPrefix(scope, OrganizationSummaryScope+"@") {
+			scopes[i] = OrganizationSummaryScope
+		}
+	}
 	return scopes
 }
 
@@ -83,11 +89,15 @@ func (token *UserAccessToken) Expired(now int64) bool {
 }
 
 func FindUserAccessTokenByHash(hash string) (*UserAccessToken, error) {
+	return FindUserAccessTokenByHashWithDB(DB, hash)
+}
+
+func FindUserAccessTokenByHashWithDB(db *gorm.DB, hash string) (*UserAccessToken, error) {
 	if hash == "" {
 		return nil, nil
 	}
 	var token UserAccessToken
-	err := DB.Where("token_hash = ?", hash).First(&token).Error
+	err := db.Where("token_hash = ?", hash).First(&token).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -135,6 +145,9 @@ func CreateUserAccessToken(userID int, token *UserAccessToken, limit int) error 
 		}
 		token.Id = 0
 		token.UserId = userID
+		if err := token.bindOrganizationSummary(tx); err != nil {
+			return err
+		}
 		if token.CreatedAt == 0 {
 			token.CreatedAt = common.GetTimestamp()
 		}
@@ -150,6 +163,12 @@ func UpdateUserAccessToken(userID, id int, name string, scopes []string) (*UserA
 		var grant UserAccessToken
 		if err := grant.SetScopes(scopes); err != nil {
 			return nil, err
+		}
+		if slices.Contains(scopes, OrganizationSummaryScope) {
+			if err := grant.updateOrganizationSummary(userID, id, name); err != nil {
+				return nil, err
+			}
+			return GetUserAccessToken(userID, id)
 		}
 		updates["scopes"] = grant.Scopes
 	}
@@ -190,10 +209,14 @@ func DeleteUserAccessTokensWithTx(tx *gorm.DB, userID int) (int64, error) {
 
 // TouchUserAccessToken records the last use at most once per interval per token.
 func TouchUserAccessToken(id int, ip string, now int64) error {
+	return TouchUserAccessTokenWithDB(DB, id, ip, now)
+}
+
+func TouchUserAccessTokenWithDB(db *gorm.DB, id int, ip string, now int64) error {
 	if len(ip) > 64 {
 		ip = ip[:64]
 	}
-	return DB.Model(&UserAccessToken{}).
+	return db.Model(&UserAccessToken{}).
 		Where("id = ? AND last_used_at < ?", id, now-userAccessTokenTouchIntervalSecs).
 		Updates(map[string]any{"last_used_at": now, "last_used_ip": ip}).Error
 }

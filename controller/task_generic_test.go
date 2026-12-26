@@ -126,7 +126,7 @@ func TestFailedTaskArtifactListArchivesSuccessfulHTTPResponse(t *testing.T) {
 	response := httptest.NewRecorder()
 	engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/tasks/"+task.TaskID+"/artifacts", nil))
 	require.Equal(t, http.StatusOK, response.Code)
-	report, parts := readFailureArchive(t, spool, response.Header().Get(common.RequestIdKey))
+	report, parts := readFailureArchive(t, spool, response.Header().Get(common.LightingRequestIDHeader))
 	assert.Contains(t, report.Reasons, "task_failed")
 	assert.Equal(t, task.TaskID, report.TaskID)
 	assert.Equal(t, response.Body.String(), parts[failurereport.Delivered])
@@ -589,7 +589,7 @@ func TestTaskArtifactContentFollowsHailuoRetrieveLink(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, failed.Code)
 	assert.Contains(t, failed.Body.String(), "artifact_plugin_error")
 
-	_, parts := readFailureArchive(t, spool, failed.Header().Get(common.RequestIdKey))
+	_, parts := readFailureArchive(t, spool, failed.Header().Get(common.LightingRequestIDHeader))
 	assert.Equal(t, failed.Body.String(), parts[failurereport.Delivered])
 
 	mu.Lock()

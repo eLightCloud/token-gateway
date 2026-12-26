@@ -1,0 +1,24 @@
+/* Keep the longer English section links clear of the account controls. */
+.portal-header:has(.home-anchors:lang(en))[data-scrolled]
+  [data-public-header-container] {
+  width: min(1320px, 94vw);
+}
+@media (min-width: 1150px) and (max-width: 1379px) {
+  .portal-header:has(.gateway-start) .home-anchors:lang(en) {
+    display: none;
+  }
+  .portal-header:has(.home-anchors:lang(en)) [data-public-header-desktop-nav] {
+    justify-content: flex-end;
+  }
+  .portal-header:has(.home-anchors:lang(en)) ~ * .mobile-sections {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+    width: 92vw;
+    margin: auto;
+    padding-block: 12px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+}

@@ -110,7 +110,7 @@ func replayOrClaimChat(c *gin.Context, proof *service.RelaySettlement, keys []st
 	if id == "" {
 		id = common.NewRequestId()
 		c.Set(common.RequestIdKey, id)
-		c.Header(common.RequestIdKey, id)
+		c.Header(common.LightingRequestIDHeader, id)
 	}
 	keyHash := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%d\x00%s\x00%s", c.GetInt("id"), c.GetInt("token_id"), c.Request.URL.Path, key)))
 	digest := sha256.New()
@@ -138,7 +138,7 @@ func replayOrClaimChat(c *gin.Context, proof *service.RelaySettlement, keys []st
 	// Replays keep the original operation ID. This ID identifies the individual
 	// HTTP exchange, including conflicts and replays of stored errors.
 	if err == nil && operation.RequestHash == requestHash && operation.RequestID != id {
-		c.Header("X-Oneapi-Attempt-Id", id)
+		c.Header(common.LightingAttemptIDHeader, id)
 		failurereport.FromGin(c).Replay(operation.RequestID)
 	}
 	switch {
@@ -151,7 +151,7 @@ func replayOrClaimChat(c *gin.Context, proof *service.RelaySettlement, keys []st
 		proof.Operation = &operation
 		return false
 	case operation.CompletedAt == nil:
-		c.Header(common.RequestIdKey, operation.RequestID)
+		c.Header(common.LightingRequestIDHeader, operation.RequestID)
 		c.Header("Retry-After", "1")
 		writeChatReceiptError(c, http.StatusConflict, "idempotency_in_progress", "The original request outcome is pending. Retry with the same Idempotency-Key.")
 	case len(operation.Result) == 0:
@@ -171,7 +171,7 @@ func replayOrClaimChat(c *gin.Context, proof *service.RelaySettlement, keys []st
 			}
 			helper.SetEventStreamHeaders(c)
 		}
-		c.Header(common.RequestIdKey, operation.RequestID)
+		c.Header(common.LightingRequestIDHeader, operation.RequestID)
 		if result.ContentEncoding != "" {
 			c.Header("Content-Encoding", result.ContentEncoding)
 		}
@@ -181,7 +181,7 @@ func replayOrClaimChat(c *gin.Context, proof *service.RelaySettlement, keys []st
 }
 
 func writeChatReplayUnavailable(c *gin.Context, requestID string) {
-	c.Header(common.RequestIdKey, requestID)
+	c.Header(common.LightingRequestIDHeader, requestID)
 	writeChatReceiptError(c, http.StatusConflict, "idempotency_response_unavailable", "The original request finished, but its response is unavailable for replay.")
 }
 

@@ -43,7 +43,7 @@ function renderDocument(fetchDocument: () => Promise<LegalDocumentResponse>) {
         title='Privacy Policy'
         queryKey='privacy-test'
         fetchDocument={fetchDocument}
-        emptyMessage='No privacy policy has been configured.'
+        defaultContent='General privacy policy'
       />
     </QueryClientProvider>
   )
@@ -57,9 +57,7 @@ test('a legal document request failure can be retried', async () => {
   renderDocument(fetchDocument)
 
   expect(await screen.findByText('Failed to load')).toBeVisible()
-  expect(
-    screen.queryByText('No privacy policy has been configured.')
-  ).not.toBeInTheDocument()
+  expect(screen.queryByText('General privacy policy')).not.toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByTestId('rich-content')).toHaveTextContent(
     'Recovered policy'
@@ -79,16 +77,13 @@ test('a rejected legal document response is a recoverable failure', async () => 
   expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
 })
 
-test('an empty legal document remains an unconfigured state', async () => {
-  renderDocument(vi.fn().mockResolvedValue({ success: true, data: '' }))
+test('a successful empty response shows the general policy', async () => {
+  renderDocument(vi.fn().mockResolvedValue({ success: true, data: '   ' }))
 
-  expect(
-    await screen.findByText('No privacy policy has been configured.')
-  ).toBeVisible()
-  expect(screen.queryByText('Failed to load')).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: 'Retry' })
-  ).not.toBeInTheDocument()
+  expect(await screen.findByTestId('rich-content')).toHaveTextContent(
+    'General privacy policy'
+  )
+  expect(screen.getByRole('heading', { name: 'Privacy Policy' })).toBeVisible()
 })
 
 test('a legal document URL keeps the contained layout and opens a safe external destination', async () => {

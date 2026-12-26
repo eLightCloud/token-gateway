@@ -1,5 +1,6 @@
 import { Link, useLocation } from '@tanstack/react-router'
 import { BookOpen, ChevronsLeft, ChevronsRight, Server } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { AppHeader } from '@/components/layout/components/app-header'
@@ -19,15 +20,15 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar'
-import { SystemUpdateAction } from '@/features/system-update/system-update-action'
+import { ConsoleVersion } from '@/features/system-update/console-version'
 import { useSidebarView } from '@/hooks/use-sidebar-view'
-import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { useUserDisplay } from '@/hooks/use-user-display'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { Brand } from './brand'
+import { ConsoleHeadingProvider } from './console-heading'
 import { consoleLabel } from './console-labels'
 
 export function ConsoleBrand() {
@@ -61,7 +62,8 @@ export function ConsoleScope() {
   )
 }
 
-export function ConsoleHeader() {
+export function ConsoleHeader(props: { children?: ReactNode }) {
+  const [heading, setHeading] = useState<HTMLDivElement | null>(null)
   const { t } = useTranslation()
   const { systemName } = useSystemConfig()
   const { navGroups } = useSidebarView()
@@ -73,47 +75,43 @@ export function ConsoleHeader() {
   const label =
     consoleLabel(href.split(/[?#]/)[0], t) || child?.title || current?.title
   return (
-    <AppHeader
-      leftContent={
-        <Breadcrumb
-          aria-label={t('Current location')}
-          className='console-crumb'
-        >
-          <BreadcrumbList>
-            <BreadcrumbItem>
-              <Link to='/dashboard'>
-                {t('{{name}} console', { name: systemName })}
-              </Link>
-            </BreadcrumbItem>
-            {label && (
-              <>
-                <BreadcrumbSeparator />
-                <BreadcrumbItem>
-                  <BreadcrumbPage>{label}</BreadcrumbPage>
-                </BreadcrumbItem>
-              </>
-            )}
-          </BreadcrumbList>
-        </Breadcrumb>
-      }
-    />
+    <>
+      <AppHeader
+        leftContent={
+          <Breadcrumb
+            aria-label={t('Current location')}
+            className='console-crumb'
+          >
+            <BreadcrumbList>
+              <BreadcrumbItem>
+                <Link to='/dashboard'>
+                  {t('{{name}} console', { name: systemName })}
+                </Link>
+              </BreadcrumbItem>
+              <BreadcrumbSeparator />
+              <BreadcrumbItem>
+                <div ref={setHeading} className='console-heading' />
+                {label && <BreadcrumbPage>{label}</BreadcrumbPage>}
+              </BreadcrumbItem>
+            </BreadcrumbList>
+          </Breadcrumb>
+        }
+      />
+      <ConsoleHeadingProvider target={heading}>
+        {props.children}
+      </ConsoleHeadingProvider>
+    </>
   )
 }
 
 export function ConsoleFooter({ overview }: { overview: boolean }) {
   const { t } = useTranslation()
   const { state, isMobile, toggleSidebar, setOpenMobile } = useSidebar()
-  const { status, error } = useStatus()
   const collapsed = state === 'collapsed'
   const label = collapsed ? t('Expand navigation') : t('Collapse navigation')
   return (
     <SidebarFooter>
-      <div className='console-status'>
-        <span data-connected={Boolean(status && !error)}>
-          {status && !error ? t('Site connected') : t('Site unavailable')}
-        </span>
-        <SystemUpdateAction presentation='version' />
-      </div>
+      <ConsoleVersion />
       <SidebarMenu>
         {overview && (
           <SidebarMenuItem>

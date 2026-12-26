@@ -12,7 +12,7 @@ export function consoleLabel(path: string, t: TFunction) {
     case '/models/metadata':
     case '/models/vendors':
     case '/models/deployments':
-      return t('Models and rates')
+      return t('Models and suppliers')
     case '/usage-logs/task':
     case '/usage-logs/drawing':
     case '/usage-logs/common':

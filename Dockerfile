@@ -4,7 +4,11 @@ WORKDIR /build/web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY ./web ./
-COPY ./VERSION /build/VERSION
+COPY ./VERSION* /build/
+RUN if [ -f /build/VERSION.lighting ]; then \
+      awk 'NR > 1 || !/^1\.0\.(0|[1-9][0-9]*)$/ {exit 1} END {if (!NR) exit 1}' /build/VERSION.lighting && \
+      mv /build/VERSION.lighting /build/VERSION; \
+    fi
 RUN DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat /build/VERSION) bun run build
 
 FROM golang:1.26.10-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS builder2
@@ -28,8 +32,12 @@ ADD pluginkit/go.mod ./pluginkit/go.mod
 RUN go mod download
 
 COPY . .
+COPY --from=builder /build/VERSION ./VERSION
 COPY --from=builder /build/web/dist ./web/dist
-RUN go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
+RUN source_name=upstream; \
+    if [ -f VERSION.lighting ]; then source_name=lighting; fi; \
+    go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" \
+      -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)' -X 'github.com/QuantumNous/new-api/common.versionSource=$source_name'" -o new-api
 
 FROM debian:bookworm-slim@sha256:f06537653ac770703bc45b4b113475bd402f451e85223f0f2837acbf89ab020a
 

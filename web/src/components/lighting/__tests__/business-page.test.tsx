@@ -1,16 +1,88 @@
+import { readFileSync } from 'node:fs'
+
 import {
   createRootRoute,
   createMemoryHistory,
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen } from '@testing-library/react'
-import { test, expect } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { test, expect, vi } from 'vitest'
 
 import { SectionPageLayout } from '@/components/layout/components/section-page-layout'
 import { SidebarInset } from '@/components/ui/sidebar'
 
 import { BusinessPageScope } from '../business-page'
+import { ConsoleHeader } from '../console-frame'
+
+vi.mock('@/components/layout/components/app-header', () => ({
+  AppHeader: (props: { leftContent: ReactNode }) => (
+    <header>{props.leftContent}</header>
+  ),
+}))
+vi.mock('@/hooks/use-sidebar-view', () => ({
+  useSidebarView: () => ({ navGroups: [] }),
+}))
+vi.mock('@/hooks/use-system-config', () => ({
+  useSystemConfig: () => ({ systemName: 'Lighting' }),
+}))
+
+test('console shows the page heading and instructions once in the top bar and keeps actions in main', async () => {
+  const router = createRouter({
+    history: createMemoryHistory({ initialEntries: ['/reseller/agents'] }),
+    routeTree: createRootRoute({
+      component: () => (
+        <ConsoleHeader>
+          <BusinessPageScope>
+            <SectionPageLayout>
+              <SectionPageLayout.Title>
+                Reseller administration
+              </SectionPageLayout.Title>
+              <SectionPageLayout.Actions>Manage</SectionPageLayout.Actions>
+              <SectionPageLayout.Content>List</SectionPageLayout.Content>
+            </SectionPageLayout>
+          </BusinessPageScope>
+        </ConsoleHeader>
+      ),
+    }),
+  })
+  await router.load()
+  render(
+    <>
+      <style>{readFileSync('src/styles/lighting/frame.css', 'utf8')}</style>
+      <RouterProvider router={router} />
+    </>
+  )
+  const header = screen.getByRole('banner')
+  const title = 'Reseller administration'
+  expect(header).toContainElement(screen.getByRole('heading', { name: title }))
+  expect(within(header).queryByRole('link', { name: title })).toBeNull()
+  expect(header).toContainElement(screen.getByText(/Check reseller activation/))
+  expect(
+    within(header).getByRole('link', { name: /Lighting/ })
+  ).toHaveAttribute('href', '/dashboard')
+  expect(screen.getByRole('main')).toHaveTextContent(/^ManageList$/)
+})
+
+test('system settings use the full content width on wide screens', () => {
+  const style = document.createElement('style')
+  style.textContent = readFileSync('src/styles/lighting/business.css', 'utf8')
+  document.head.append(style)
+  try {
+    render(
+      <main className='lighting-section' data-area='settings'>
+        <div data-slot='section-content' style={{ width: '1536px' }}>
+          <div className='settings-workspace'>Settings</div>
+        </div>
+      </main>
+    )
+    const workspace = screen.getByText('Settings')
+    expect(getComputedStyle(workspace).maxWidth).toBe('100%')
+  } finally {
+    style.remove()
+  }
+})
 
 test.each([
   ['/models/vendors', 'Manage providers', 'models'],

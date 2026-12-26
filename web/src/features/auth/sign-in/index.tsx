@@ -16,24 +16,46 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useSearch } from '@tanstack/react-router'
+import { Link, useSearch } from '@tanstack/react-router'
+import { useTranslation } from 'react-i18next'
 
-import { AccessHeading } from '@/components/lighting/access-heading'
 import { useStatus } from '@/hooks/use-status'
 
 import { AuthLayout } from '../auth-layout'
 import { TermsFooter } from '../components/terms-footer'
+import { sanitizeAuthRedirect } from '../lib/auth-redirect'
+import { LoginHeading, LoginShowcase } from './components/login-presentation'
 import { UserAuthForm } from './components/user-auth-form'
 
 export function SignIn() {
   const { redirect } = useSearch({ from: '/(auth)/sign-in' })
   const { status } = useStatus()
+  const { t } = useTranslation()
+  const destination =
+    sanitizeAuthRedirect(redirect, window.location.origin) ?? undefined
+  const path = destination?.split(/[?#]/)[0] ?? ''
+  const pricing = path === '/pricing' || path.startsWith('/pricing/')
 
   return (
-    <AuthLayout>
+    <AuthLayout
+      showcase={<LoginShowcase />}
+      pricingReturn={pricing ? destination : undefined}
+    >
       <div className='w-full'>
-        <AccessHeading />
-        <UserAuthForm redirectTo={redirect} />
+        <LoginHeading pricing={pricing} path={path} />
+        <UserAuthForm redirectTo={destination} />
+        {status && (
+          <p className='login-assist'>
+            {status.register_enabled && !status.self_use_mode_enabled ? (
+              <>
+                {t('No account yet?')}{' '}
+                <Link to='/sign-up'>{t('Create an account')}</Link>
+              </>
+            ) : (
+              t('Need access? Contact your administrator.')
+            )}
+          </p>
+        )}
 
         <TermsFooter
           variant='sign-in'

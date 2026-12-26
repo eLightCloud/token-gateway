@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { FileWarning } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
@@ -34,14 +33,14 @@ type LegalDocumentProps = {
   title: string
   queryKey: string
   fetchDocument: () => Promise<LegalDocumentResponse>
-  emptyMessage: string
+  defaultContent: string
 }
 
 export function LegalDocument({
   title,
   queryKey,
   fetchDocument,
-  emptyMessage,
+  defaultContent,
 }: LegalDocumentProps) {
   const { t } = useTranslation()
   const { data, isLoading, isError, refetch } = useQuery({
@@ -50,10 +49,9 @@ export function LegalDocument({
     staleTime: 10 * 60 * 1000,
   })
 
-  const rawContent = data?.data?.trim() ?? ''
-  const hasContent = rawContent.length > 0
-  const isUrl = hasContent && isHttpUrl(rawContent)
-  const contentIsHtml = hasContent && isLikelyHtml(rawContent)
+  const rawContent = data?.data?.trim() || defaultContent
+  const isUrl = isHttpUrl(rawContent)
+  const contentIsHtml = isLikelyHtml(rawContent)
   const success = data?.success ?? false
 
   if (isLoading) {
@@ -77,28 +75,6 @@ export function LegalDocument({
           description={data?.message || t('Please try again later.')}
           onRetry={() => void refetch()}
         />
-      </PublicLayout>
-    )
-  }
-
-  if (!hasContent) {
-    return (
-      <PublicLayout>
-        <div className='mx-auto max-w-2xl py-12'>
-          <Card className='border-dashed'>
-            <CardHeader className='flex flex-row items-center gap-4'>
-              <div className='bg-muted rounded-lg p-2'>
-                <FileWarning className='text-muted-foreground h-5 w-5' />
-              </div>
-              <div className='space-y-1'>
-                <CardTitle className='text-lg font-semibold'>{title}</CardTitle>
-                <p className='text-muted-foreground text-sm'>
-                  {data?.message || emptyMessage}
-                </p>
-              </div>
-            </CardHeader>
-          </Card>
-        </div>
       </PublicLayout>
     )
   }

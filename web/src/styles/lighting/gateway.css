@@ -590,6 +590,19 @@
     min-width: 0;
     color: var(--portal-ink);
   }
+  @media (max-width: 640px) {
+    .base-url {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .base-url b {
+      grid-column: 1 / -1;
+    }
+    .base-url button {
+      min-width: 40px;
+      min-height: 40px;
+    }
+  }
   .base-url button {
     padding: 4px;
     color: var(--b);

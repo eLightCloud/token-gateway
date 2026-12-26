@@ -210,7 +210,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Radio,
           },
           {
-            title: t('Models'),
+            title: t('Models and suppliers'),
             url: '/models/metadata',
             icon: Box,
           },

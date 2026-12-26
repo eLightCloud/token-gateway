@@ -7,6 +7,7 @@ import {
 } from '@/components/announcements/announcement-detail-content'
 import { Dialog } from '@/components/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { translatedPublication } from '@/lib/platform-news'
 import type { Publication } from '@/lib/publications'
 import { formatDateTimeObject } from '@/lib/time'
 
@@ -19,15 +20,21 @@ interface AnnouncementDetailModalProps {
 }
 
 export function AnnouncementDetailModal(props: AnnouncementDetailModalProps) {
-  const { t } = useTranslation()
-  const announcement = props.announcement
+  const { t, i18n } = useTranslation()
+  const announcement =
+    props.announcement &&
+    translatedPublication(props.announcement, i18n.language)
 
   return (
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
       footer={props.footer}
-      title={announcement?.title || t('Announcement Details')}
+      title={
+        announcement?.title ||
+        announcement?.summary ||
+        t('Announcement Details')
+      }
       description={
         <span className='flex flex-wrap items-center gap-2'>
           {announcement && (
@@ -58,6 +65,7 @@ export function AnnouncementDetailModal(props: AnnouncementDetailModalProps) {
           <AnnouncementDetailContent
             announcement={announcement}
             showAction={!props.footer}
+            showSummary={Boolean(announcement.title)}
           />
         </ScrollArea>
       )}

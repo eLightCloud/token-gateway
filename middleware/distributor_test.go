@@ -479,7 +479,7 @@ func TestDistributeHidesTaskPluginDetailsButLogsDiagnostics(t *testing.T) {
 				router.ServeHTTP(recorder, request)
 
 				require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
-				requestID := recorder.Header().Get(common.RequestIdKey)
+				requestID := recorder.Header().Get(common.LightingRequestIDHeader)
 				require.NotEmpty(t, requestID)
 				assert.JSONEq(t, fmt.Sprintf(`{"error":{"message":%q,"type":"new_api_error","code":"model_not_found"}}`,
 					locale.message+" (request id: "+requestID+")"), recorder.Body.String())

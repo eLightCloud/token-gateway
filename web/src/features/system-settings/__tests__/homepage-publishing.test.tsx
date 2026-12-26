@@ -30,6 +30,12 @@ test('publishing an announcement preserves the existing list and saves the new h
   fireEvent.change(dialog.getByLabelText('Content'), {
     target: { value: 'News content' },
   })
+  fireEvent.change(dialog.getByLabelText('Related model ID'), {
+    target: { value: 'team/model' },
+  })
+  fireEvent.change(dialog.getByLabelText('English content'), {
+    target: { value: 'English release' },
+  })
   await user.type(dialog.getByLabelText('Announcement title'), 'New launch')
   await user.selectOptions(
     dialog.getByRole('combobox', { name: 'Category' }),
@@ -55,6 +61,8 @@ test('publishing an announcement preserves the existing list and saves the new h
   expect(saved[1]).toMatchObject({
     content: 'News content',
     title: 'New launch',
+    modelId: 'team/model',
+    contentEn: 'English release',
     category: 'model',
     featured: true,
     popup: true,
