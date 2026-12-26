@@ -19,6 +19,7 @@ import type { NavGroup as Group } from '@/components/layout/types'
 import { SidebarInput, useSidebar } from '@/components/ui/sidebar'
 
 import { consoleLabel } from './console-labels'
+import { revealSettingsSubmenu } from './settings-menu-scroll'
 
 // Use the prototype glyphs for known routes without changing the upstream registry.
 const icons = new Map([
@@ -114,7 +115,11 @@ export function SidebarDirectory(props: { groups: Group[] }) {
     if (current && !query) current.scrollIntoView?.({ block: 'nearest' })
   }, [query, state, isMobile, path, itemCount])
   return (
-    <div className='flex flex-col' ref={directory}>
+    <div
+      className='flex flex-col'
+      ref={directory}
+      onClickCapture={searchable ? revealSettingsSubmenu : undefined}
+    >
       {searchable && (
         <div className='lighting-menu-search'>
           <Search aria-hidden />
