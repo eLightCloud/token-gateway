@@ -952,6 +952,16 @@ func testCustomerBillHistoricalWallet(t *testing.T, db, logs *gorm.DB, scope Bil
 				}
 				assert.Equal(t, bills[0].Version, bills[1].Version)
 				assert.Equal(t, "27", bills[0].Outflow)
+
+				// A concurrent first reader can finish the same proof in the next
+				// second. Only a genuinely different result requires a new read.
+				other := *bills[0]
+				other.historicalProofAt = common.GetTimestamp() + 1
+				other.HistoricalEvidenceVersion = ""
+				require.NoError(t, saveCustomerBillReconciliation(ctx, CustomerBillReconciliation{}, filter, &other, 0))
+				assert.Equal(t, bills[0].HistoricalEvidenceVersion, other.HistoricalEvidenceVersion)
+				other.Closing = "272"
+				assert.ErrorIs(t, saveCustomerBillReconciliation(ctx, CustomerBillReconciliation{}, filter, &other, 0), errCustomerBillReconciliationChanged)
 			}
 			bill, err := ReadCustomerBill(ctx, filter, 0, 0, "")
 			require.NoError(t, err)

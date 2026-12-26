@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -233,10 +234,20 @@ func saveCustomerBillReconciliation(ctx context.Context, old CustomerBillReconci
 	if err := query.Where("customer_id = ? AND month_start = ?", f.Customer, f.From).First(&winner).Error; err != nil {
 		return err
 	}
-	if winner.Version == next.Version && winner.RetryAt == next.RetryAt && winner.ObservedAt == next.ObservedAt {
-		return nil
+	if winner.Version != next.Version || winner.RetryAt != next.RetryAt {
+		return errCustomerBillReconciliationChanged
 	}
-	return errCustomerBillReconciliationChanged
+	// Completed proofs can be observed in different seconds. Keep the
+	// winner's timestamp when the evidence and wallet projection agree.
+	if next.RetryAt == 0 && next.Version != "" {
+		if !bytes.Equal(winner.Wallet, next.Wallet) {
+			return errCustomerBillReconciliationChanged
+		}
+	} else if winner.ObservedAt != next.ObservedAt {
+		// Pending reviews use the observation time for their cooldown.
+		return errCustomerBillReconciliationChanged
+	}
+	return nil
 }
 
 // RunCustomerBillReconciliation runs one due retry. System task leases serialize
