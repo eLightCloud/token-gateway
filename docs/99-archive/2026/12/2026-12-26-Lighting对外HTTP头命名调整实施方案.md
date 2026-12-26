@@ -1,6 +1,29 @@
 ---
-status: active
+status: historical
+source-status: active
 owner: Dev Team
+archived-at: 2026-12-27
+source-path: docs/80-dev/2026-12-26-Lighting对外HTTP头命名调整实施方案.md
+source-revision: 4ca4f3afed05f432d244e50b267e24fccc1fc593
+source-sha256: 67c862c993a7beccdfbb83d7ceef16a5caf4364d3deeeed4ad467f7231e6a01c
+superseded-by: docs/20-architecture/架构概览.md
+verified-targets:
+  - path: docs/20-architecture/架构概览.md
+    section: "首次选渠与请求追踪"
+    sha256: 9135eef9bd64b028313f0f68e6775b723579824afae35524d87abd7a702a5449
+  - path: docs/40-operations/客户API接入指南.md
+    section: "9.4 请求、任务和交付状态"
+    sha256: 6beb150fd23a2254753d5b4c34578734cece783e1e33d87f51a0164e0899dc75
+  - path: docs/40-operations/运维手册.md
+    section: "渠道亲和与请求编号排查"
+    sha256: dac80a610ed8128a5a023f4461abb8df91fd76abab0bede3ddab781f84e56257
+  - path: docs/30-engineering/命令清单.md
+    section: "网关调用与版本回归"
+    sha256: a966b50d31b79f5e0276f1492509864d0d2cb0dc371d01cb2ad545bf46bb508b
+  - path: docs/50-planning/路线图.md
+    section: "网关调用与发布验收"
+    sha256: a2e0f22eeafcf4cfbc7e411d92e35909db097b89d3dd02213de0ee6b85a33588
+archive-evidence: 按指定范围归档。TestRelayRetryUpstreamRequestID 和 TestGetOpenAIVideoRouteContinuesLegacySubmission 本地通过，代理与回滚待验收。
 ---
 
 # Lighting 对外 HTTP 头命名调整实施方案

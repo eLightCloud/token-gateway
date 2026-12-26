@@ -1,7 +1,7 @@
 ---
 status: current
 owner: Dev Team
-last-reviewed: 2026-11-12
+last-reviewed: 2026-12-27
 ---
 
 # 运维文档
@@ -21,7 +21,7 @@ last-reviewed: 2026-11-12
 ## 阅读顺序
 
 1. [环境配置](环境配置.md) → [运维手册](运维手册.md) → [监控告警](监控告警.md)。
-2. 客户首次调用读[客户 API 接入指南](客户API接入指南.md)。
+2. 客户首次调用读[客户 API 接入指南](客户API接入指南.md)。上传素材和引用视频输入见[Seedance 素材接口接入指南](Seedance素材接口接入指南.md)。
 3. 按场景读 [Azure Responses 兼容配置](Azure渠道启用Responses兼容配置.md)；[NGINX 媒体转发入口](NGINX媒体转发入口配置.md)仅供识别旧部署。
 
 ## 命名格式
