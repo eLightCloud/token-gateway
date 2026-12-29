@@ -279,67 +279,24 @@ func TestOrganizationInvoiceBoundedWalletReadMatchesLegacyTreatment(t *testing.T
 	assert.EqualValues(t, int64(len(`{"billing_source":"wallet","extra":"payload"}`)+len(`{"billing_source":"wallet"}`)), metrics.LegacyOtherBytes)
 }
 
-func TestFixedCutoffOrganizationInvoicePeriod(t *testing.T) {
-	midMonth := time.Date(2026, 10, 16, 15, 30, 0, 0, organizationInvoiceLocation)
-	period, previous, err := FixedCutoffOrganizationInvoicePeriod(midMonth)
-	require.NoError(t, err)
-	assert.False(t, previous)
-	assert.Equal(t, "2026-10-01", period.StartDate)
-	assert.Equal(t, "2026-10-15", period.EndDate)
-	assert.Equal(t, "2026-10-15 23:59:59",
-		time.Unix(period.EndTimestamp, 0).In(organizationInvoiceLocation).Format("2006-01-02 15:04:05"))
-
-	firstOfDay, previous, err := FixedCutoffOrganizationInvoicePeriod(time.Date(2026, 10, 1, 0, 30, 0, 0, organizationInvoiceLocation))
-	require.NoError(t, err)
-	assert.True(t, previous)
-	assert.Equal(t, "2026-09-01", firstOfDay.StartDate)
-	assert.Equal(t, "2026-09-30", firstOfDay.EndDate)
-
-	newYear, previous, err := FixedCutoffOrganizationInvoicePeriod(time.Date(2026, 1, 1, 10, 0, 0, 0, organizationInvoiceLocation))
-	require.NoError(t, err)
-	assert.True(t, previous)
-	assert.Equal(t, "2025-12-01", newYear.StartDate)
-	assert.Equal(t, "2025-12-31", newYear.EndDate)
-}
-
-func TestCheckOrganizationInvoiceDependenciesBlocksOnFailedPriorMonth(t *testing.T) {
-	setupOrganizationTestState(t)
-	const organizationId = 400
-	require.NoError(t, DB.Create(&Organization{Id: organizationId, Name: "dep org", Status: OrganizationStatusEnabled}).Error)
-	august, err := NewOrganizationInvoicePeriod("2026-08-01", "2026-08-31", time.Now())
-	require.NoError(t, err)
-	september, err := NewOrganizationInvoicePeriod("2026-09-01", "2026-09-30", time.Now())
-	require.NoError(t, err)
-	require.NoError(t, DB.Create(&OrganizationInvoiceBaseline{OrganizationId: organizationId, StartMonth: 202608}).Error)
-
-	// Baseline month itself has no prior dependency.
-	state, err := CheckOrganizationInvoiceDependencies(organizationId, august)
-	require.NoError(t, err)
-	assert.Nil(t, state)
-
-	// A failed prior month blocks with its stored reason.
-	failed, needsBuild, err := RegisterOrganizationInvoiceSummary(organizationId, august, false, august.EndTimestamp+1)
-	require.NoError(t, err)
-	require.True(t, needsBuild)
-	require.NoError(t, FailOrganizationInvoiceSummary(failed, NewOrganizationInvoiceDataError(fmt.Errorf("opening balance is negative for user 105"))))
-	state, err = CheckOrganizationInvoiceDependencies(organizationId, september)
-	require.NoError(t, err)
-	require.NotNil(t, state)
-	assert.Equal(t, "2026-08", state.BlockedMonth)
-	assert.Contains(t, state.Reason, "opening balance is negative")
-
-	// A ready prior month unblocks.
-	require.NoError(t, DB.Model(&OrganizationInvoicePeriodSummary{}).
-		Where("id = ?", failed.Id).
-		Updates(map[string]any{
-			"status":     OrganizationInvoiceSummaryStatusReady,
-			"error":      "",
-			"payload":    []byte(`{"generation_status":"ready","period":{"start_date":"2026-08-01","end_date":"2026-08-31"}}`),
-			"updated_at": common.GetTimestamp(),
-		}).Error)
-	state, err = CheckOrganizationInvoiceDependencies(organizationId, september)
-	require.NoError(t, err)
-	assert.Nil(t, state)
+func TestOrganizationInvoiceDaysCalendar(t *testing.T) {
+	for _, tc := range []struct {
+		start, end string
+		days       int
+	}{
+		{"2024-02-28", "2024-03-01", 3}, {"2025-12-31", "2026-01-01", 2}, {"2024-01-01", "2025-12-31", 731}, {"2026-11-01", "2026-11-30", 30},
+	} {
+		period, err := NewOrganizationInvoicePeriod(tc.start, tc.end, time.Now())
+		require.NoError(t, err)
+		days, err := OrganizationInvoiceDays(period)
+		require.NoError(t, err)
+		require.Len(t, days, tc.days)
+		assert.Equal(t, tc.start, days[0].StartDate)
+		assert.Equal(t, tc.end, days[len(days)-1].EndDate)
+		for i := 1; i < len(days); i++ {
+			require.Equal(t, days[i-1].EndTimestamp+1, days[i].StartTimestamp)
+		}
+	}
 }
 
 func TestCleanupOrganizationInvoiceUsageShardsProtectsActiveGeneration(t *testing.T) {
@@ -521,23 +478,26 @@ func TestOrganizationInvoiceDatabaseMatrix(t *testing.T) {
 			if kind == "postgres" {
 				t.Run("foreground_settlement", testOrganizationInvoiceSettlementDuringCacheCommit)
 				t.Run("bounded_discount_resume", testPostgresOrganizationInvoiceDiscountResumesSparsePage)
-				t.Run("bounded_prefix_gap", testPostgresOrganizationInvoicePrefixCrossesEmptyIDPages)
 				t.Run("shared_prefix_window", testPostgresOrganizationInvoiceSharesPrefixBounds)
 				t.Run("discount_checkpoint_generations", testPostgresOrganizationInvoiceDiscountCheckpointGenerations)
 			}
-			t.Run("partial_month_opening", TestOrganizationInvoicePartialOpeningUsesExactPrefix)
+			t.Run("partial_month_opening", TestOrganizationInvoiceDailyOpeningRequiresPublishedPreviousDay)
+			t.Run("split_publication_upgrade", TestOrganizationInvoiceSplitPublicationUpgrade)
 			t.Run("funding_batch", TestOrganizationInvoiceFundingBatchAndClassifications)
+			t.Run("bounded_prefix_gap", TestOrganizationInvoiceSparsePrefix)
 			t.Run("prefix_preservation", TestOrganizationInvoiceEarlierRangePreservesSuffix)
 			t.Run("retry_and_migration_guard", TestOrganizationInvoiceTargetRetryAndMigrationGuard)
 			t.Run("day_cache_upgrade", TestOrganizationInvoiceDayCacheUpgradePreservesFacts)
 			t.Run("task_confirmation_upgrade", TestOrganizationInvoiceConfirmationMigrationPreservesUnknownAndZero)
 			t.Run("final_task_expense", TestOrganizationInvoiceFinalTaskExpenseAndPartition)
+			t.Run("settlement_contracts", TestOrganizationInvoiceTaskSettlementContracts)
 			t.Run("unknown_expense", TestOrganizationInvoiceUnknownTaskIsVisibleAndNeverBilledAsReservation)
 			t.Run("both_day_caches", TestOrganizationInvoiceReusesBothSourceDaysAcrossSnapshots)
 			t.Run("empty_refund_cache", TestOrganizationInvoiceEmptyRefundCacheDetectsLateCrossPeriodRefund)
 			t.Run("cleared_history", TestOrganizationInvoiceClearedHistoryNeverBecomesCompleteZero)
 			t.Run("current_day_delivery", TestOrganizationInvoiceCurrentDayPendingDeliveryConverges)
 			t.Run("late_lower_id", TestOrganizationInvoiceLateLowerIDRepairsSourcePartition)
+			t.Run("task_change_without_log", TestOrganizationInvoiceTaskReceiptChangeWithoutLog)
 			t.Run("frozen_cursor_resume", TestOrganizationInvoiceFrozenBuildResumesAfterNewerSnapshot)
 			t.Run("missing_and_pending", TestOrganizationInvoiceMissingChargeAndPendingLogAreSeparate)
 			t.Run("confirmed_origin_missing", TestOrganizationInvoiceConfirmedExpenseRequiresOriginalAttribution)
@@ -700,7 +660,7 @@ func TestOrganizationInvoiceDatabaseMatrix(t *testing.T) {
 					assert.EqualValues(t, 6, total)
 					scopes := []organizationInvoiceAccountScope{{userId: 10, organizationId: 100, financialOwnership: []organizationInvoiceFinancialOwnership{{organizationId: 100, start: 1}}}}
 					var aggregated int64
-					err = aggregateOrganizationInvoiceWalletSource(context.Background(), scopes, OrganizationInvoicePeriod{StartTimestamp: 1, EndTimestamp: 100}, true, nil, func(f walletLogFact, source string) error {
+					_, err = aggregateOrganizationInvoiceWalletSource(context.Background(), scopes, OrganizationInvoicePeriod{StartTimestamp: 1, EndTimestamp: 100}, nil, func(f walletLogFact, source string) error {
 						assert.Equal(t, "wallet", source)
 						aggregated += f.Quota
 						return nil
@@ -847,21 +807,21 @@ type organizationInvoiceV5Shard struct {
 
 func (organizationInvoiceV5Shard) TableName() string { return "organization_invoice_usage_shards" }
 
-// Regression: the customer's final charge is 173809, although type=2 contains
-// the 4118058 reservation. A refund in a later month belongs to wallet cash
-// flow there; it must not move or subtract the same expense twice.
+// The legacy settlement operation identifies a committed task quota. Its
+// later refund belongs to the wallet in October, never a second expense.
 func TestOrganizationInvoiceFinalTaskExpenseAndPartition(t *testing.T) {
 	setupOrganizationTestState(t)
 	org := createOrganizationBillingTestFixture(t)
 	configureOrganizationInvoiceTestZeroBaseline(t, org, 202609, 10, 11)
 	at := beijingInvoiceTimestamp(t, "2026-09-14 20:05:47")
 	require.NoError(t, DB.Create(&Task{ID: 2820, TaskID: "task-2820", UserId: 10, CreatedAt: at, Quota: 173809, Status: TaskStatusSuccess, Properties: Properties{OriginModelName: "seedance-2-5-s"}}).Error)
+	operation := "task-recalculate:2820"
 	require.NoError(t, LOG_DB.Create(&[]Log{
 		{UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "seedance-2-5-s", Quota: 4118058, Other: `{"is_task":true,"task_id":"task-2820"}`},
-		{UserId: 10, CreatedAt: beijingInvoiceTimestamp(t, "2026-10-02 20:08:06"), Type: LogTypeRefund, ModelName: "seedance-2-5-s", Quota: 3944249, Other: `{"task_id":"task-2820","pre_consumed_quota":4118058,"actual_quota":173809}`},
+		{UserId: 10, CreatedAt: beijingInvoiceTimestamp(t, "2026-10-02 20:08:06"), Type: LogTypeRefund, ModelName: "seedance-2-5-s", Quota: 3944249, BillingOperationId: &operation, Other: `{"task_id":"task-2820"}`},
 		{UserId: 11, CreatedAt: at, Type: LogTypeConsume, ModelName: "ordinary", Quota: 100},
 	}).Error)
-	period, err := NewOrganizationInvoicePeriod("2026-09-01", "2026-09-30", time.Now())
+	period, err := NewOrganizationInvoicePeriod("2026-09-14", "2026-09-14", time.Now())
 	require.NoError(t, err)
 	summary, _, err := RegisterOrganizationInvoiceSummary(org, period, false, common.GetTimestamp())
 	require.NoError(t, err)
@@ -882,13 +842,59 @@ func TestOrganizationInvoiceFinalTaskExpenseAndPartition(t *testing.T) {
 	assert.EqualValues(t, -4118058, invoice.Accounts[0].Financials.NetDeltaQuota, "cash reservation remains separate from final expense")
 }
 
+func TestOrganizationInvoiceTaskSettlementContracts(t *testing.T) {
+	setupOrganizationTestState(t)
+	org := createOrganizationBillingTestFixture(t)
+	configureOrganizationInvoiceTestZeroBaseline(t, org, 202609, 10, 11)
+	at := beijingInvoiceTimestamp(t, "2026-09-14 12:00:00")
+	final, zero := int64(73), int64(0)
+	require.NoError(t, DB.Create(&[]Task{
+		{TaskID: "pending-funding", UserId: 10, CreatedAt: at, Status: TaskStatusSuccess, Quota: 1200, TaskInvoiceExpense: TaskInvoiceExpense{InvoiceOriginAt: at, InvoiceExpenseQuota: &final, InvoiceExpenseConfirmedAt: at + 5, InvoiceExpenseSource: "confirmed"}},
+		{TaskID: "zero", UserId: 10, CreatedAt: at, Status: TaskStatusFailure, Quota: 800, TaskInvoiceExpense: TaskInvoiceExpense{InvoiceOriginAt: at, InvoiceExpenseQuota: &zero, InvoiceExpenseConfirmedAt: at + 5, InvoiceExpenseSource: "refunded", InvoiceExpenseApplied: true}},
+		{TaskID: "fixed", UserId: 10, CreatedAt: at, Status: TaskStatusSuccess, Quota: 51, PrivateData: TaskPrivateData{BillingContext: &TaskBillingContext{PerCallBilling: true}}},
+		{TaskID: "settled", UserId: 10, CreatedAt: at, Status: TaskStatusSuccess, Quota: 23, PrivateData: TaskPrivateData{BillingSource: "wallet", UsageReconciliation: &TaskUsageReconciliation{SettledAt: at + 12}}},
+	}).Error)
+	require.NoError(t, DB.Create(&Midjourney{MjId: "fixed", UserId: 10, SubmitTime: at * 1000, Status: "SUCCESS", Quota: 11, Action: "IMAGINE"}).Error)
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "video", Quota: 1200, Other: `{"task_id":"pending-funding","billing_stage":"reservation"}`},
+		{UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "video", Quota: 800, Other: `{"task_id":"zero","billing_stage":"reservation"}`},
+		{UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "fixed", Quota: 51, Other: `{"task_id":"fixed"}`},
+		{UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "mj_imagine", Quota: 11, Other: `{"task_id":"fixed"}`},
+		{UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "video", Quota: 20, Other: `{"task_id":"settled"}`},
+		{UserId: 10, CreatedAt: at + 12, Type: LogTypeConsume, ModelName: "video", Quota: 3, Other: `{"task_id":"settled","actual_quota":23,"pre_consumed_quota":20}`},
+	}).Error)
+	period, err := NewOrganizationInvoicePeriod("2026-09-14", "2026-09-14", time.Now())
+	require.NoError(t, err)
+	summary, _, err := RegisterOrganizationInvoiceSummary(org, period, false, common.GetTimestamp())
+	require.NoError(t, err)
+	require.NoError(t, RunOrganizationInvoiceMonthlyBuild(t.Context(), &OrganizationInvoiceBuildItem{Summary: summary, Period: period}))
+	stored, err := LookupOrganizationInvoiceSummary(org, period, true)
+	require.NoError(t, err)
+	invoice, err := DecodeOrganizationInvoiceSummary(*stored)
+	require.NoError(t, err)
+	assert.EqualValues(t, 73+51+23+11, invoice.GrossTotalQuota)
+	assert.Equal(t, "complete", invoice.ExpenseCoverage.Status)
+	assert.Zero(t, invoice.ExpenseCoverage.PendingTasks)
+	assert.EqualValues(t, 1, invoice.PendingSettlementCount)
+	assert.EqualValues(t, 1, invoice.ExpenseCoverage.PendingSettlementCount)
+	assert.Zero(t, invoice.ExpenseCoverage.OrdinaryRows)
+	require.NotEmpty(t, invoice.Accounts)
+	assert.EqualValues(t, -(1200 + 800 + 51 + 23 + 11), invoice.Accounts[0].Financials.NetDeltaQuota)
+}
+
 func TestOrganizationInvoiceUnknownTaskIsVisibleAndNeverBilledAsReservation(t *testing.T) {
 	setupOrganizationTestState(t)
 	org := createOrganizationBillingTestFixture(t)
 	at := beijingInvoiceTimestamp(t, "2026-09-14 20:05:47")
-	require.NoError(t, DB.Create(&Task{TaskID: "pending", UserId: 10, CreatedAt: at, Quota: 1000, Status: TaskStatusSuccess, Properties: Properties{OriginModelName: "video"}}).Error)
+	require.NoError(t, DB.Create(&[]Task{
+		{TaskID: "pending", UserId: 10, CreatedAt: at, Quota: 1000, Status: TaskStatusSuccess, Properties: Properties{OriginModelName: "video"}},
+		{TaskID: "modern", UserId: 10, CreatedAt: at, Quota: 900, Status: TaskStatusSuccess, TaskInvoiceExpense: TaskInvoiceExpense{InvoiceOriginAt: at}, PrivateData: TaskPrivateData{BillingContext: &TaskBillingContext{PerCallBilling: true}}},
+		{TaskID: "reserved", UserId: 10, CreatedAt: at, Quota: 700, Status: TaskStatusSuccess, UsagePending: true, PrivateData: TaskPrivateData{BillingContext: &TaskBillingContext{PerCallBilling: true}}},
+	}).Error)
 	require.NoError(t, LOG_DB.Create(&[]Log{
 		{UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "video", Quota: 1000, Other: `{"task_id":"pending","task_sync":true}`},
+		{UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "video", Quota: 900, Other: `{"task_id":"modern","billing_stage":"reservation"}`},
+		{UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "video", Quota: 700, Other: `{"task_id":"reserved"}`},
 		{UserId: 11, CreatedAt: at, Type: LogTypeConsume, ModelName: "ordinary", Quota: 25},
 		{UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "orphan", Quota: 77, Other: `{"is_task":true}`},
 	}).Error)
@@ -906,14 +912,15 @@ func TestOrganizationInvoiceUnknownTaskIsVisibleAndNeverBilledAsReservation(t *t
 	assert.Equal(t, "incomplete", invoice.ExpenseCoverage.Status)
 	assert.EqualValues(t, 1, invoice.ExpenseCoverage.UnknownRows)
 	assert.EqualValues(t, 77, invoice.ExpenseCoverage.UnknownQuota)
-	assert.GreaterOrEqual(t, invoice.ExpenseCoverage.PendingTasks, int64(1))
+	assert.EqualValues(t, 4, invoice.ExpenseCoverage.PendingTasks)
+	assert.Zero(t, invoice.PendingSettlementCount)
 	assert.NotEmpty(t, invoice.WalletWarning, "a broken historical opening must remain visible without suppressing known consumption")
 }
 
 func TestOrganizationInvoiceEmptyRefundCacheDetectsLateCrossPeriodRefund(t *testing.T) {
 	setupOrganizationTestState(t)
 	org := createOrganizationBillingTestFixture(t)
-	period, err := NewOrganizationInvoicePeriod("2026-09-01", "2026-09-04", time.Now())
+	period, err := NewOrganizationInvoicePeriod("2026-09-02", "2026-09-02", time.Now())
 	require.NoError(t, err)
 	prior := beijingInvoiceTimestamp(t, "2026-08-31 23:00:00")
 	refundAt := beijingInvoiceTimestamp(t, "2026-09-02 12:00:00")
@@ -922,7 +929,9 @@ func TestOrganizationInvoiceEmptyRefundCacheDetectsLateCrossPeriodRefund(t *test
 			Other: `{"base_quota":100,"personal_ratio":0.75,"pricing_version":2,"pricing_source":"organization"}`},
 		{Id: 102, UserId: 10, CreatedAt: refundAt, Type: LogTypeConsume, Quota: 50},
 	}).Error)
-	ctx, err := prepareOrganizationInvoiceSources(t.Context(), org, period)
+	owner, _, err := RegisterOrganizationInvoiceSummary(org, period, false, common.GetTimestamp())
+	require.NoError(t, err)
+	ctx, err := prepareOrganizationInvoiceSources(t.Context(), org, period, owner)
 	require.NoError(t, err)
 	source := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource)
 	require.EqualValues(t, 102, source.logId)
@@ -947,7 +956,7 @@ func TestOrganizationInvoiceEmptyRefundCacheDetectsLateCrossPeriodRefund(t *test
 	require.NoError(t, err)
 	refund := &Log{Id: 101, UserId: 10, CreatedAt: refundAt, Type: LogTypeRefund, Quota: -25, RequestId: "earlier-charge", Other: string(payload)}
 	require.NoError(t, LOG_DB.Create(refund).Error)
-	require.NoError(t, acknowledgeOrganizationInvoiceLog(refund))
+	require.NoError(t, RefreshOrganizationInvoiceChanges(t.Context(), org, time.Now()))
 	var late OrganizationInvoiceDiscounts
 	require.NoError(t, buildOrganizationInvoiceRefundEvidenceCached(ctx, org, period, scopes, ids, source, &late))
 	assert.True(t, late.RefundsAvailable)
@@ -958,7 +967,7 @@ func TestOrganizationInvoiceEmptyRefundCacheDetectsLateCrossPeriodRefund(t *test
 	assert.EqualValues(t, 1, source.metrics.RefundEmptyCacheHits)
 }
 
-func testPostgresOrganizationInvoicePrefixCrossesEmptyIDPages(t *testing.T) {
+func TestOrganizationInvoiceSparsePrefix(t *testing.T) {
 	setupOrganizationTestState(t)
 	org := createOrganizationBillingTestFixture(t)
 	at := beijingInvoiceTimestamp(t, "2026-09-02 12:00:00")
@@ -966,8 +975,16 @@ func testPostgresOrganizationInvoicePrefixCrossesEmptyIDPages(t *testing.T) {
 	require.NoError(t, err)
 	row := Log{Id: 900001, UserId: 10, CreatedAt: at, Type: LogTypeConsume, ModelName: "task", Quota: 30,
 		Other: `{"task_id":"after-empty-prefix-pages","is_task":true}`}
-	require.NoError(t, LOG_DB.Create(&row).Error)
-	through := int64(row.Id)
+	// A resumed scan must skip the large gaps on both sides of this member's
+	// only matching task, even when other users widen the date's ID range.
+	through := int64(21000000)
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{Id: 10, UserId: 11, CreatedAt: at, Type: LogTypeConsume},
+		row,
+		{Id: 900002, UserId: 10, CreatedAt: at + 86400, Type: LogTypeConsume, Other: `{"is_task":true}`},
+		{Id: 1500000, UserId: 11, CreatedAt: at, Type: LogTypeConsume},
+		{Id: int(through), UserId: 10, CreatedAt: at + 86400, Type: LogTypeConsume},
+	}).Error)
 	cursor := OrganizationInvoiceSourceCursor{
 		OrganizationId: org, UserId: 10, Version: OrganizationInvoiceSummaryCalculationVersion,
 		FromAt: period.StartTimestamp, LogId: through, PrefixUntil: period.EndTimestamp + 1,
@@ -976,9 +993,12 @@ func testPostgresOrganizationInvoicePrefixCrossesEmptyIDPages(t *testing.T) {
 	require.NoError(t, DB.Create(&cursor).Error)
 	source := &organizationInvoiceSource{headLogId: through, logId: through}
 	ctx := context.WithValue(t.Context(), organizationInvoiceSourceContextKey{}, source)
-	require.NoError(t, prepareOrganizationInvoiceMemberLogEvidence(ctx, source, org, 10))
+	ctx = WithOrganizationStatsRetry(ctx, OrganizationStatsRetryState{StatsRetryRevision: 1, StatsNoProgress: 3}, 1)
+	ctx, progress := WithOrganizationStatsProgress(ctx)
+	require.NoError(t, prepareOrganizationInvoiceLogEvidence(ctx, source, org, []int{10}))
+	assert.EqualValues(t, 1, progress.Units(), "a sparse historical page should finish without scanning the later month")
 	var associated []organizationInvoiceExpenseLog
-	require.NoError(t, forEachOrganizationInvoiceTaskAssociation(ctx, org, period, at+1, func(rows []organizationInvoiceExpenseLog) error {
+	require.NoError(t, forEachOrganizationInvoiceTaskAssociation(ctx, org, []int{10}, organizationInvoiceTimeSlice{period.StartTimestamp, at + 2}, func(rows []organizationInvoiceExpenseLog) error {
 		associated = append(associated, rows...)
 		return nil
 	}))
@@ -1023,7 +1043,7 @@ func testPostgresOrganizationInvoiceSharesPrefixBounds(t *testing.T) {
 	period, err := NewOrganizationInvoicePeriod("2026-09-02", "2026-09-02", time.Now())
 	require.NoError(t, err)
 	var associated []organizationInvoiceExpenseLog
-	require.NoError(t, forEachOrganizationInvoiceTaskAssociation(t.Context(), org, period, at+1, func(rows []organizationInvoiceExpenseLog) error {
+	require.NoError(t, forEachOrganizationInvoiceTaskAssociation(t.Context(), org, []int{10, 11}, organizationInvoiceTimeSlice{period.StartTimestamp, at + 2}, func(rows []organizationInvoiceExpenseLog) error {
 		associated = append(associated, rows...)
 		return nil
 	}))
@@ -1207,9 +1227,14 @@ func TestOrganizationInvoiceReusesBothSourceDaysAcrossSnapshots(t *testing.T) {
 	require.NoError(t, DB.First(&stored, s.Id).Error)
 	var metrics OrganizationInvoiceCoverageMetrics
 	require.NoError(t, common.UnmarshalJsonStr(stored.Metrics, &metrics))
-	assert.EqualValues(t, 1, metrics.DiscountDayCacheHits, "the first day was checked and had no matching evidence")
-	assert.EqualValues(t, 3, metrics.DiscountDaysScanned)
-	assert.EqualValues(t, 1, metrics.DiscountScanRanges, "three consecutive misses share one log range")
+	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+		assert.Zero(t, metrics.DiscountDayCacheHits)
+		assert.EqualValues(t, 2, metrics.DiscountDaysScanned, "usage proves days one and three contain no discount candidates")
+	} else {
+		assert.EqualValues(t, 1, metrics.DiscountDayCacheHits, "the first day was checked and had no matching evidence")
+		assert.EqualValues(t, 3, metrics.DiscountDaysScanned)
+	}
+	assert.EqualValues(t, 1, metrics.DiscountScanRanges)
 	assert.EqualValues(t, 1, metrics.UsageDayCacheHits)
 	assert.EqualValues(t, 3, metrics.UsageDaysComputed)
 	assert.EqualValues(t, 1, metrics.WalletDayCacheHits)
@@ -1232,7 +1257,11 @@ func TestOrganizationInvoiceReusesBothSourceDaysAcrossSnapshots(t *testing.T) {
 	require.NoError(t, RunOrganizationInvoiceMonthlyBuild(t.Context(), &OrganizationInvoiceBuildItem{Summary: *current, Period: second}))
 	require.NoError(t, DB.First(&stored, s.Id).Error)
 	require.NoError(t, common.UnmarshalJsonStr(stored.Metrics, &metrics))
-	assert.EqualValues(t, 4, metrics.DiscountDayCacheHits)
+	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+		assert.EqualValues(t, 2, metrics.DiscountDayCacheHits, "only days with candidates need a separate discount cache")
+	} else {
+		assert.EqualValues(t, 4, metrics.DiscountDayCacheHits)
+	}
 	assert.Zero(t, metrics.DiscountDaysScanned)
 	assert.Zero(t, metrics.DiscountScanRanges)
 	cached, err := DecodeOrganizationInvoiceSummary(stored)
@@ -1460,14 +1489,13 @@ func TestOrganizationInvoiceCurrentDayPendingDeliveryConverges(t *testing.T) {
 	setupOrganizationTestState(t)
 	org := createOrganizationBillingTestFixture(t)
 	now := time.Now().In(organizationInvoiceLocation)
-	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, organizationInvoiceLocation)
 	configureOrganizationInvoiceTestZeroBaseline(t, org, now.Year()*100+int(now.Month()), 10, 11)
 	at := now.Unix()
 	params := RecordTaskBillingLogParams{UserId: 10, OperationId: "intraday-pending", CreatedAt: at, LogType: LogTypeConsume, Quota: 75, ModelName: "ordinary"}
 	payload, err := common.Marshal(params)
 	require.NoError(t, err)
 	require.NoError(t, DB.Create(&TaskSettlementJournal{RequestId: params.OperationId, UserId: 10, Operation: TaskSettlementOperationSettle, Applied: true, LogPayload: string(payload), CreatedAt: at}).Error)
-	period, err := NewOrganizationInvoicePeriod(start.Format("2006-01-02"), start.AddDate(0, 1, -1).Format("2006-01-02"), now)
+	period, err := NewOrganizationInvoicePeriod(now.Format(time.DateOnly), now.Format(time.DateOnly), now)
 	require.NoError(t, err)
 	summary, _, err := RegisterOrganizationInvoiceSummary(org, period, false, at)
 	require.NoError(t, err)
@@ -1477,18 +1505,25 @@ func TestOrganizationInvoiceCurrentDayPendingDeliveryConverges(t *testing.T) {
 	invoice, err := DecodeOrganizationInvoiceSummary(*stored)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, invoice.ExpenseCoverage.PendingSourceRows)
-	// Recovery must notify a covered snapshot even if the log database is still
-	// unavailable; the durable intent is already visible outside its transaction.
-	require.NoError(t, InvalidateOrganizationInvoicePendingLog(&TaskSettlementJournal{LogPayload: string(payload)}))
-	summary, _, err = RegisterOrganizationInvoiceSummary(org, period, false, at)
-	require.NoError(t, err)
-	require.NoError(t, RunOrganizationInvoiceMonthlyBuild(context.Background(), &OrganizationInvoiceBuildItem{Summary: summary, Period: period}))
-	// This is the same delivery entry used by billing_recovery, on the same day.
+	// Recovery writes its durable log without waiting on any invoice tables.
 	require.NoError(t, RecordTaskBillingLog(params))
 	stored, err = LookupOrganizationInvoiceSummary(org, period, false)
 	require.NoError(t, err)
+	assert.Equal(t, OrganizationInvoiceSummaryStatusReady, stored.Status)
+	require.NoError(t, RefreshOrganizationInvoiceChanges(t.Context(), org, now))
+	stored, err = LookupOrganizationInvoiceSummary(org, period, false)
+	require.NoError(t, err)
 	assert.Equal(t, OrganizationInvoiceSummaryStatusInvalidated, stored.Status)
+	summary, _, err = RegisterOrganizationInvoiceSummary(org, period, false, at)
+	require.NoError(t, err)
+	require.NoError(t, RunOrganizationInvoiceMonthlyBuild(context.Background(), &OrganizationInvoiceBuildItem{Summary: summary, Period: period}))
+	// A crash after log commit can leave an unacknowledged journal. Its
+	// eventual cleanup must repair coverage without another log insertion.
 	require.NoError(t, DB.Where("request_id = ?", params.OperationId).Delete(&TaskSettlementJournal{}).Error)
+	require.NoError(t, RefreshOrganizationInvoiceChanges(t.Context(), org, now.Add(time.Minute)))
+	stored, err = LookupOrganizationInvoiceSummary(org, period, false)
+	require.NoError(t, err)
+	require.Equal(t, OrganizationInvoiceSummaryStatusInvalidated, stored.Status)
 	summary, _, err = RegisterOrganizationInvoiceSummary(org, period, false, at)
 	require.NoError(t, err)
 	require.NoError(t, RunOrganizationInvoiceMonthlyBuild(context.Background(), &OrganizationInvoiceBuildItem{Summary: summary, Period: period}))
@@ -1502,15 +1537,13 @@ func TestOrganizationInvoiceCurrentDayPendingDeliveryConverges(t *testing.T) {
 	assert.Equal(t, at, invoice.SourceAsOf)
 	// A new request after this cutoff does not invalidate this cached range.
 	require.NoError(t, RecordTaskBillingLog(RecordTaskBillingLogParams{UserId: 10, CreatedAt: at + 1, LogType: LogTypeConsume, Quota: 5, ModelName: "ordinary"}))
+	require.NoError(t, RefreshOrganizationInvoiceChanges(t.Context(), org, now.Add(time.Minute)))
 	stored, err = LookupOrganizationInvoiceSummary(org, period, false)
 	require.NoError(t, err)
 	assert.Equal(t, OrganizationInvoiceSummaryStatusReady, stored.Status)
-	// A later snapshot's source scan must also respect the earlier exact cutoff.
-	later, err := NewOrganizationInvoicePeriod(now.Format("2006-01-02"), now.Format("2006-01-02"), now)
+	// A later source scan must also respect the earlier exact cutoff.
+	_, err = prepareOrganizationInvoiceSources(t.Context(), org, period)
 	require.NoError(t, err)
-	next, _, err := RegisterOrganizationInvoiceSummary(org, later, false, at+1)
-	require.NoError(t, err)
-	require.NoError(t, RunOrganizationInvoiceMonthlyBuild(context.Background(), &OrganizationInvoiceBuildItem{Summary: next, Period: later}))
 	stored, err = LookupOrganizationInvoiceSummary(org, period, true)
 	require.NoError(t, err)
 	assert.Equal(t, OrganizationInvoiceSummaryStatusReady, stored.Status)
@@ -1561,10 +1594,12 @@ func TestOrganizationInvoiceLateLowerIDRepairsSourcePartition(t *testing.T) {
 	} else {
 		require.NoError(t, pending.Commit().Error)
 	}
-	// A retry finding an existing log must acknowledge it instead of returning early.
-	found, err := acknowledgeExistingOrganizationInvoiceLog(operation)
+	// The billing retry deduplicates. The worker independently discovers the
+	// lower ID even though the log head has not moved.
+	found, err := acknowledgeExistingBillingLog(operation)
 	require.NoError(t, err)
 	require.True(t, found)
+	require.NoError(t, RefreshOrganizationInvoiceChanges(t.Context(), org, time.Now()))
 	item, err := ClaimNextOrganizationInvoiceBuild(t.Context(), 0)
 	require.NoError(t, err)
 	require.NotNil(t, item)
@@ -1592,6 +1627,38 @@ func TestOrganizationInvoiceLateLowerIDRepairsSourcePartition(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 17, invoice.GrossTotalQuota)
 	assert.EqualValues(t, 1, invoice.ExpenseCoverage.TaskRows)
+}
+
+func TestOrganizationInvoiceTaskReceiptChangeWithoutLog(t *testing.T) {
+	setupOrganizationTestState(t)
+	org := createOrganizationBillingTestFixture(t)
+	at := beijingInvoiceTimestamp(t, "2026-09-01 12:00:00")
+	final := int64(10)
+	task := Task{UserId: 10, TaskID: "confirmation", CreatedAt: at, Status: TaskStatusSuccess, TaskInvoiceExpense: TaskInvoiceExpense{InvoiceOriginAt: at, InvoiceExpenseQuota: &final, InvoiceExpenseConfirmedAt: at, InvoiceExpenseSource: "confirmation"}}
+	require.NoError(t, DB.Create(&task).Error)
+	period, err := NewOrganizationInvoicePeriod("2026-09-01", "2026-09-01", time.Now())
+	require.NoError(t, err)
+	summary, _, err := RegisterOrganizationInvoiceSummary(org, period, false, common.GetTimestamp())
+	require.NoError(t, err)
+	_, err = prepareOrganizationInvoiceSources(t.Context(), org, period, summary)
+	require.NoError(t, err)
+	next := OrganizationInvoicePeriodSummary{OrganizationId: org, CalculationVersion: OrganizationInvoiceSummaryCalculationVersion, PeriodStart: period.StartTimestamp + billingDaySeconds, PeriodEnd: period.EndTimestamp + billingDaySeconds, Status: OrganizationInvoiceSummaryStatusReady, Payload: []byte("unchanged")}
+	require.NoError(t, DB.Create(&next).Error)
+	require.NoError(t, RefreshOrganizationInvoiceChanges(t.Context(), org, time.Now()))
+	before, err := LookupOrganizationInvoiceSummary(org, period, false)
+	require.NoError(t, err)
+	assert.Equal(t, OrganizationInvoiceSummaryStatusBuilding, before.Status)
+	// Applying a previously confirmed amount creates neither a new task ID
+	// nor a later confirmation timestamp. It must still fence the old worker.
+	require.NoError(t, DB.Model(&task).Update("invoice_expense_applied", true).Error)
+	require.NoError(t, RefreshOrganizationInvoiceChanges(t.Context(), org, time.Now()))
+	after, err := LookupOrganizationInvoiceSummary(org, period, false)
+	require.NoError(t, err)
+	assert.Equal(t, OrganizationInvoiceSummaryStatusInvalidated, after.Status)
+	var following OrganizationInvoicePeriodSummary
+	require.NoError(t, DB.First(&following, next.Id).Error)
+	assert.Equal(t, OrganizationInvoiceSummaryStatusReady, following.Status)
+	assert.Equal(t, "unchanged", string(following.Payload))
 }
 
 func TestOrganizationInvoiceFrozenBuildResumesAfterNewerSnapshot(t *testing.T) {
@@ -1624,7 +1691,9 @@ func TestOrganizationInvoiceFrozenBuildResumesAfterNewerSnapshot(t *testing.T) {
 }
 
 func TestOrganizationInvoiceLegacyRecalcReclaimsEvidence(t *testing.T) {
-	organizationId, period := organizationInvoiceShardTestFixture(t)
+	organizationId, _ := organizationInvoiceShardTestFixture(t)
+	period, err := NewOrganizationInvoicePeriod("2026-08-05", "2026-08-05", time.Now())
+	require.NoError(t, err)
 	now := common.GetTimestamp()
 	oldHighWatermark := int64(1)
 	old := OrganizationInvoicePeriodSummary{
@@ -1658,7 +1727,7 @@ func TestOrganizationInvoiceLegacyRecalcReclaimsEvidence(t *testing.T) {
 	require.NotNil(t, ready)
 	invoice, err := DecodeOrganizationInvoiceSummary(*ready)
 	require.NoError(t, err)
-	assert.Equal(t, int64(226), invoice.GrossTotalQuota)
+	assert.Equal(t, int64(100), invoice.GrossTotalQuota)
 	assert.Empty(t, ready.RuleRecalcPayload)
 	require.NoError(t, InvalidateOrganizationInvoicePeriods(organizationId, []OrganizationInvoicePeriod{period}))
 	require.NoError(t, DB.First(&archived, old.Id).Error)
@@ -1683,8 +1752,8 @@ func TestOrganizationInvoiceLegacyRecalcReclaimsEvidence(t *testing.T) {
 	require.NoError(t, err)
 	combined, err := CombineOrganizationInvoiceSummaries(crossMonth, []*OrganizationInvoice{previous, invoice})
 	require.NoError(t, err)
-	assert.Equal(t, int64(40000226), combined.GrossTotalQuota)
-	assert.Equal(t, organizationInvoiceAmountString(40000226), combined.GrossTotalAmountUSD)
+	assert.Equal(t, int64(40000100), combined.GrossTotalQuota)
+	assert.Equal(t, organizationInvoiceAmountString(40000100), combined.GrossTotalAmountUSD)
 	var accountTotal, categoryTotal, modelTotal int64
 	for _, row := range combined.Accounts {
 		accountTotal += row.GrossQuota
@@ -1707,7 +1776,7 @@ func TestOrganizationInvoiceLegacyRecalcReclaimsEvidence(t *testing.T) {
 func TestOrganizationInvoiceClaimAdoptsRequestRearmedGeneration(t *testing.T) {
 	setupOrganizationTestState(t)
 	require.NoError(t, EnsureOrganizationInvoiceSummaryTables())
-	row := OrganizationInvoicePeriodSummary{OrganizationId: 7018, PeriodStart: 1000, PeriodEnd: 2000, SourceAsOf: 2000, CalculationVersion: OrganizationInvoiceSummaryCalculationVersion, Revision: 1, Status: OrganizationInvoiceSummaryStatusInvalidated}
+	row := OrganizationInvoicePeriodSummary{OrganizationId: 7018, PeriodStart: 1000, PeriodEnd: 87399, SourceAsOf: 87399, CalculationVersion: OrganizationInvoiceSummaryCalculationVersion, Revision: 1, Status: OrganizationInvoiceSummaryStatusInvalidated}
 	require.NoError(t, DB.Create(&row).Error)
 	raced := false
 	const callback = "invoice_request_rearm_race"
@@ -1881,9 +1950,12 @@ func TestOrganizationInvoiceWalletBudgetResumesSplitWithoutPublishingPartialFund
 	assert.Equal(t, map[int]int64{10: -80, 11: 0}, balances, "count wallet charges and refunds once, excluding subscription consumption")
 
 	reuseCtx, progress := WithOrganizationStatsProgress(ctx)
-	repeated, err := GetOrganizationInvoiceWithAggregates(reuseCtx, org, period, nil, nil)
+	reuseMetrics := &OrganizationInvoiceCoverageMetrics{}
+	repeated, err := GetOrganizationInvoiceWithAggregates(reuseCtx, org, period, nil, reuseMetrics)
 	require.NoError(t, err)
 	require.NotNil(t, repeated)
+	assert.Equal(t, invoice.Accounts, repeated.Accounts)
+	assert.EqualValues(t, 1, reuseMetrics.WalletDayCacheHits, "a finished day should not reopen both halves")
 	assert.Zero(t, progress.Units(), "re-saving identical split parents must not defeat zero-progress backoff")
 
 	nextDay, err := NewOrganizationInvoicePeriod("2026-08-02", "2026-08-02", time.Now())
@@ -1954,7 +2026,7 @@ func TestOrganizationInvoiceRecalculationPreservesCachesAndDeduplicates(t *testi
 	require.ErrorIs(t, RecalculateOrganizationInvoicePeriods(ctx, org, periods, token), ErrOrganizationInvoicePaused)
 	t.Setenv("ORGANIZATION_INVOICE_PAUSED", "false")
 	// A token from another scope must never authorize this generation.
-	require.NoError(t, RecalculateOrganizationInvoicePeriods(ctx, org+1, periods, token))
+	require.ErrorIs(t, RecalculateOrganizationInvoicePeriods(ctx, org+1, periods, token), ErrOrganizationInvoiceBuildSuperseded)
 	pool, err := DB.DB()
 	require.NoError(t, err)
 	previousMax := pool.Stats().MaxOpenConnections
@@ -1975,11 +2047,17 @@ func TestOrganizationInvoiceRecalculationPreservesCachesAndDeduplicates(t *testi
 	close(start)
 	submissions.Wait()
 	close(failures)
+	accepted := 0
 	for err := range failures {
-		require.NoError(t, err)
+		if err == nil {
+			accepted++
+		} else {
+			require.ErrorIs(t, err, ErrOrganizationInvoiceBuildSuperseded)
+		}
 	}
+	require.Equal(t, 1, accepted)
 	for range 3 {
-		require.NoError(t, RecalculateOrganizationInvoicePeriods(ctx, org, periods, token))
+		require.ErrorIs(t, RecalculateOrganizationInvoicePeriods(ctx, org, periods, token), ErrOrganizationInvoiceBuildSuperseded)
 	}
 	building, err := LookupOrganizationInvoiceSummary(org, period, true)
 	require.NoError(t, err)
@@ -1991,8 +2069,8 @@ func TestOrganizationInvoiceRecalculationPreservesCachesAndDeduplicates(t *testi
 	require.NoError(t, RecalculateOrganizationInvoicePeriods(ctx, org, periods, buildingToken))
 	// A retried POST remains a no-op even after its replacement publishes.
 	require.NoError(t, DB.Model(building).Update("status", OrganizationInvoiceSummaryStatusReady).Error)
-	require.NoError(t, RecalculateOrganizationInvoicePeriods(ctx, org, periods, token))
-	require.NoError(t, RecalculateOrganizationInvoicePeriods(ctx, org, periods, buildingToken))
+	require.ErrorIs(t, RecalculateOrganizationInvoicePeriods(ctx, org, periods, token), ErrOrganizationInvoiceBuildSuperseded)
+	require.ErrorIs(t, RecalculateOrganizationInvoicePeriods(ctx, org, periods, buildingToken), ErrOrganizationInvoiceBuildSuperseded)
 	ready, err := LookupOrganizationInvoiceSummary(org, period, true)
 	require.NoError(t, err)
 	assert.Equal(t, 2, ready.Revision)
@@ -2044,7 +2122,10 @@ func TestOrganizationInvoiceFundingBatchAndClassifications(t *testing.T) {
 	before, err := organizationInvoiceWalletSourceHash(batch, scopes, days[1])
 	require.NoError(t, err)
 	require.NoError(t, DB.Model(&TopUp{}).Where("id = ?", topup.Id).Update("credited_quota", 600).Error)
-	require.ErrorIs(t, validateOrganizationInvoiceFunding(proofCtx), ErrOrganizationInvoiceBuildSuperseded)
+	evidence, err := encodeOrganizationInvoiceFundingEvidence(proofCtx)
+	require.NoError(t, err)
+	_, err = verifyOrganizationInvoiceFundingEvidence(DB, evidence)
+	require.ErrorIs(t, err, ErrOrganizationInvoiceBuildSuperseded)
 	fresh, err := withOrganizationInvoiceFundingBatch(context.Background(), scopes, days)
 	require.NoError(t, err)
 	after, err := organizationInvoiceWalletSourceHash(fresh, scopes, days[1])
@@ -2129,19 +2210,23 @@ func TestOrganizationInvoiceFundingBatchAndClassifications(t *testing.T) {
 
 func TestOrganizationInvoiceEarlierRangePreservesSuffix(t *testing.T) {
 	org, period := organizationInvoiceShardTestFixture(t)
+	t.Setenv("ORGANIZATION_INVOICE_READ_BATCH_SIZE", "2")
 	late := period
 	late.StartTimestamp += 15 * 86400
 	late.StartDate = "2026-08-16"
+	// One entire physical page has no in-range rows. A late, higher-ID
+	// refund belongs to the earlier period and must still be found once.
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{Id: 100, UserId: 10, CreatedAt: late.StartTimestamp, Type: LogTypeConsume},
+		{Id: 101, UserId: 10, CreatedAt: late.StartTimestamp + 1, Type: LogTypeConsume},
+		{Id: 102, UserId: 10, CreatedAt: late.StartTimestamp - 1, Type: LogTypeRefund, Other: `{"task_id":"prefix-refund"}`},
+		{Id: 103, UserId: 10, CreatedAt: late.StartTimestamp - 1, Type: LogTypeConsume, TokenName: "Model test", Content: "Model test", Other: `{"is_task":true}`},
+	}).Error)
+	// Include task evidence on each side of the new boundary.
+	require.NoError(t, LOG_DB.Model(&Log{}).Where("id IN ?", []int{1, 2}).Update("other", `{"is_task":true}`).Error)
 	_, err := prepareOrganizationInvoiceSources(context.Background(), org, late)
 	require.NoError(t, err)
 	var before []OrganizationInvoiceDayCache
-	require.NoError(t, DB.Where("organization_id = ? AND scope_hash LIKE ?", org, organizationInvoiceTaskAssociationScope+":%").Find(&before).Error)
-	// Include task evidence on each side of the new boundary.
-	require.NoError(t, LOG_DB.Model(&Log{}).Where("id IN ?", []int{1, 2}).Update("other", `{"is_task":true}`).Error)
-	// An explicit delivery repairs the changed source before the experiment.
-	require.NoError(t, acknowledgeOrganizationInvoiceLog(&Log{Id: 1, UserId: 10, CreatedAt: period.StartTimestamp + 4*86400, Type: LogTypeConsume, Other: `{"is_task":true}`}))
-	_, err = prepareOrganizationInvoiceSources(context.Background(), org, late)
-	require.NoError(t, err)
 	require.NoError(t, DB.Where("organization_id = ? AND scope_hash LIKE ?", org, organizationInvoiceTaskAssociationScope+":%").Find(&before).Error)
 	require.NotEmpty(t, before)
 	ctx, err := prepareOrganizationInvoiceSources(context.Background(), org, period)
@@ -2152,17 +2237,19 @@ func TestOrganizationInvoiceEarlierRangePreservesSuffix(t *testing.T) {
 		assert.Equal(t, old.TaskEvidence, current.TaskEvidence)
 	}
 	var ids []int
-	require.NoError(t, forEachOrganizationInvoiceTaskAssociation(ctx, org, period, time.Now().Unix(), func(rows []organizationInvoiceExpenseLog) error {
+	require.NoError(t, forEachOrganizationInvoiceTaskAssociation(ctx, org, []int{10}, organizationInvoiceTimeSlice{period.StartTimestamp, period.EndTimestamp + 1}, func(rows []organizationInvoiceExpenseLog) error {
 		for _, row := range rows {
 			ids = append(ids, row.Id)
 		}
 		return nil
 	}))
-	assert.ElementsMatch(t, []int{1, 2}, ids, "prefix and suffix are disjoint and complete")
+	assert.ElementsMatch(t, []int{1, 2, 102}, ids, "prefix and suffix are disjoint and complete without diagnostics")
 }
 
 func TestOrganizationInvoiceTargetRetryAndMigrationGuard(t *testing.T) {
 	org, period := organizationInvoiceShardTestFixture(t)
+	period.EndTimestamp = period.StartTimestamp + billingDaySeconds - 1
+	period.EndDate = period.StartDate
 	summary, _, err := RegisterOrganizationInvoiceSummary(org, period, false, common.GetTimestamp())
 	require.NoError(t, err)
 	for attempt := range 8 {
@@ -2201,21 +2288,106 @@ func TestOrganizationInvoiceTargetRetryAndMigrationGuard(t *testing.T) {
 	assert.False(t, LOG_DB.Migrator().HasIndex(&Log{}, "idx_created_at_id"), "preflight must remain read-only")
 }
 
-func TestOrganizationInvoicePartialOpeningUsesExactPrefix(t *testing.T) {
+func TestOrganizationInvoiceDailyOpeningRequiresPublishedPreviousDay(t *testing.T) {
 	org, period := organizationInvoiceShardTestFixture(t)
-	require.NoError(t, DB.Create(&OrganizationInvoiceBaseline{OrganizationId: org, StartMonth: 202608}).Error)
-	require.NoError(t, DB.Create(&OrganizationInvoiceAccountBaseline{OrganizationId: org, UserId: 10, OpeningQuota: 1000}).Error)
-	period.StartTimestamp += 10 * 86400
+	configureOrganizationInvoiceTestZeroBaseline(t, org, 202608, 10)
+	period.StartTimestamp += 10 * billingDaySeconds
 	period.StartDate = "2026-08-11"
 	scopes, err := getOrganizationInvoiceAccountScopes(org, period)
 	require.NoError(t, err)
-	ctx, err := prepareOrganizationInvoiceSources(context.Background(), org, period)
+	_, known, err := organizationInvoiceDailyOpening(t.Context(), org, scopes, period)
 	require.NoError(t, err)
-	opening, complete, err := organizationInvoiceOpeningWithPrefix(ctx, org, scopes, period)
+	assert.False(t, known[10], "missing prior day cannot trigger a prefix replay")
+	prior := OrganizationInvoicePeriodSummary{OrganizationId: org, PeriodStart: period.StartTimestamp - billingDaySeconds, PeriodEnd: period.StartTimestamp - 1, CalculationVersion: OrganizationInvoiceSummaryCalculationVersion, Status: OrganizationInvoiceSummaryStatusReady, Finalized: true}
+	prior.Revision = 1
+	prior.WalletBuildVersion = OrganizationInvoiceWalletBuildVersion
+	prior.WalletPayload, prior.Payload, err = splitOrganizationInvoiceDay(prior, &OrganizationInvoice{Period: OrganizationInvoicePeriod{StartTimestamp: prior.PeriodStart, EndTimestamp: prior.PeriodEnd}, GenerationStatus: "ready", SourceAsOf: prior.PeriodEnd, CategoryRows: []OrganizationInvoiceCategoryRow{}, ModelRows: []OrganizationInvoiceModelRow{}, Accounts: []OrganizationInvoiceAccount{{UserId: 10, Financials: OrganizationInvoiceAccountFinancials{SourceFactsComplete: true, ReconciliationStatus: "derived", ClosingBalanceAmountUSD: "0.00182", Flow: &organizationInvoiceWalletFlow{Complete: true}, walletBalances: &organizationInvoiceWalletBalances{Closing: 910}}}}})
 	require.NoError(t, err)
-	assert.True(t, complete[10])
-	assert.EqualValues(t, 910, opening[10], "1000 - 100 consume + 10 refund; target day excluded")
-	assert.False(t, complete[11], "a missing baseline must not be replaced with zero")
+	require.NoError(t, DB.Create(&prior).Error)
+	opening, known, err := organizationInvoiceDailyOpening(t.Context(), org, scopes, period)
+	require.NoError(t, err)
+	assert.True(t, known[10])
+	assert.EqualValues(t, 910, opening[10])
+	assert.False(t, known[11])
+	period.EndTimestamp = period.StartTimestamp + billingDaySeconds - 1
+	period.EndDate = period.StartDate
+	next, _, err := RegisterOrganizationInvoiceSummary(org, period, false, common.GetTimestamp())
+	require.NoError(t, err)
+	next.WalletDependencyPending = true
+	inv := &OrganizationInvoice{Period: period, CoveragePeriod: period, SourceAsOf: period.EndTimestamp, Revision: next.Revision, GenerationStatus: "ready", ExpenseCoverage: OrganizationInvoiceExpenseCoverage{Status: "complete"}, Accounts: []OrganizationInvoiceAccount{{UserId: 10, Financials: OrganizationInvoiceAccountFinancials{NetDeltaQuota: -7, SourceFactsComplete: true, ReconciliationStatus: "incomplete", Flow: &organizationInvoiceWalletFlow{Complete: true, Consume: 7}, walletBalances: &organizationInvoiceWalletBalances{}}}}, CategoryRows: []OrganizationInvoiceCategoryRow{}, ModelRows: []OrganizationInvoiceModelRow{}}
+	require.NoError(t, CompleteOrganizationInvoiceSummaryWithMetrics(next, inv, ""))
+	require.NoError(t, refreshOrganizationInvoiceWalletDependents(DB, prior))
+	item, err := ClaimNextOrganizationInvoiceBuild(t.Context(), 0)
+	require.NoError(t, err)
+	require.NotNil(t, item)
+	require.NoError(t, RunOrganizationInvoiceMonthlyBuild(t.Context(), item))
+	stored, err := LookupOrganizationInvoiceSummary(org, period, true)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	published, err := PublishedOrganizationInvoiceDay(*stored, InvoiceFull)
+	require.NoError(t, err)
+	require.NotNil(t, published)
+	require.Len(t, published.Accounts, 1)
+	assert.Equal(t, organizationInvoiceAmountString(903), published.Accounts[0].Financials.ClosingBalanceAmountUSD)
+	assert.Zero(t, published.GrossTotalQuota, "wallet movement must not be added to consumption")
+}
+
+func TestOrganizationInvoiceSplitPublicationUpgrade(t *testing.T) {
+	org, month := organizationInvoiceShardTestFixture(t)
+	days, err := OrganizationInvoiceDays(month)
+	require.NoError(t, err)
+	day := days[0]
+	cell := []OrganizationInvoiceAccountAmount{{UserId: 10, GrossQuota: 123}, {UserId: 11, GrossQuota: 0}}
+	old := OrganizationInvoice{GenerationStatus: "ready", Period: day, SourceAsOf: day.EndTimestamp, Revision: 7, GrossTotalQuota: 123,
+		Accounts:     []OrganizationInvoiceAccount{{UserId: 10, GrossQuota: 123}, {UserId: 11}},
+		CategoryRows: []OrganizationInvoiceCategoryRow{{CategoryKey: "gpt", Models: []string{"gpt-4o"}, GrossQuota: 123, AccountAmounts: cell}},
+		ModelRows:    []OrganizationInvoiceModelRow{{CategoryKey: "gpt", ModelName: "gpt-4o", GrossQuota: 123, AccountAmounts: cell}},
+		Discounts:    &OrganizationInvoiceDiscounts{Status: "complete", RawRows: 1, Rows: []OrganizationInvoiceDiscountRow{{UserID: 10, Model: "gpt-4o", Base: 127, Charged: 123, Records: 1}}}}
+	raw, err := common.Marshal(old)
+	require.NoError(t, err)
+	row := OrganizationInvoicePeriodSummary{OrganizationId: org, PeriodStart: day.StartTimestamp, PeriodEnd: day.EndTimestamp, Revision: 7,
+		Status: OrganizationInvoiceSummaryStatusReady, CalculationVersion: OrganizationInvoiceSummaryCalculationVersion, Finalized: true, SourceAsOf: day.EndTimestamp, WalletBuildVersion: 1, Payload: raw}
+	require.NoError(t, DB.Create(&row).Error)
+	for _, expected := range []int{1, 0} {
+		count, err := MigrateOrganizationInvoiceDays(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, expected, count)
+	}
+	var version string
+	for _, view := range []OrganizationInvoiceView{InvoiceOverview, InvoiceFull} {
+		rows, token, err := ReadOrganizationInvoiceDays(t.Context(), org, month, days, view)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		current := rows[0]
+		assert.Equal(t, row.Id, current.Id)
+		assert.Equal(t, row.Revision, current.Revision)
+		got, err := PublishedOrganizationInvoiceDay(current, view)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, old.GrossTotalQuota, got.GrossTotalQuota)
+		if view == InvoiceOverview {
+			version = token
+			assert.True(t, got.OverviewOnly)
+			assert.Empty(t, got.ModelRows[0].AccountAmounts)
+			combined, err := CombineOrganizationInvoiceSummaries(day, []*OrganizationInvoice{got})
+			require.NoError(t, err)
+			assert.Equal(t, old.Discounts.CustomerCoverage(), combined.OverviewDiscount)
+			continue
+		}
+		assert.Equal(t, version, token)
+		assert.Equal(t, cell, got.ModelRows[0].AccountAmounts)
+		assert.Equal(t, cell, got.CategoryRows[0].AccountAmounts)
+		assert.Equal(t, old.Discounts.CustomerCoverage(), got.Discounts.CustomerCoverage())
+		current.OrganizationId++
+		_, err = PublishedOrganizationInvoiceDay(current, view)
+		require.Error(t, err, "cross-organization payload")
+		current.OrganizationId = org
+		current.Payload = current.Payload[:len(current.Payload)-1]
+		_, err = PublishedOrganizationInvoiceDay(current, view)
+		require.Error(t, err, "damaged details cannot be presented as zeroes")
+		_, err = PublishedOrganizationInvoiceDay(current, InvoiceOverview)
+		require.NoError(t, err, "independent overview must not decode details")
+	}
 }
 
 // Exact affected log model from local release v1.0.0-rc.40.
@@ -2325,7 +2497,7 @@ func TestOrganizationInvoiceStartupMigrationMatrix(t *testing.T) {
 			require.NoError(t, DB.AutoMigrate(&organizationInvoicePriorPeriodSummary{}))
 			require.False(t, DB.Migrator().HasColumn(&organizationInvoicePriorPeriodSummary{}, "legacy_rule_publication"))
 			previous := organizationInvoicePriorPeriodSummary{
-				Id: 37002, OrganizationId: 10, PeriodStart: 100, PeriodEnd: 200,
+				Id: 37002, OrganizationId: 10, PeriodStart: 100, PeriodEnd: 86499,
 				CalculationVersion: OrganizationInvoiceSummaryCalculationVersion,
 				Revision:           4, Status: OrganizationInvoiceSummaryStatusBuilding,
 				RuleRecalcPayload: []byte(`{"gross_total_quota":80,"settled_total_amount_usd":"72"}`),
@@ -2516,7 +2688,9 @@ func TestOrganizationInvoiceFundingReadsAllowConcurrentSQLiteWrites(t *testing.T
 	proofs := organizationInvoiceFundingProofs{
 		{start: 1, endExclusive: 3}: {ids: []int{1}},
 	}
-	err = validateOrganizationInvoiceFunding(context.WithValue(t.Context(), organizationInvoiceFundingProofKey{}, proofs))
+	evidence, err := encodeOrganizationInvoiceFundingEvidence(context.WithValue(t.Context(), organizationInvoiceFundingProofKey{}, proofs))
+	require.NoError(t, err)
+	_, err = recheckOrganizationInvoiceFunding(t.Context(), OrganizationInvoicePeriodSummary{FundingEvidence: evidence}, time.Now())
 	require.ErrorIs(t, err, probeErr)
 	require.NoError(t, writerErr)
 	assert.NoError(t, conn.Exec("UPDATE foreground_writes SET amount = 20").Error)
@@ -2566,6 +2740,7 @@ func TestOrganizationInvoiceRebuildsClosedDayAfterLateFunding(t *testing.T) {
 	insertOrganizationTestUser(t, user, "late-funding")
 	now := time.Now()
 	day := BillingCalendarDay(now).AddDate(0, 0, -1)
+	day = day.AddDate(0, 0, 1-day.Day())
 	period, err := NewOrganizationInvoicePeriod(day.Format(time.DateOnly), day.Format(time.DateOnly), now)
 	require.NoError(t, err)
 	require.NoError(t, DB.Create(&Organization{Id: org, Name: "Late funding", CreatedAt: day.Unix()}).Error)
@@ -2607,11 +2782,10 @@ func TestOrganizationInvoiceRebuildsClosedDayAfterLateFunding(t *testing.T) {
 		_, err = userCheckinWithTransaction(fact, user, quota)
 	}
 	require.NoError(t, err)
-	_, err = issue(before, []byte("stale"))
-	require.ErrorIs(t, err, ErrOrganizationInvoiceArchiveChanged, "the stale first issue must be rejected before the background check")
-
 	summary, build, err = ScheduleOrganizationInvoicePeriod(t.Context(), org, period, now.Add(time.Minute), 0)
 	require.NoError(t, err)
+	_, err = issue(before, []byte("stale"))
+	require.ErrorIs(t, err, ErrOrganizationInvoiceArchiveChanged, "a known correction blocks the stale issue without rereading funding in the archive transaction")
 	require.True(t, build, "late funding must enqueue a replacement for the sealed period")
 	require.Greater(t, summary.Revision, ready.Revision)
 	require.NoError(t, RunOrganizationInvoiceMonthlyBuild(t.Context(), &OrganizationInvoiceBuildItem{Summary: summary, Period: period}))
@@ -2674,6 +2848,8 @@ func testOrganizationInvoiceSettlementDuringCacheCommit(t *testing.T) {
 	require.NoError(t, err)
 	owner, _, err := RegisterOrganizationInvoiceSummary(org, period, false, now.Unix())
 	require.NoError(t, err)
+	_, err = prepareOrganizationInvoiceSources(t.Context(), org, period, owner)
+	require.NoError(t, err)
 	checkpoint, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
@@ -2681,7 +2857,7 @@ func testOrganizationInvoiceSettlementDuringCacheCommit(t *testing.T) {
 	callback := DB.Callback().Create()
 	const name = "invoice_test_hold_cache_commit"
 	require.NoError(t, callback.After("gorm:create").Before("gorm:commit_or_rollback_transaction").Register(name, func(tx *gorm.DB) {
-		if tx.Statement.Table == "organization_invoice_day_caches" {
+		if tx.Statement.Table == "organization_invoice_day_caches" && tx.Statement.Dest == &day {
 			close(checkpoint)
 			<-release
 		}
@@ -2706,14 +2882,8 @@ func testOrganizationInvoiceSettlementDuringCacheCommit(t *testing.T) {
 	params := RecordTaskBillingLogParams{UserId: user, Username: "settlement", CreatedAt: today.Unix() + 1, LogType: LogTypeConsume, Quota: 100}
 	params.Other = NewLogOther()
 	params.Other.SetPublic("is_task", true)
-	payload, err := common.Marshal(params)
-	require.NoError(t, err)
 	delivery := make(chan error, 1)
 	go func() {
-		if err := InvalidateOrganizationInvoicePendingLog(&TaskSettlementJournal{EntityType: TaskSettlementEntityTask, LogPayload: string(payload)}); err != nil {
-			delivery <- err
-			return
-		}
 		delivery <- RecordTaskBillingLog(params)
 	}()
 	var deliveryErr error
@@ -2732,6 +2902,7 @@ func testOrganizationInvoiceSettlementDuringCacheCommit(t *testing.T) {
 	require.NoError(t, DB.First(&task).Error)
 	require.NotNil(t, task.InvoiceExpenseQuota)
 	assert.EqualValues(t, 100, *task.InvoiceExpenseQuota)
+	require.NoError(t, RefreshOrganizationInvoiceChanges(t.Context(), org, now))
 	_, err = ClaimNextOrganizationInvoiceBuild(t.Context(), 0)
 	require.NoError(t, err)
 	require.NoError(t, DB.Where("scope_hash = ?", "concurrent-settlement").Take(&day).Error)

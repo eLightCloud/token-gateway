@@ -10,18 +10,21 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { formatTimestampInBeijingTime } from '@/lib/beijing-time'
 
 import { formatOrganizationInvoiceUSD } from './invoice-format'
+import { useInvoicePagination } from './invoice-pagination'
 import type { OrganizationInvoice } from './invoice-types'
 
 export function OrganizationInvoiceDiscountPanel(props: {
   invoice: OrganizationInvoice
 }) {
   const { t } = useTranslation()
-  const { discounts, export: delivery, coverage_period: period } = props.invoice
-  const rows = discounts?.rows
-  if (!delivery || !rows?.length) return null
+  const { discounts, export: delivery } = props.invoice
+  const { pageRows, pager } = useInvoicePagination(
+    discounts?.rows,
+    t('Discount reconciliation')
+  )
+  if (!delivery || !pageRows.length) return null
 
   const quotaPerUSD = Number(delivery.quota_per_usd)
   const amount = (quota: number) =>
@@ -32,20 +35,11 @@ export function OrganizationInvoiceDiscountPanel(props: {
         <CardTitle>{t('Discount reconciliation')}</CardTitle>
       </CardHeader>
       <CardContent className='space-y-2 text-sm'>
-        {period ? (
-          <p>
-            {t('Coverage: {{start}} to {{end}}', {
-              start: period.start_date,
-              end: period.end_date,
-            })}{' '}
-            · {t('Beijing Time')}
-          </p>
-        ) : null}
         <p>
-          {t('Current balance observed at')}:{' '}
-          {formatTimestampInBeijingTime(delivery.balance_observed_at)}
+          {props.invoice.coverage.status === 'partial'
+            ? t('Partial invoice review copy')
+            : t('Invoice review copy')}
         </p>
-        <p>{t('Invoice review copy')}</p>
         {discounts?.reason === 'source_read_failed' ? (
           <p className='text-muted-foreground'>
             {t('The discount evidence could not be read.')}
@@ -61,7 +55,7 @@ export function OrganizationInvoiceDiscountPanel(props: {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.slice(0, 10).map((row) => (
+            {pageRows.map((row) => (
               <TableRow
                 key={JSON.stringify([
                   row.user_id,
@@ -100,11 +94,7 @@ export function OrganizationInvoiceDiscountPanel(props: {
             ))}
           </TableBody>
         </Table>
-        {rows.length > 10 ? (
-          <p className='text-muted-foreground'>
-            {t('Download the review copy for all discount details.')}
-          </p>
-        ) : null}
+        {pager}
         {discounts?.status === 'partial' ? (
           <p className='text-muted-foreground'>
             {t('Discount amount includes verifiable consumption only')}

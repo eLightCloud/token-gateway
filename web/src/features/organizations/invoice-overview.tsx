@@ -20,8 +20,12 @@ import { useTranslation } from 'react-i18next'
 
 import { BillingDiscountTotal } from '@/components/billing/billing-discount'
 import { Skeleton } from '@/components/ui/skeleton'
+import { formatTimestampInBeijingTime } from '@/lib/beijing-time'
 
-import { formatOrganizationInvoiceUSD } from './invoice-format'
+import {
+  formatInvoiceConsumption,
+  formatOrganizationInvoiceUSD,
+} from './invoice-format'
 import { organizationInvoiceNeedsExpenseReview } from './invoice-presentation'
 import { OrganizationInvoiceReconciliation } from './invoice-reconciliation'
 import type {
@@ -42,30 +46,24 @@ export function OrganizationInvoiceOverview(props: {
   const end = invoice?.period?.end_date ?? props.params.end_date
   const differentPeriod =
     start !== props.params.start_date || end !== props.params.end_date
-  const sourceAsOf = invoice?.source_as_of
-    ? new Intl.DateTimeFormat(undefined, {
-        dateStyle: 'medium',
-        timeStyle: 'medium',
-        timeZone: 'Asia/Shanghai',
-      }).format((invoice.evidence_as_of || invoice.source_as_of) * 1000)
-    : undefined
+  const asOf = invoice?.coverage.as_of
+  let amountLabel = t('Consumption total')
+  if (invoice?.coverage.status === 'partial') {
+    amountLabel = t('Covered consumption subtotal')
+  } else if (organizationInvoiceNeedsExpenseReview(invoice)) {
+    amountLabel = t('Confirmed usage subtotal')
+  }
 
   return (
     <div className='space-y-2'>
       <dl className='text-muted-foreground flex flex-wrap items-baseline gap-x-5 gap-y-1 border-t pt-2 text-sm'>
         <div className='flex flex-wrap items-baseline gap-x-2'>
-          <dt>
-            {t(
-              organizationInvoiceNeedsExpenseReview(invoice)
-                ? 'Confirmed usage subtotal'
-                : 'Consumption total'
-            )}
-          </dt>
+          <dt>{amountLabel}</dt>
           <dd className='text-foreground text-base font-semibold tabular-nums'>
-            {props.isLoading ? (
+            {props.isLoading || !invoice ? (
               <Skeleton className='h-4 w-20' />
             ) : (
-              `$${formatOrganizationInvoiceUSD(invoice?.gross_total_amount_usd ?? '0')}`
+              formatInvoiceConsumption(invoice, true)
             )}
           </dd>
         </div>
@@ -90,10 +88,12 @@ export function OrganizationInvoiceOverview(props: {
             </dd>
           </div>
         )}
-        {sourceAsOf ? (
+        {asOf ? (
           <div className='flex flex-wrap items-baseline gap-x-2 text-xs'>
-            <dt>{t('Updated at')}</dt>
-            <dd className='tabular-nums'>{sourceAsOf}</dd>
+            <dt>{t('Data as of')}</dt>
+            <dd className='tabular-nums'>
+              {formatTimestampInBeijingTime(asOf)} ({t('Beijing Time')})
+            </dd>
           </div>
         ) : null}
       </dl>

@@ -1,74 +1,89 @@
 package service
 
 import (
-	"context"
-	"time"
+	"errors"
 
 	"github.com/QuantumNous/new-api/model"
 )
 
-// Wallet carry dependencies keep advancing in the background. A requested
-// expense snapshot is usable even when an older wallet month needs repair.
-func readReadyOrganizationInvoicePeriods(org int, period model.OrganizationInvoicePeriod, periods []model.OrganizationInvoicePeriod, now int64, scheduled bool) (*model.OrganizationInvoice, bool, error) {
-	invoices := make([]*model.OrganizationInvoice, 0, len(periods))
-	var previewBuild *model.OrganizationInvoiceBuildInfo
-	for _, p := range periods {
-		summary, err := model.LookupOrganizationInvoiceSummary(org, p, true)
+func readOrganizationInvoiceDays(org model.Organization, period model.OrganizationInvoicePeriod, days []model.OrganizationInvoicePeriod, rows []model.OrganizationInvoicePeriodSummary, token string, view model.OrganizationInvoiceView) (*model.OrganizationInvoice, error) {
+	coverage := &model.OrganizationInvoiceCoverage{Status: "none", CoveredIntervals: [][2]string{}, MissingIntervals: [][2]string{}}
+	progress := organizationInvoiceProgress(rows, token)
+	var failed *model.OrganizationInvoice
+	var previous, unfinished bool
+	var published []*model.OrganizationInvoice
+	next := 0
+	for _, date := range days {
+		if next == len(rows) || rows[next].PeriodStart != date.StartTimestamp {
+			coverage.RecordDay(date.StartDate, false)
+			continue
+		}
+		row := rows[next]
+		next++
+		if row.Status == model.OrganizationInvoiceSummaryStatusFailed && failed == nil {
+			failed = failedOrganizationInvoice(period, date, row)
+		}
+		day, err := model.PublishedOrganizationInvoiceDay(row, view)
+		rows[next-1].Payload = nil
+		rows[next-1].WalletPayload = nil
+		if err != nil && failed == nil {
+			row.FailureKind = model.OrganizationInvoiceFailureKindData
+			failed = failedOrganizationInvoice(period, date, row)
+		}
+		if day == nil {
+			coverage.RecordDay(date.StartDate, false)
+			continue
+		}
+		coverage.RecordDay(date.StartDate, true)
+		coverage.AsOf = day.SourceAsOf
+		unfinished = unfinished || day.SourceAsOf < date.EndTimestamp || !row.Finalized || day.ExpenseCoverage.Status != "complete"
+		previous = previous || row.Status != model.OrganizationInvoiceSummaryStatusReady
+		published = append(published, day)
+	}
+	if next != len(rows) {
+		return nil, errors.New("invalid invoice day boundary")
+	}
+	var result *model.OrganizationInvoice
+	if len(published) > 0 {
+		var err error
+		result, err = model.CombineOrganizationInvoiceSummaries(period, published)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		if summary == nil {
-			return nil, false, nil
+		coverage.Status = "complete"
+		if unfinished || len(coverage.MissingIntervals) > 0 {
+			coverage.Status = "partial"
 		}
-		preview := scheduled && p.StartTimestamp == model.BillingCalendarDay(time.Unix(now, 0)).Unix() && len(summary.Payload) > 0
-		if !preview && (summary.Status != model.OrganizationInvoiceSummaryStatusReady || (!summary.Finalized && now > summary.PeriodEnd)) {
-			return nil, false, nil
-		}
-		var invoice *model.OrganizationInvoice
-		if preview && summary.Status != model.OrganizationInvoiceSummaryStatusReady {
-			if previewBuild == nil && summary.Status == model.OrganizationInvoiceSummaryStatusBuilding {
-				previewBuild = &model.OrganizationInvoiceBuildInfo{
-					Status:   model.OrganizationInvoiceGenerationStatusGenerating,
-					Period:   p,
-					Stage:    summary.Stage,
-					Progress: model.OrganizationInvoiceBuildProgress(*summary),
+		result.PreviousPublication = previous
+		if len(coverage.MissingIntervals) > 0 {
+			result.CoveragePeriod = model.OrganizationInvoicePeriod{}
+			for i := range result.Accounts {
+				f := &result.Accounts[i].Financials
+				f.OpeningBalanceAmountUSD, f.ClosingBalanceAmountUSD = "", ""
+				f.ReconciliationDifferenceAmountUSD = nil
+				if f.ReconciliationStatus != "unavailable" {
+					f.ReconciliationStatus = "incomplete"
 				}
 			}
-			summary.Status = model.OrganizationInvoiceSummaryStatusReady
-			invoice, _ = model.DecodeOrganizationInvoiceSummary(*summary)
-		} else {
-			invoice, err = readOrganizationInvoicePublication(*summary)
 		}
-		if err != nil {
-			return nil, false, err
+		if failed != nil {
+			result.FailureReason = failed.FailureReason
 		}
-		if invoice == nil {
-			return nil, false, nil
+		result.SetExportOrganization(org.Name)
+	} else if failed != nil && !progress.Generating {
+		result = failed
+	} else {
+		status := model.OrganizationInvoiceGenerationStatusUnavailable
+		if progress.Generating {
+			status = model.OrganizationInvoiceGenerationStatusGenerating
 		}
-		invoices = append(invoices, invoice)
+		result = &model.OrganizationInvoice{Period: period, CalculationVersion: model.OrganizationInvoiceSummaryCalculationVersion, GenerationStatus: status, Currency: "USD", Accounts: []model.OrganizationInvoiceAccount{}, CategoryRows: []model.OrganizationInvoiceCategoryRow{}, ModelRows: []model.OrganizationInvoiceModelRow{}}
 	}
-	invoice, err := model.CombineOrganizationInvoiceSummaries(period, invoices)
-	if err != nil {
-		return nil, false, err
+	result.RecalculationToken = token
+	result.ProgressVersion = progress.Version
+	result.Coverage = coverage
+	if progress.Build != nil {
+		result.Build = progress.Build
 	}
-	invoice.Build = previewBuild
-	ctx, cancel := context.WithTimeout(context.Background(), organizationInvoiceSummaryReadTimeout)
-	defer cancel()
-	if err := model.RefreshOrganizationInvoiceCurrentBalances(ctx, invoice); err != nil {
-		invoice.WalletWarning = "current balance unavailable: " + err.Error()
-		for i := range invoice.Accounts {
-			invoice.Accounts[i].Financials.CurrentBalanceAmountUSD = ""
-		}
-	}
-	return invoice, true, nil
-}
-
-// Normal queries repair invalid cache publications under a revision guard.
-// A nil result with no error tells the caller to register normal build work.
-func readOrganizationInvoicePublication(summary model.OrganizationInvoicePeriodSummary) (*model.OrganizationInvoice, error) {
-	invoice, err := model.DecodeOrganizationInvoiceSummary(summary)
-	if err != nil {
-		return nil, model.InvalidateUnreadableOrganizationInvoiceSummary(summary)
-	}
-	return invoice, nil
+	return result, nil
 }

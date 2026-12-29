@@ -8,9 +8,11 @@ import {
   getBeijingMonthDateRange,
   unixTimestampToBeijingDateInput,
 } from '@/lib/beijing-time'
+import { cn } from '@/lib/utils'
 
 import { BillingDateRangeFields } from './billing-date-range-fields'
 import type { BillingDateRange } from './use-billing-date-range'
+import type { BillingMinuteRange } from './use-billing-minute-range'
 
 type PeriodMode = 'month' | 'day' | 'custom'
 type Range = { startDate: string; endDate: string }
@@ -65,11 +67,13 @@ export function BeijingReportDayFields(props: {
 
 export function BillingPeriodControls(props: {
   range: BillingDateRange
+  timeRange?: BillingMinuteRange
   currentMonth: Range
   compact?: boolean
 }) {
   const { t } = useTranslation()
   const [mode, setMode] = useState<PeriodMode>(() => {
+    if (props.timeRange && !props.timeRange.fullDays) return 'custom'
     if (
       props.range.startDate === props.currentMonth.startDate &&
       props.range.endDate === props.currentMonth.endDate
@@ -86,6 +90,7 @@ export function BillingPeriodControls(props: {
   })
   const [selectedDay, setSelectedDay] = useState('')
   function select(range: Range) {
+    props.timeRange?.reset()
     props.range.setStartDate(range.startDate)
     props.range.setEndDate(range.endDate)
   }
@@ -103,8 +108,20 @@ export function BillingPeriodControls(props: {
       )
     }
   }
+  let customLayout = props.compact
+    ? 'grid w-full grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:flex sm:w-auto sm:flex-wrap'
+    : 'grid w-full grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:w-auto sm:grid-cols-[repeat(2,minmax(0,12rem))]'
+  if (props.timeRange) {
+    customLayout =
+      'grid w-full max-w-80 min-w-0 grid-cols-1 gap-2 @min-[19rem]/period:grid-cols-[1.25fr_1fr] @min-[40rem]/period:max-w-[40rem] @min-[40rem]/period:grid-cols-[repeat(2,1.25fr_1fr)]'
+  }
   return (
-    <div className='col-span-full flex w-full flex-wrap items-center gap-2'>
+    <div
+      className={cn(
+        'col-span-full flex w-full flex-wrap items-center gap-2',
+        props.timeRange && '@container/period'
+      )}
+    >
       <div
         className='inline-flex max-w-full flex-wrap rounded-lg border p-0.5'
         role='group'
@@ -139,11 +156,8 @@ export function BillingPeriodControls(props: {
         <BillingDateRangeFields
           compact={props.compact}
           range={props.range}
-          className={
-            props.compact
-              ? 'grid w-full grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:flex sm:w-auto sm:flex-wrap'
-              : 'grid w-full grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:w-auto sm:grid-cols-[repeat(2,minmax(0,12rem))]'
-          }
+          timeRange={props.timeRange}
+          className={customLayout}
         />
       )}
       {mode === 'month' && (

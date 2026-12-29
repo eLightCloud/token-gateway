@@ -16,15 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  beijingDateBoundaryToUnix,
-  formatTimestampInBeijingTime,
-} from '@/lib/beijing-time'
-
-import type {
-  OrganizationInvoice,
-  OrganizationInvoicePeriod,
-} from './invoice-types'
+import type { OrganizationInvoice } from './invoice-types'
 
 export type OrganizationInvoiceReviewIssue = {
   user_id: number
@@ -32,18 +24,10 @@ export type OrganizationInvoiceReviewIssue = {
   reason: string
 }
 
-// Presentation only: use persisted evidence, never infer new charges or gaps
-// from differences between historical and query-time balances.
 export function organizationInvoiceNeedsExpenseReview(
   invoice?: OrganizationInvoice
 ): boolean {
-  if (
-    !invoice ||
-    (invoice.generation_status === 'generating' &&
-      !invoice.previous_publication)
-  ) {
-    return false
-  }
+  if (!invoice || invoice.generation_status === 'generating') return false
   const coverage = invoice.expense_coverage
   return (
     !coverage ||
@@ -101,7 +85,6 @@ export function getOrganizationInvoiceReview(invoice: OrganizationInvoice): {
       reason,
     })
   }
-  // The warning may refer to an organization-wide or query-time read failure.
   // Its raw text can contain SQL or connection details; never render it.
   if (invoice.wallet_warning) {
     walletIssues.set(
@@ -116,23 +99,8 @@ export function getOrganizationInvoiceReview(invoice: OrganizationInvoice): {
   }
 }
 
-export function formatOrganizationInvoiceCoverage(
-  period?: OrganizationInvoicePeriod
-): { start: string; end: string } | undefined {
-  if (!period?.start_date || !period.end_date) return undefined
-  let start = period.start_date
-  let end = period.end_date
-  if (
-    period.start_timestamp > 0 &&
-    period.start_timestamp !== beijingDateBoundaryToUnix(start, false)
-  ) {
-    start = formatTimestampInBeijingTime(period.start_timestamp)
-  }
-  if (
-    period.end_timestamp > 0 &&
-    period.end_timestamp !== beijingDateBoundaryToUnix(end, true)
-  ) {
-    end = formatTimestampInBeijingTime(period.end_timestamp)
-  }
-  return { start, end }
+export function formatInvoiceIntervals(intervals: [string, string][]): string {
+  return intervals
+    .map(([start, end]) => (start === end ? start : `${start} – ${end}`))
+    .join(', ')
 }

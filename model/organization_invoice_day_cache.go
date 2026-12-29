@@ -52,19 +52,18 @@ type OrganizationInvoiceSourceCursor struct {
 type organizationInvoiceSourceContextKey struct{}
 type organizationInvoiceWalletOnlyKey struct{}
 type organizationInvoiceSource struct {
+	discountEmptySeconds map[int64]int64
 	walletIncompleteDays map[int64]map[int]bool
 	pendingExpenses      []OrganizationInvoiceExpenseIssue
 	pendingSourceRows    int64
 	metrics              *OrganizationInvoiceCoverageMetrics
 	owner                *OrganizationInvoicePeriodSummary
-	expensePeriod        OrganizationInvoicePeriod
 	clearedBefore        int64
 	fromAt               int64
 	headLogId            int64
 	logId                int64
 	evidenceAt           int64
 	scopeHash            string
-	expenses             map[string]*organizationInvoiceTaskEvidence
 	coverage             map[organizationInvoiceTimeSlice]OrganizationInvoiceExpenseCoverage
 }
 
@@ -152,7 +151,7 @@ func saveOrganizationInvoiceDayCache(ctx context.Context, row *OrganizationInvoi
 
 // prepareOrganizationInvoiceSources runs only in the background worker. A hit
 // in the HTTP read path never walks logs. Source pages advance incrementally;
-// acknowledged late deliveries rewind only the affected association suffix.
+// the calendar worker can rewind the affected association suffix on a late commit.
 func prepareOrganizationInvoiceSources(ctx context.Context, organizationId int, period OrganizationInvoicePeriod, owner ...OrganizationInvoicePeriodSummary) (context.Context, error) {
 	var members []OrganizationMember
 	if err := DB.WithContext(ctx).Where("organization_id = ?", organizationId).Order("id").Find(&members).Error; err != nil {
@@ -213,6 +212,11 @@ func prepareOrganizationInvoiceSources(ctx context.Context, organizationId int, 
 				}
 			}
 		}
+	}
+	if err := registerOrganizationInvoiceWatch(ctx, organizationId, scopeIds, period, source); err != nil {
+		return ctx, err
+	}
+	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		if err := prepareOrganizationInvoiceLogEvidence(ctx, source, organizationId, scopeIds); err != nil {
 			return ctx, err
 		}

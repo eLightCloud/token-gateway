@@ -38,7 +38,6 @@ func confirmTaskInvoiceExpenseTx(tx *gorm.DB, entity string, id int64, quota int
 	}
 	var target any
 	var userId int
-	var origin int64
 	var existing TaskInvoiceExpense
 	switch entity {
 	case TaskSettlementEntityTask:
@@ -46,13 +45,13 @@ func confirmTaskInvoiceExpenseTx(tx *gorm.DB, entity string, id int64, quota int
 		if err := lockForUpdate(tx).Where("id = ?", id).First(&task).Error; err != nil {
 			return err
 		}
-		target, userId, origin, existing = &Task{}, task.UserId, task.InvoiceOriginAt, task.TaskInvoiceExpense
+		target, userId, existing = &Task{}, task.UserId, task.TaskInvoiceExpense
 	case TaskSettlementEntityMidjourney:
 		var task Midjourney
 		if err := lockForUpdate(tx).Where("id = ?", id).First(&task).Error; err != nil {
 			return err
 		}
-		target, userId, origin, existing = &Midjourney{}, task.UserId, task.InvoiceOriginAt, task.TaskInvoiceExpense
+		target, userId, existing = &Midjourney{}, task.UserId, task.TaskInvoiceExpense
 	default:
 		return fmt.Errorf("unsupported invoice expense entity %q", entity)
 	}
@@ -69,12 +68,9 @@ func confirmTaskInvoiceExpenseTx(tx *gorm.DB, entity string, id int64, quota int
 			return ErrTaskSettlementJournalConflict
 		}
 	}
-	if err := tx.Model(target).Where("id = ?", id).Updates(map[string]any{
+	return tx.Model(target).Where("id = ?", id).Updates(map[string]any{
 		"invoice_expense_applied": applied, "invoice_expense_quota": quota, "invoice_expense_confirmed_at": common.GetTimestamp(), "invoice_expense_source": source,
-	}).Error; err != nil {
-		return err
-	}
-	return queueOrganizationInvoiceTaskChange(tx, userId, origin)
+	}).Error
 }
 
 // Confirmation and its recoverable funding intent commit together. Submission
@@ -150,14 +146,7 @@ func markTaskInvoiceExpenseAppliedTx(tx *gorm.DB, j *TaskSettlementJournal) erro
 		return ErrTaskSettlementJournalConflict
 	}
 
-	if err := tx.Model(target).Where("id = ? AND invoice_expense_source = ?", id, j.RequestId).Update("invoice_expense_applied", true).Error; err != nil {
-		return err
-	}
-	var origin TaskInvoiceExpense
-	if err := tx.Model(target).Select("invoice_origin_at").Where("id = ?", id).Scan(&origin).Error; err != nil {
-		return err
-	}
-	return queueOrganizationInvoiceTaskChange(tx, j.UserId, origin.InvoiceOriginAt)
+	return tx.Model(target).Where("id = ? AND invoice_expense_source = ?", id, j.RequestId).Update("invoice_expense_applied", true).Error
 }
 
 // Submission log time is the pre-existing consumption attribution boundary.

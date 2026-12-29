@@ -1006,7 +1006,7 @@ func TestOrganizationUsageExistingOperationConfirmsUsage(t *testing.T) {
 	require.True(t, prepared)
 	// Simulate a crash immediately after the log commit, before either ack.
 	require.NoError(t, LOG_DB.Create(log).Error)
-	found, err := acknowledgeExistingOrganizationInvoiceLog(*log.BillingOperationId)
+	found, err := acknowledgeExistingBillingLog(*log.BillingOperationId)
 	require.NoError(t, err)
 	require.True(t, found)
 	var pending int64

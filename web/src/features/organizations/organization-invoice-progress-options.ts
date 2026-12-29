@@ -16,10 +16,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { QueryState, UseQueryOptions } from '@tanstack/react-query'
+import { queryOptions } from '@tanstack/react-query'
 
-import type { OrganizationInvoice } from './invoice-types'
+import {
+  getOrganizationInvoice,
+  getOrganizationInvoiceStatus,
+  type organizationInvoiceKeys,
+} from './invoice-api'
+import type {
+  OrganizationInvoice,
+  OrganizationInvoiceParams,
+} from './invoice-types'
 import type { ApiResponse } from './types'
+
+type InvoiceQueryResult = ApiResponse<OrganizationInvoice> & {
+  unchangedPolls?: number
+}
+
+// Stop checking after one minute without a new day, stage or percentage.
+const maxUnchangedPolls = 30
 
 export function isOrganizationInvoiceGenerating(
   invoice?: OrganizationInvoice
@@ -30,28 +45,47 @@ export function isOrganizationInvoiceGenerating(
   )
 }
 
-function isInvoiceGenerating(
-  state: QueryState<ApiResponse<OrganizationInvoice>>
-): boolean {
-  return (
-    state.status === 'success' &&
-    state.data?.success === true &&
-    isOrganizationInvoiceGenerating(state.data.data)
-  )
+export function invoiceProgressPaused(result?: InvoiceQueryResult): boolean {
+  return (result?.unchangedPolls ?? 0) >= maxUnchangedPolls
 }
 
 export function organizationInvoiceProgressOptions(
-  active: boolean
-): Pick<
-  UseQueryOptions<ApiResponse<OrganizationInvoice>>,
-  'enabled' | 'refetchInterval' | 'refetchIntervalInBackground'
-> {
-  return {
-    enabled: (query) =>
-      active &&
-      (query.state.status === 'pending' || isInvoiceGenerating(query.state)),
-    refetchInterval: (query) =>
-      isInvoiceGenerating(query.state) ? 2_000 : false,
+  queryKey: ReturnType<typeof organizationInvoiceKeys.invoice>,
+  params: OrganizationInvoiceParams,
+  organizationId?: number
+) {
+  return queryOptions({
+    queryKey,
+    queryFn: async ({ client, signal }): Promise<InvoiceQueryResult> => {
+      const previous = client.getQueryData<InvoiceQueryResult>(queryKey)
+      const invoice = previous?.data
+      if (invoice && isOrganizationInvoiceGenerating(invoice)) {
+        const status = await getOrganizationInvoiceStatus(
+          params,
+          organizationId,
+          signal
+        )
+        if (status.generating && status.version === invoice.progress_version) {
+          const build = { ...status.build, status: 'generating' }
+          const unchanged =
+            invoice.build?.period?.start_date === build.period?.start_date &&
+            invoice.build?.stage === build.stage &&
+            invoice.build?.progress === build.progress
+          return {
+            success: true,
+            data: { ...invoice, build },
+            unchangedPolls: unchanged ? (previous.unchangedPolls ?? 0) + 1 : 0,
+          }
+        }
+      }
+      return getOrganizationInvoice(params, organizationId, signal)
+    },
+    refetchInterval: 2_000,
     refetchIntervalInBackground: false,
-  }
+    staleTime: Infinity,
+    retry: false,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
 }

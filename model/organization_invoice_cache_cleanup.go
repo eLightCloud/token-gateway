@@ -34,7 +34,7 @@ func CleanupOrganizationInvoiceDayCachesWithContext(ctx context.Context, now int
 			Where("newer.organization_id = organization_invoice_day_caches.organization_id AND newer.start_at = organization_invoice_day_caches.start_at AND newer.end_at = organization_invoice_day_caches.end_at AND newer.version = organization_invoice_day_caches.version AND newer.scope_hash <> organization_invoice_day_caches.scope_hash AND newer.id > organization_invoice_day_caches.id AND newer.updated_at >= organization_invoice_day_caches.updated_at").
 			Where("(newer.scope_hash LIKE ?) = (organization_invoice_day_caches.scope_hash LIKE ?)", organizationInvoiceDiscountCacheScope+"%", organizationInvoiceDiscountCacheScope+"%").
 			Where("(newer.scope_hash LIKE ?) = (organization_invoice_day_caches.scope_hash LIKE ?)", organizationInvoiceEmptyRefundCacheScope+"%", organizationInvoiceEmptyRefundCacheScope+"%").
-			Where("newer.scope_hash NOT LIKE ? AND newer.scope_hash NOT LIKE ?", organizationInvoiceTaskAssociationScope+":%", organizationInvoiceDiscountCheckpointScope+"%")
+			Where("newer.scope_hash NOT LIKE ? AND newer.scope_hash NOT LIKE ? AND newer.scope_hash <> ?", organizationInvoiceTaskAssociationScope+":%", organizationInvoiceDiscountCheckpointScope+"%", organizationInvoiceWatchScope)
 		active := tx.Model(&OrganizationInvoicePeriodSummary{}).Select("1").
 			Where("organization_invoice_period_summaries.organization_id = organization_invoice_day_caches.organization_id").
 			Where("calculation_version = ? OR updated_at >= ?", OrganizationInvoiceSummaryCalculationVersion, now-int64(retention)*3600).
@@ -48,6 +48,7 @@ func CleanupOrganizationInvoiceDayCachesWithContext(ctx context.Context, now int
 		removable := tx.Where(obsoleteCache).Or(orphanCheckpoint)
 		query := tx.Model(&OrganizationInvoiceDayCache{}).
 			Where("updated_at < ? AND scope_hash NOT LIKE ?", now-int64(retention)*3600, organizationInvoiceTaskAssociationScope+":%").
+			Where("scope_hash <> ? OR version < ?", organizationInvoiceWatchScope, OrganizationInvoiceSummaryCalculationVersion).
 			Where(removable)
 		if err := query.Order("id").Limit(batch).Pluck("organization_invoice_day_caches.id", &ids).Error; err != nil {
 			return err

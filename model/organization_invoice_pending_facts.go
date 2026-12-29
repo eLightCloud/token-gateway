@@ -92,25 +92,3 @@ func organizationInvoicePendingExpenseEvidence(ctx context.Context, org int, per
 	})
 	return count, issues, err
 }
-
-// InvalidateOrganizationInvoicePendingLog runs after the durable intent commits,
-// including recovery attempts. A fresh read sees concurrently registered builds;
-// it must not reuse a funding transaction's older MySQL repeatable-read snapshot.
-func InvalidateOrganizationInvoicePendingLog(j *TaskSettlementJournal) error {
-	if j.LogDone || j.LogPayload == "" {
-		return nil
-	}
-	var params RecordTaskBillingLogParams
-	if err := common.UnmarshalJsonStr(j.LogPayload, &params); err != nil {
-		return err
-	}
-	log := &Log{UserId: params.UserId, CreatedAt: params.CreatedAt, Type: params.LogType}
-	if j.InvoiceTaskEntity != "" || j.EntityType == TaskSettlementEntityTask || j.EntityType == TaskSettlementEntityMidjourney {
-		if params.Other == nil {
-			params.Other = NewLogOther()
-		}
-		params.Other.SetPublic("is_task", true)
-		log.Other = params.Other.JSONString()
-	}
-	return acknowledgeOrganizationInvoiceLogOn(DB, log, true)
-}

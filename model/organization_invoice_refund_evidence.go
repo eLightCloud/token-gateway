@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -104,8 +105,12 @@ func buildOrganizationInvoiceRefundEvidence(ctx context.Context, period Organiza
 				row := OrganizationInvoiceRefundRow{
 					UserID: log.UserId, Date: log.CreatedAt, RequestID: log.RequestID, Kind: kind, Quota: -refundQuota,
 				}
-				if money := VerifiedBillingLogMoneySnapshot(LogTypeRefund, row.Quota, log.Other); money != nil {
+				if money := LogMoneySnapshot(log.Other); money != nil {
+					value, _ := decimal.NewFromString(money.Amount)
 					row.HistoricalCNY = money.Amount
+					if value.IsPositive() {
+						row.HistoricalCNY = "-" + money.Amount
+					}
 				}
 				if len(projection.Refunds) >= organizationInvoiceExportDetailLimit {
 					return errOrganizationInvoiceDiscountCapacity

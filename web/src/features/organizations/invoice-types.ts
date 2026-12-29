@@ -48,7 +48,6 @@ export type OrganizationInvoiceAccountFinancials = {
   other_deduction_amount_usd: string
   total_deduction_amount_usd: string
   closing_balance_amount_usd: string
-  current_balance_amount_usd: string
   reconciliation_difference_amount_usd?: string
   reconciliation_status:
     | 'generating'
@@ -71,7 +70,7 @@ export type OrganizationInvoiceCategoryRow = {
   category_name: string
   fallback: boolean
   models: string[]
-  account_amounts: OrganizationInvoiceAccountAmount[]
+  account_amounts?: OrganizationInvoiceAccountAmount[]
   gross_quota: number
   gross_amount_usd: string
 }
@@ -79,21 +78,31 @@ export type OrganizationInvoiceCategoryRow = {
 export type OrganizationInvoiceModelRow = {
   model_name: string
   category_key: string
-  account_amounts: OrganizationInvoiceAccountAmount[]
+  account_amounts?: OrganizationInvoiceAccountAmount[]
   gross_quota: number
   gross_amount_usd: string
   share_percent: string
 }
 
-// Lightweight progress contract while the requested snapshot is generating:
-// names the month actually being built (possibly an earlier dependency
-// month), the persisted build stage, and a coarse percentage.
 export type OrganizationInvoiceBuildInfo = {
   status: string
   stage?: string
   period?: OrganizationInvoicePeriod
   progress?: number
   error?: string
+}
+
+export type OrganizationInvoiceProgress = {
+  generating: boolean
+  version: string
+  build?: OrganizationInvoiceBuildInfo
+}
+
+export type OrganizationInvoiceCoverage = {
+  status: 'complete' | 'partial' | 'none'
+  covered_intervals: [string, string][]
+  missing_intervals: [string, string][]
+  as_of: number
 }
 
 export type OrganizationInvoiceExpenseCoverage = {
@@ -124,6 +133,7 @@ export type OrganizationInvoiceExpenseCoverage = {
 }
 
 export type OrganizationInvoice = {
+  overview_only?: boolean
   export?: {
     version: string
     format?: string
@@ -142,27 +152,35 @@ export type OrganizationInvoice = {
       | 'capacity'
       | 'incomplete_evidence'
     raw_rows: number
-    rows: {
-      user_id: number
-      model: string
-      source: 'organization' | 'user' | 'system'
-      ratio: number
-      records: number
-      base_quota: number
-      charged_quota: number
-      historical_records: number
-      historical_base_cny?: string
-      historical_charged_cny?: string
-    }[]
+    rows?:
+      | {
+          user_id: number
+          model: string
+          source: 'organization' | 'user' | 'system'
+          ratio: number
+          records: number
+          base_quota: number
+          charged_quota: number
+          historical_records: number
+          historical_base_cny?: string
+          historical_charged_cny?: string
+        }[]
+      | null
   }
   recalculation_token?: string
   previous_publication?: boolean
-  coverage_period?: OrganizationInvoicePeriod
+  coverage: OrganizationInvoiceCoverage
+  pending_settlement_count: number
+  progress_version: string
   expense_coverage?: OrganizationInvoiceExpenseCoverage
-  evidence_as_of?: number
   wallet_warning?: string
-  generation_status: 'generating' | 'ready' | 'out_of_scope'
-  source_as_of: number
+  generation_status:
+    | 'generating'
+    | 'ready'
+    | 'out_of_scope'
+    | 'failed'
+    | 'unavailable'
+  failure_reason?: string
   calculation_version: number
   revision: number
   period: OrganizationInvoicePeriod
@@ -170,7 +188,16 @@ export type OrganizationInvoice = {
   accounts: OrganizationInvoiceAccount[]
   category_rows: OrganizationInvoiceCategoryRow[]
   model_rows: OrganizationInvoiceModelRow[]
-  gross_total_quota: number
+  gross_total_quota: number | null
   gross_total_amount_usd: string
+  covered_subtotal_quota?: number | null
+  covered_subtotal_amount_usd?: string
   build?: OrganizationInvoiceBuildInfo
+}
+
+export type OrganizationInvoiceDetails = {
+  version: string
+  category_rows: Required<OrganizationInvoiceCategoryRow>[]
+  model_rows: Required<OrganizationInvoiceModelRow>[]
+  discounts: OrganizationInvoice['discounts']
 }

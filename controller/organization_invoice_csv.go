@@ -3,7 +3,10 @@ package controller
 import (
 	"encoding/csv"
 	"fmt"
+	"github.com/QuantumNous/new-api/common"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/shopspring/decimal"
@@ -51,6 +54,22 @@ func writeOrganizationInvoiceCSV(
 		escape = protect[0]
 	}
 	amountFormatter := organizationInvoiceCSVAmountFormatter{}
+	totalLabel := "消费合计"
+	if invoice.Partial() {
+		totalLabel = "已覆盖消费小计"
+		_ = writer.Write([]string{"账单状态", "部分账单（未完整，非正式账单）"})
+		for _, dates := range invoice.Coverage.CoveredIntervals {
+			_ = writer.Write([]string{"已覆盖", dates[0], dates[1]})
+		}
+		for _, dates := range invoice.Coverage.MissingIntervals {
+			_ = writer.Write([]string{"未覆盖", dates[0], dates[1]})
+		}
+		_ = writer.Write([]string{"数据截至（北京时间）", time.Unix(invoice.Coverage.AsOf, 0).In(common.BeijingBillingLocation).Format(time.DateTime)})
+		_ = writer.Write([]string{totalLabel + "（USD）", amountFormatter.amount(invoice.GrossTotalAmountUSD)})
+	}
+	if invoice.PendingSettlementCount > 0 {
+		_ = writer.Write([]string{"已确认费用但尚未扣款（笔）", strconv.FormatInt(invoice.PendingSettlementCount, 10)})
+	}
 	_ = writer.Write([]string{"组织名称", escape(exportContext.OrganizationName)})
 	_ = writer.Write([]string{"账期", invoice.Period.StartDate + " ~ " + invoice.Period.EndDate})
 	_ = writer.Write([]string{"币种", invoice.Currency})
@@ -69,7 +88,7 @@ func writeOrganizationInvoiceCSV(
 		categoryHeader = append(categoryHeader, escape(model.OrganizationBillingUsername(account.Username, account.UserId)))
 	}
 	categoryDisplayNameHeader = append(categoryDisplayNameHeader, "")
-	categoryHeader = append(categoryHeader, "消费合计")
+	categoryHeader = append(categoryHeader, totalLabel)
 	_ = writer.Write([]string{"# 模型分类消费汇总"})
 	_ = writer.Write(categoryDisplayNameHeader)
 	_ = writer.Write(categoryHeader)
@@ -81,7 +100,11 @@ func writeOrganizationInvoiceCSV(
 		record = append(record, amountFormatter.amount(row.GrossAmountUSD))
 		_ = writer.Write(record)
 	}
-	categoryTotal := []string{"合计"}
+	summaryLabel := "合计"
+	if invoice.Partial() {
+		summaryLabel = totalLabel
+	}
+	categoryTotal := []string{summaryLabel}
 	for _, account := range invoice.Accounts {
 		categoryTotal = append(categoryTotal, amountFormatter.amount(account.GrossAmountUSD))
 	}
@@ -90,7 +113,7 @@ func writeOrganizationInvoiceCSV(
 	previousBalanceAmounts := []string{"用户上期余额"}
 	periodRechargeAmounts := []string{"用户当期流入金额"}
 	consumptionAmounts := []string{"用户当期消费金额"}
-	currentBalances := []string{"用户当前余额"}
+	closingBalances := []string{"用户期末余额"}
 	for _, account := range invoice.Accounts {
 		previousBalanceAmounts = append(
 			previousBalanceAmounts,
@@ -104,19 +127,19 @@ func writeOrganizationInvoiceCSV(
 			consumptionAmounts,
 			amountFormatter.amount(account.GrossAmountUSD),
 		)
-		currentBalances = append(
-			currentBalances,
-			amountFormatter.optionalAmount(account.Financials.CurrentBalanceAmountUSD),
+		closingBalances = append(
+			closingBalances,
+			amountFormatter.optionalAmount(account.Financials.ClosingBalanceAmountUSD),
 		)
 	}
 	previousBalanceAmounts = append(previousBalanceAmounts, "")
 	periodRechargeAmounts = append(periodRechargeAmounts, "")
 	consumptionAmounts = append(consumptionAmounts, "")
-	currentBalances = append(currentBalances, "")
+	closingBalances = append(closingBalances, "")
 	_ = writer.Write(previousBalanceAmounts)
 	_ = writer.Write(periodRechargeAmounts)
 	_ = writer.Write(consumptionAmounts)
-	_ = writer.Write(currentBalances)
+	_ = writer.Write(closingBalances)
 	if err := writeOrganizationInvoiceCSVRefunds(writer, invoice, &amountFormatter); err != nil {
 		return err
 	}
@@ -132,7 +155,7 @@ func writeOrganizationInvoiceCSV(
 		modelHeader = append(modelHeader, escape(model.OrganizationBillingUsername(account.Username, account.UserId)))
 	}
 	modelDisplayNameHeader = append(modelDisplayNameHeader, "", "")
-	modelHeader = append(modelHeader, "合计", "占比")
+	modelHeader = append(modelHeader, summaryLabel, "占比")
 	_ = writer.Write([]string{"# AI 模型消费汇总"})
 	_ = writer.Write(modelDisplayNameHeader)
 	_ = writer.Write(modelHeader)
@@ -148,7 +171,7 @@ func writeOrganizationInvoiceCSV(
 		)
 		_ = writer.Write(record)
 	}
-	modelTotal := []string{"合计"}
+	modelTotal := []string{summaryLabel}
 	for _, account := range invoice.Accounts {
 		modelTotal = append(modelTotal, amountFormatter.amount(account.GrossAmountUSD))
 	}

@@ -17,10 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
   OrganizationInvoice,
+  OrganizationInvoiceDetails,
   OrganizationInvoiceParams,
+  OrganizationInvoiceProgress,
 } from './invoice-types'
 import type { ApiResponse } from './types'
 
@@ -64,15 +67,50 @@ export const organizationInvoiceKeys = {
 export async function getOrganizationInvoice(
   params: OrganizationInvoiceParams,
   organizationId?: number,
-  refresh = false,
   signal?: AbortSignal
 ): Promise<ApiResponse<OrganizationInvoice>> {
   const query = organizationInvoiceQuery(params)
-  const response = await api.get(
-    `${organizationInvoiceBasePath(organizationId)}?${query}${refresh ? '&refresh=1' : ''}`,
+  const response = await api.get<ApiResponse<OrganizationInvoice>>(
+    `${organizationInvoiceBasePath(organizationId)}?${query}&view=overview`,
     { signal, disableDuplicate: Boolean(signal) }
   )
-  return response.data
+  return requireServerSuccess(response.data)
+}
+
+export const invoiceDetailsChanged =
+  'The invoice has changed. Refresh it before loading details.'
+
+export async function getOrganizationInvoiceDetails(
+  params: OrganizationInvoiceParams,
+  organizationId: number | undefined,
+  version: string,
+  signal: AbortSignal
+): Promise<OrganizationInvoiceDetails> {
+  const query = new URLSearchParams(params)
+  query.set('view', 'details')
+  query.set('version', version)
+  const response = await api.get<ApiResponse<OrganizationInvoiceDetails>>(
+    `${organizationInvoiceBasePath(organizationId)}?${query}`,
+    { signal, disableDuplicate: true }
+  )
+  const { data } = requireServerSuccess(response.data)
+  if (!data) throw new Error('Failed to load')
+  if (data.version !== version) throw new Error(invoiceDetailsChanged)
+  return data
+}
+
+export async function getOrganizationInvoiceStatus(
+  params: OrganizationInvoiceParams,
+  organizationId: number | undefined,
+  signal: AbortSignal
+): Promise<OrganizationInvoiceProgress> {
+  const response = await api.get<ApiResponse<OrganizationInvoiceProgress>>(
+    `${organizationInvoiceBasePath(organizationId)}/status?${organizationInvoiceQuery(params)}`,
+    { signal, disableDuplicate: true }
+  )
+  const { data } = requireServerSuccess(response.data)
+  if (!data) throw new Error('Failed to load')
+  return data
 }
 
 export function buildOrganizationInvoiceExportUrl(

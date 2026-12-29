@@ -45,8 +45,8 @@ import {
 import { OrganizationInvoicePanel } from '../invoice'
 import { useUsageFilters } from '../use-usage-filters'
 
-function FiltersHarness() {
-  const filters = useUsageFilters()
+function FiltersHarness(props: { mode?: 'billing' | 'logs' }) {
+  const filters = useUsageFilters(undefined, props.mode)
   return (
     <UsageFilters
       filters={filters}
@@ -116,6 +116,7 @@ describe('organization usage date ranges', () => {
 
     await user.click(screen.getByRole('button', { name: 'Custom' }))
     const start = screen.getByLabelText('Start date (Beijing Time)')
+    expect(screen.queryByLabelText(/^Start Time/)).toBeNull()
     fireEvent.change(start, { target: { value: '2026-10-08' } })
     await user.click(filters)
     expect(start).not.toBeVisible()
@@ -168,7 +169,7 @@ describe('organization usage date ranges', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Query' }))
       await waitFor(() =>
         expect(get).toHaveBeenCalledWith(
-          `${organizationId ? '/api/admin/organizations/1' : '/api/organization/current'}/invoice?start_date=2026-10-18&end_date=2026-10-18`,
+          `${organizationId ? '/api/admin/organizations/1' : '/api/organization/current'}/invoice?start_date=2026-10-18&end_date=2026-10-18&view=overview`,
           expect.objectContaining({ signal: expect.any(AbortSignal) })
         )
       )
@@ -221,6 +222,41 @@ describe('organization usage date ranges', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     fireEvent.change(end, { target: { value: '' } })
     expect(screen.getByRole('button', { name: 'Query' })).toBeEnabled()
+  })
+
+  test('log time inputs follow the date fields and flag only the future Beijing start minute', async () => {
+    const user = userEvent.setup()
+    const { i18n } = await renderRange(<FiltersHarness mode='logs' />)
+    await openCustomPeriod()
+    const startDate = screen.getByLabelText('Start date (Beijing Time)')
+    const start = screen.getByLabelText('Start Time (Beijing Time)')
+    const end = screen.getByLabelText('End Time (Beijing Time)')
+    expect(start).toHaveAttribute('step', '60')
+    expect(start.closest('[data-slot="field-group"]')).toHaveClass(
+      'grid-cols-1',
+      '@min-[19rem]/period:grid-cols-[1.25fr_1fr]',
+      '@min-[40rem]/period:grid-cols-[repeat(2,1.25fr_1fr)]'
+    )
+    fireEvent.change(startDate, { target: { value: '2026-10-19' } })
+    fireEvent.change(screen.getByLabelText(/^End date/), {
+      target: { value: '2026-10-19' },
+    })
+    startDate.focus()
+    await user.tab()
+    expect(start).toHaveFocus()
+    fireEvent.change(start, { target: { value: '00:31' } })
+    expect(start).toHaveAccessibleDescription(
+      'Start time cannot be in the future'
+    )
+    expect(startDate).not.toHaveAttribute('aria-describedby')
+    expect(end).toHaveAttribute('aria-invalid', 'false')
+    const query = screen.getByRole('button', { name: 'Query' })
+    expect(query).toBeDisabled()
+    await act(() => i18n.changeLanguage('zh'))
+    expect(start).toHaveAccessibleDescription('开始时间不能晚于当前时间')
+    fireEvent.change(start, { target: { value: '00:30' } })
+    expect(query).toBeEnabled()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   test('validation feedback follows the selected interface language', async () => {

@@ -46,7 +46,7 @@ func OrganizationInvoiceIssuanceEnabled() bool {
 
 func (invoice *OrganizationInvoice) EligibleForOfficialIssue(now int64) bool {
 	if invoice.Export == nil || invoice.GenerationStatus != OrganizationInvoiceGenerationStatusReady ||
-		invoice.PreviousPublication || invoice.Period.EndTimestamp >= now || invoice.SourceAsOf < invoice.Period.EndTimestamp ||
+		invoice.Partial() || invoice.PendingSettlementCount > 0 || invoice.PreviousPublication || invoice.Period.EndTimestamp >= now || invoice.SourceAsOf < invoice.Period.EndTimestamp ||
 		invoice.CoveragePeriod.StartTimestamp != invoice.Period.StartTimestamp ||
 		invoice.CoveragePeriod.EndTimestamp != invoice.Period.EndTimestamp ||
 		invoice.ExpenseCoverage.Status != "complete" || invoice.WalletWarning != "" {
@@ -105,19 +105,37 @@ func SaveOrganizationInvoiceArchive(ctx context.Context, archive *OrganizationIn
 	}
 	archive.Digest = fmt.Sprintf("%x", sha256.Sum256(csv))
 	archive.Payload = compressed.Bytes()
-	periods, err := SplitOrganizationInvoicePeriod(invoice.Period)
+	periods, err := OrganizationInvoiceDays(invoice.Period)
 	if err != nil {
 		return nil, err
 	}
 	result := archive
 	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var org Organization
-		if err := lockForUpdate(tx).Select("id").First(&org, archive.OrganizationId).Error; err != nil {
+		var rows []OrganizationInvoicePeriodSummary
+		if err := lockForUpdate(organizationInvoiceRecalculationRows(tx, archive.OrganizationId, periods)).
+			Select("id", "period_start", "period_end", "revision", "status", "finalized", "wallet_dependency_pending").Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) != len(periods) || organizationInvoiceRecalculationToken(archive.OrganizationId, periods, rows) != invoice.RecalculationToken {
+			return ErrOrganizationInvoiceArchiveChanged
+		}
+		if pending, err := hasOrganizationInvoiceTaskChanges(tx, archive.OrganizationId, archive.PeriodEnd); err != nil {
+			return err
+		} else if pending {
+			return ErrOrganizationInvoiceArchiveChanged
+		}
+		for _, row := range rows {
+			if row.Status != OrganizationInvoiceSummaryStatusReady || !row.Finalized || row.WalletDependencyPending {
+				return ErrOrganizationInvoiceArchiveChanged
+			}
+		}
+		if err := tx.Select("id").First(&org, archive.OrganizationId).Error; err != nil {
 			return err
 		}
 		if checkMember {
 			var member OrganizationMember
-			if err := lockForUpdate(tx).Select("id").
+			if err := tx.Select("id").
 				Where("organization_id = ? AND user_id = ? AND role = ? AND left_at = 0", org.Id, archive.IssuedBy, OrganizationRoleAdmin).
 				First(&member).Error; err != nil {
 				return err
@@ -142,22 +160,6 @@ func SaveOrganizationInvoiceArchive(ctx context.Context, archive *OrganizationIn
 		}
 		if latest.Number != archive.Supersedes {
 			return ErrOrganizationInvoiceArchiveChanged
-		}
-		var rows []OrganizationInvoicePeriodSummary
-		if err := lockForUpdate(organizationInvoiceRecalculationRows(tx, org.Id, periods)).
-			Select("id", "period_start", "period_end", "revision", "status", "finalized", "wallet_dependency_pending", "funding_evidence").Find(&rows).Error; err != nil {
-			return err
-		}
-		if len(rows) != len(periods) || organizationInvoiceRecalculationToken(org.Id, periods, rows) != invoice.RecalculationToken {
-			return ErrOrganizationInvoiceArchiveChanged
-		}
-		if pending, err := hasOrganizationInvoiceTaskChanges(tx, org.Id, archive.PeriodEnd); err != nil {
-			return err
-		} else if pending {
-			return ErrOrganizationInvoiceArchiveChanged
-		}
-		if err := verifyOrganizationInvoiceIssueFunding(tx, org.Id, invoice.Period, rows); err != nil {
-			return err
 		}
 		archive.Sequence = latest.Sequence + 1
 		return tx.Create(archive).Error

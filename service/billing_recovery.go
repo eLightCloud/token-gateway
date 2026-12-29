@@ -96,10 +96,6 @@ func prepareTaskSettlementJournalLog(journal *model.TaskSettlementJournal, logPa
 
 func applyPersistedTaskSettlementJournal(ctx context.Context, stored *model.TaskSettlementJournal) error {
 	operationId := stored.RequestId
-	if err := model.InvalidateOrganizationInvoicePendingLog(stored); err != nil {
-		requestBillingRecovery(ctx, operationId, err)
-		return err
-	}
 	if !stored.Applied {
 		applied, _, err := model.ApplyTaskSettlementJournal(stored.RequestId)
 		if err != nil {

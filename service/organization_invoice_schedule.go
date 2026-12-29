@@ -18,15 +18,19 @@ func registerOrganizationInvoiceSchedule(ctx context.Context, now time.Time, aft
 	if err := db.Select("id", "created_at").Where("id > ?", after).Order("id").Limit(organizationsPerPass).Find(&organizations).Error; err != nil {
 		return after, 0, err
 	}
+	through, err := model.OrganizationInvoiceSourceThrough(ctx, now)
+	if err != nil {
+		return after, 0, err
+	}
 	count := 0
 	for _, org := range organizations {
-		pending, err := registerOrganizationInvoiceCalendar(ctx, org, now)
+		pending, err := registerOrganizationInvoiceCalendar(ctx, org, now, through)
 		if pending {
 			count++
 		}
 		if err != nil {
 			if ctx.Err() != nil {
-				return after, count, err
+				return org.Id, count, err
 			}
 			logger.LogWarn(ctx, fmt.Sprintf("organization invoice scheduling failed: org=%d err=%v", org.Id, err))
 		}
@@ -45,11 +49,13 @@ func invoiceCalendarPeriod(start, end time.Time) model.OrganizationInvoicePeriod
 	}
 }
 
-func registerOrganizationInvoiceCalendar(ctx context.Context, organization model.Organization, now time.Time) (bool, error) {
+func registerOrganizationInvoiceCalendar(ctx context.Context, organization model.Organization, now time.Time, through int64) (bool, error) {
 	org := organization.Id
 	today := model.BillingCalendarDay(now)
 	yesterday := today.AddDate(0, 0, -1)
-	month := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, today.Location())
+	if through <= 0 {
+		return false, nil
+	}
 	first, err := model.OrganizationInvoiceFirstBillingAt(ctx, organization)
 	if err != nil {
 		return false, err
@@ -59,17 +65,12 @@ func registerOrganizationInvoiceCalendar(ctx context.Context, organization model
 	}
 	var pending bool
 	register := func(period model.OrganizationInvoicePeriod, refreshAt int64) error {
-		if period.EndTimestamp < first {
+		if period.EndTimestamp < first || period.StartTimestamp > through || (period.EndTimestamp > through && period.StartTimestamp < today.Unix()) {
 			return nil
 		}
 		_, queued, err := model.ScheduleOrganizationInvoicePeriod(ctx, org, period, now, refreshAt)
 		pending = pending || queued
 		return err
-	}
-	if !yesterday.Before(month) {
-		if err := register(invoiceCalendarPeriod(month, yesterday), 0); err != nil {
-			return pending, err
-		}
 	}
 	if err := register(invoiceCalendarPeriod(yesterday, yesterday), 0); err != nil {
 		return pending, err
@@ -93,51 +94,34 @@ func registerOrganizationInvoiceCalendar(ctx context.Context, organization model
 	}
 	start = time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, today.Location())
 
-	// Close or rebuild at most one historical month per pass for each org.
-	// Earlier months supply the opening balance of later periods.
-	var rows []model.OrganizationInvoicePeriodSummary
-	if err := db.Select("period_start", "period_end", "status", "failure_kind", "stats_retry_blocked", "finalized", "wallet_build_version").
-		Where("organization_id = ? AND calculation_version = ? AND period_start >= ? AND period_start < ? AND period_end >= period_start + ?",
-			org, model.OrganizationInvoiceSummaryCalculationVersion, start.Unix(), month.Unix(), 28*86400-1).
-		Find(&rows).Error; err != nil {
-		return pending, err
-	}
-	known := make(map[[2]int64]model.OrganizationInvoicePeriodSummary, len(rows))
-	for _, row := range rows {
-		known[[2]int64{row.PeriodStart, row.PeriodEnd}] = row
-	}
-	for cursor := start; cursor.Before(month); cursor = cursor.AddDate(0, 1, 0) {
-		period := invoiceCalendarPeriod(cursor, cursor.AddDate(0, 1, -1))
-		prior := known[[2]int64{period.StartTimestamp, period.EndTimestamp}]
-		if prior.Status == model.OrganizationInvoiceSummaryStatusReady && prior.Finalized &&
-			prior.WalletBuildVersion == model.OrganizationInvoiceWalletBuildVersion {
-			continue
-		}
-		if prior.Status == model.OrganizationInvoiceSummaryStatusFailed && (prior.FailureKind == model.OrganizationInvoiceFailureKindData || prior.StatsRetryBlocked) {
-			continue
-		}
-		_, queued, err := model.ScheduleOrganizationInvoicePeriod(ctx, org, period, now, 0)
-		if err != nil {
+	// Only the first hole is queued per organization and pass. Ordinary
+	// calendar passes project dates only and never refresh an entire month.
+	var existing []int64
+	until := min(yesterday.Unix(), through+1)
+	if start.Unix() < until {
+		if err := db.Model(&model.OrganizationInvoicePeriodSummary{}).
+			Where("organization_id = ? AND calculation_version = ? AND period_start >= ? AND period_start < ? AND period_end = period_start + ?", org, model.OrganizationInvoiceSummaryCalculationVersion, start.Unix(), until, 86400-1).
+			Where("status <> ? AND (finalized = ? OR status = ?)", model.OrganizationInvoiceSummaryStatusUncovered, true, model.OrganizationInvoiceSummaryStatusBuilding).
+			Order("period_start").Pluck("period_start", &existing).Error; err != nil {
 			return pending, err
 		}
-		pending = pending || queued
-		break
-	}
-	// Existing custom and daily publications also get a whole-period rebuild.
-	var prior model.OrganizationInvoicePeriodSummary
-	if err := db.Select("period_start", "period_end").
-		Where("organization_id = ? AND calculation_version = ? AND period_end < ?",
-			org, model.OrganizationInvoiceSummaryCalculationVersion, yesterday.Unix()).
-		Where("(status = ? AND wallet_build_version = 0) OR (status = ? AND finalized = ? AND stats_retry_blocked = ? AND stats_retry_reason = ?)",
-			model.OrganizationInvoiceSummaryStatusReady, model.OrganizationInvoiceSummaryStatusFailed, false, true, "boundary").
-		Order("period_start, period_end").Limit(1).Find(&prior).Error; err != nil {
-		return pending, err
-	}
-	if prior.PeriodStart > 0 {
-		period := invoiceCalendarPeriod(time.Unix(prior.PeriodStart, 0).In(today.Location()), time.Unix(prior.PeriodEnd, 0).In(today.Location()))
-		if err := register(period, 0); err != nil {
-			return pending, err
+		for _, at := range existing {
+			if start.Unix() != at {
+				break
+			}
+			start = start.AddDate(0, 0, 1)
 		}
+		if start.Unix() < until {
+			_, queued, err := model.ScheduleOrganizationInvoicePeriod(ctx, org, invoiceCalendarPeriod(start, start), now, 0)
+			if err != nil {
+				return pending, err
+			}
+			pending = pending || queued
+		}
+	}
+	// Late changes must not prevent registration of today's work.
+	if err := model.RefreshOrganizationInvoiceChanges(ctx, org, now); err != nil {
+		return pending, err
 	}
 	changed, err := model.RecheckHistoricalOrganizationInvoiceFunding(ctx, org, now)
 	return pending || changed, err

@@ -10,6 +10,43 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGetOrganizationInvoiceBlockedBuildCanBeRecalculated(t *testing.T) {
+	truncate(t)
+	const org = 7102
+	require.NoError(t, model.DB.Create(&model.Organization{Id: org, Name: "blocked invoice", CreatedAt: 1}).Error)
+	today := model.BillingCalendarDay(time.Now())
+	for _, day := range []time.Time{today.AddDate(0, -2, 0), today} {
+		period := invoiceCalendarPeriod(day, day)
+		row, _, err := model.RegisterOrganizationInvoiceSummary(org, period, false, common.GetTimestamp())
+		require.NoError(t, err)
+		require.NoError(t, model.DB.Model(&row).Updates(map[string]any{
+			"status": model.OrganizationInvoiceSummaryStatusFailed, "stage": model.OrganizationInvoiceStageSource,
+			"stats_retry_revision": row.Revision, "stats_retry_blocked": true, "stats_no_progress": 8,
+			"failure_kind": model.OrganizationInvoiceFailureKindTransient, "stats_retry_reason": "deadline",
+		}).Error)
+
+		failed, err := GetOrganizationInvoice(org, period, false)
+		require.NoError(t, err)
+		require.Equal(t, "failed", failed.GenerationStatus)
+		assert.Equal(t, "deadline", failed.FailureReason)
+		require.NotEmpty(t, failed.RecalculationToken)
+		assert.Empty(t, failed.Accounts)
+		assert.Nil(t, failed.Export)
+		require.NotNil(t, failed.Build)
+		assert.Equal(t, "failed", failed.Build.Status)
+		assert.Equal(t, "source", failed.Build.Stage)
+
+		restarted, err := RecalculateOrganizationInvoice(t.Context(), org, period, failed.RecalculationToken)
+		require.NoError(t, err)
+		assert.Equal(t, "generating", restarted.GenerationStatus)
+		assert.NotEqual(t, failed.RecalculationToken, restarted.RecalculationToken)
+		current, err := model.LookupOrganizationInvoiceSummary(org, period, false)
+		require.NoError(t, err)
+		require.NotNil(t, current)
+		assert.Equal(t, row.Revision+1, current.Revision)
+	}
+}
+
 func TestGetOrganizationInvoiceRejectsFutureMonth(t *testing.T) {
 	truncate(t)
 	startInvoiceTestRunner(t)
@@ -37,6 +74,8 @@ func TestGetOrganizationInvoiceBuildsMissingSummaryInBackgroundAndIncludesNoUsag
 		common.QuotaPerUnit = previousQuotaPerUnit
 	})
 	startInvoiceTestRunner(t)
+	now := model.BillingCalendarDay(time.Now()).AddDate(0, 0, -1)
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
 	const organizationId = 7001
 	const userId = 7002
 	require.NoError(t, model.DB.Create(&model.User{
@@ -54,14 +93,11 @@ func TestGetOrganizationInvoiceBuildsMissingSummaryInBackgroundAndIncludesNoUsag
 		OrganizationId: organizationId,
 		UserId:         userId,
 		Role:           model.OrganizationRoleMember,
-		JoinedAt:       1,
-		BillingStartAt: 1,
+		JoinedAt:       monthStart.Unix(),
 	}).Error)
-	now := time.Now()
-	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local)
 	period, err := model.NewOrganizationInvoicePeriod(
 		monthStart.Format("2006-01-02"),
-		monthStart.AddDate(0, 1, -1).Format("2006-01-02"),
+		monthStart.Format("2006-01-02"),
 		time.Now())
 	require.NoError(t, err)
 	require.NoError(t, model.LOG_DB.Create(&[]model.Log{
@@ -93,8 +129,10 @@ func TestGetOrganizationInvoiceBuildsMissingSummaryInBackgroundAndIncludesNoUsag
 
 	invoice, err := GetOrganizationInvoice(organizationId, period, false)
 	require.NoError(t, err)
-	assert.Equal(t, model.OrganizationInvoiceGenerationStatusGenerating, invoice.GenerationStatus)
-
+	require.Equal(t, model.OrganizationInvoiceGenerationStatusUnavailable, invoice.GenerationStatus)
+	require.NoError(t, model.LOG_DB.Create(&model.Log{UserId: 1, Type: model.LogTypeConsume, CreatedAt: period.EndTimestamp + 1}).Error)
+	invoice, err = RecalculateOrganizationInvoice(t.Context(), organizationId, period, invoice.RecalculationToken)
+	require.NoError(t, err)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
@@ -123,7 +161,8 @@ func TestGetOrganizationInvoiceBuildsMissingSummaryInBackgroundAndIncludesNoUsag
 	invoice, err = GetOrganizationInvoice(organizationId, period, false)
 	require.NoError(t, err)
 	require.Equal(t, model.OrganizationInvoiceGenerationStatusReady, invoice.GenerationStatus)
-	assert.Equal(t, "1.0000000000", invoice.Accounts[0].Financials.CurrentBalanceAmountUSD)
+	assert.Empty(t, invoice.Accounts[0].Financials.CurrentBalanceAmountUSD)
+	assert.Equal(t, "6.5000000000", invoice.Accounts[0].Financials.ClosingBalanceAmountUSD)
 }
 
 func TestGetOrganizationInvoicePublishesConsumptionWithIndependentWalletWarning(t *testing.T) {
@@ -150,18 +189,20 @@ func TestGetOrganizationInvoicePublishesConsumptionWithIndependentWalletWarning(
 		JoinedAt:       1,
 		BillingStartAt: 1,
 	}).Error)
-	now := time.Now()
-	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local)
+	now := model.BillingCalendarDay(time.Now()).AddDate(0, 0, -1)
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
 	period, err := model.NewOrganizationInvoicePeriod(
 		monthStart.Format("2006-01-02"),
-		monthStart.AddDate(0, 1, -1).Format("2006-01-02"),
+		monthStart.Format("2006-01-02"),
 		time.Now())
 	require.NoError(t, err)
 
 	invoice, err := GetOrganizationInvoice(organizationId, period, false)
 	require.NoError(t, err)
-	require.Equal(t, model.OrganizationInvoiceGenerationStatusGenerating, invoice.GenerationStatus)
-
+	require.Equal(t, model.OrganizationInvoiceGenerationStatusUnavailable, invoice.GenerationStatus)
+	require.NoError(t, model.LOG_DB.Create(&model.Log{UserId: 1, Type: model.LogTypeConsume, CreatedAt: period.EndTimestamp + 1}).Error)
+	_, err = RecalculateOrganizationInvoice(t.Context(), organizationId, period, invoice.RecalculationToken)
+	require.NoError(t, err)
 	waitForOrganizationInvoiceSummaries(t, organizationId, map[string]model.OrganizationInvoiceSummaryStatus{period.StartDate: model.OrganizationInvoiceSummaryStatusReady})
 	invoice, err = GetOrganizationInvoice(organizationId, period, false)
 	require.NoError(t, err)
@@ -196,7 +237,7 @@ func TestGetOrganizationInvoiceRebuildsInconsistentPublication(t *testing.T) {
 			require.NoError(t, model.DB.Create(&model.OrganizationMember{
 				OrganizationId: orgID, UserId: userID, Role: model.OrganizationRoleMember, JoinedAt: 1, BillingStartAt: 1,
 			}).Error)
-			period, err := model.NewOrganizationInvoicePeriod("2026-09-01", "2026-09-30", time.Now())
+			period, err := model.NewOrganizationInvoicePeriod("2026-09-01", "2026-09-01", time.Now())
 			require.NoError(t, err)
 			require.NoError(t, model.LOG_DB.Create(&model.Log{
 				UserId: userID, CreatedAt: period.StartTimestamp + 1, Type: model.LogTypeConsume, ModelName: "gpt-4o", Quota: 80,
@@ -209,7 +250,11 @@ func TestGetOrganizationInvoiceRebuildsInconsistentPublication(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, ready)
 			var stored map[string]any
-			require.NoError(t, common.Unmarshal(ready.Payload, &stored))
+			day, err := model.DecodeOrganizationInvoiceSummary(*ready)
+			require.NoError(t, err)
+			raw, err := common.Marshal(day)
+			require.NoError(t, err)
+			require.NoError(t, common.Unmarshal(raw, &stored))
 			switch scenario {
 			case "missing total":
 				delete(stored, "gross_total_quota")
@@ -228,12 +273,19 @@ func TestGetOrganizationInvoiceRebuildsInconsistentPublication(t *testing.T) {
 			}
 			payload, err := common.Marshal(stored)
 			require.NoError(t, err)
-			require.NoError(t, model.DB.Model(ready).Update("payload", payload).Error)
+			require.NoError(t, model.DB.Model(ready).UpdateColumns(map[string]any{"payload": payload, "wallet_build_version": 1}).Error)
+			_, err = model.MigrateOrganizationInvoiceDays(t.Context())
+			require.Error(t, err, "invalid legacy facts must not be published")
 
 			invoice, err := GetOrganizationInvoice(orgID, period, false)
 			require.NoError(t, err)
-			assert.Equal(t, model.OrganizationInvoiceGenerationStatusGenerating, invoice.GenerationStatus)
-			assert.False(t, invoice.PreviousPublication)
+			require.Equal(t, model.OrganizationInvoiceGenerationStatusFailed, invoice.GenerationStatus)
+			assert.Equal(t, model.OrganizationInvoiceFailureKindData, invoice.FailureReason)
+			missing, err := model.ClaimNextOrganizationInvoiceBuild(t.Context(), 0)
+			require.NoError(t, err)
+			require.Nil(t, missing, "a read must never repair a damaged publication")
+			_, err = RecalculateOrganizationInvoice(t.Context(), orgID, period, invoice.RecalculationToken)
+			require.NoError(t, err)
 			next, err := model.ClaimNextOrganizationInvoiceBuild(t.Context(), 0)
 			require.NoError(t, err)
 			require.NotNil(t, next)
@@ -251,4 +303,76 @@ func TestGetOrganizationInvoiceRebuildsInconsistentPublication(t *testing.T) {
 			assert.Equal(t, invoice.GrossTotalQuota, invoice.ModelRows[0].GrossQuota)
 		})
 	}
+}
+
+func TestOrganizationInvoiceDailyCoverageAndExplicitRecalculation(t *testing.T) {
+	truncate(t)
+	const org = 7821
+	require.NoError(t, model.DB.Create(&model.Organization{Id: org, Name: "daily coverage", CreatedAt: 1}).Error)
+	period := mustOrganizationInvoicePeriod(t, "2026-03-30", "2026-04-03")
+	days, err := model.OrganizationInvoiceDays(period)
+	require.NoError(t, err)
+	invoice, err := GetOrganizationInvoice(org, period, false)
+	require.NoError(t, err)
+	assert.Equal(t, "none", invoice.Coverage.Status)
+	assert.Equal(t, "unavailable", invoice.GenerationStatus)
+	assert.Nil(t, invoice.Build)
+	emptyToken := invoice.RecalculationToken
+	for _, i := range []int{0, 2, 3} {
+		day := days[i]
+		row, _, err := model.RegisterOrganizationInvoiceSummary(org, day, false, common.GetTimestamp())
+		require.NoError(t, err)
+		inv := &model.OrganizationInvoice{
+			Period: day, CoveragePeriod: day, SourceAsOf: day.EndTimestamp, Revision: row.Revision, GenerationStatus: "ready",
+			Accounts: []model.OrganizationInvoiceAccount{}, CategoryRows: []model.OrganizationInvoiceCategoryRow{}, ModelRows: []model.OrganizationInvoiceModelRow{},
+			ExpenseCoverage: model.OrganizationInvoiceExpenseCoverage{Status: "complete"},
+		}
+		require.NoError(t, model.CompleteOrganizationInvoiceSummaryWithMetrics(row, inv, ""))
+	}
+	_, err = RecalculateOrganizationInvoice(t.Context(), org, period, emptyToken)
+	require.ErrorIs(t, err, model.ErrOrganizationInvoiceBuildSuperseded)
+	invoice, err = GetOrganizationInvoice(org, period, false)
+	require.NoError(t, err)
+	require.True(t, invoice.Partial())
+	assert.Zero(t, invoice.GrossTotalQuota, "published zero is known")
+	assert.Equal(t, [][2]string{{"2026-03-30", "2026-03-30"}, {"2026-04-01", "2026-04-02"}}, invoice.Coverage.CoveredIntervals)
+	assert.Equal(t, [][2]string{{"2026-03-31", "2026-03-31"}, {"2026-04-03", "2026-04-03"}}, invoice.Coverage.MissingIntervals)
+	assert.Equal(t, days[3].EndTimestamp, invoice.Coverage.AsOf)
+	assert.False(t, invoice.EligibleForOfficialIssue(common.GetTimestamp()))
+	progress, err := GetOrganizationInvoiceProgress(t.Context(), org, period)
+	require.NoError(t, err)
+	assert.False(t, progress.Generating)
+	assert.Equal(t, invoice.ProgressVersion, progress.Version)
+	refreshed, err := RecalculateOrganizationInvoice(t.Context(), org, period, invoice.RecalculationToken)
+	require.NoError(t, err)
+	require.True(t, refreshed.Partial())
+	assert.True(t, refreshed.PreviousPublication)
+	require.NotNil(t, refreshed.Build)
+	var jobs int64
+	require.NoError(t, model.DB.Model(&model.OrganizationInvoicePeriodSummary{}).Where("organization_id = ? AND status = ?", org, model.OrganizationInvoiceSummaryStatusBuilding).Count(&jobs).Error)
+	assert.EqualValues(t, 5, jobs)
+}
+
+func TestOrganizationInvoiceRestoredSourceCutoff(t *testing.T) {
+	truncate(t)
+	today := model.BillingCalendarDay(time.Now())
+	now := today.Add(10 * time.Hour)
+	last := today.AddDate(0, 0, -9)
+	require.NoError(t, model.LOG_DB.Create(&model.Log{UserId: 7812, Type: model.LogTypeConsume, CreatedAt: last.Add(time.Hour).Unix()}).Error)
+	through, err := model.OrganizationInvoiceSourceThrough(t.Context(), now)
+	require.NoError(t, err)
+	assert.Equal(t, last.Unix()-1, through)
+	period := invoiceCalendarPeriod(last, last)
+	const org = 7813
+	require.NoError(t, model.DB.Create(&model.Organization{Id: org, Name: "restored", CreatedAt: 1}).Error)
+	row, _, err := model.RegisterOrganizationInvoiceSummary(org, period, false, now.Unix())
+	require.NoError(t, err)
+	published, yielded := runOrganizationInvoiceBuildItem(t.Context(), &model.OrganizationInvoiceBuildItem{Summary: row, Period: period})
+	assert.False(t, published)
+	assert.False(t, yielded)
+	invoice, err := GetOrganizationInvoice(org, period, false)
+	require.NoError(t, err)
+	assert.Equal(t, "none", invoice.Coverage.Status)
+	assert.Equal(t, "unavailable", invoice.GenerationStatus)
+	assert.Nil(t, invoice.Build)
 }

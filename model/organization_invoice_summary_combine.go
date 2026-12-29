@@ -2,41 +2,22 @@ package model
 
 import (
 	"errors"
-	"math"
 	"sort"
 	"time"
-
-	"github.com/shopspring/decimal"
 )
-
-func SplitOrganizationInvoicePeriod(period OrganizationInvoicePeriod) ([]OrganizationInvoicePeriod, error) {
-	months, err := organizationInvoiceMonths(period)
-	if err != nil {
-		return nil, err
-	}
-	periods := make([]OrganizationInvoicePeriod, 0, len(months))
-	for _, month := range months {
-		periods = append(periods, OrganizationInvoicePeriod{
-			StartDate:      time.Unix(month.start, 0).In(organizationInvoiceLocation).Format("2006-01-02"),
-			EndDate:        time.Unix(month.end, 0).In(organizationInvoiceLocation).Format("2006-01-02"),
-			Timezone:       OrganizationInvoiceTimezone,
-			StartTimestamp: month.start,
-			EndTimestamp:   month.end,
-		})
-	}
-	return periods, nil
-}
 
 func CombineOrganizationInvoiceSummaries(
 	period OrganizationInvoicePeriod,
 	invoices []*OrganizationInvoice,
 ) (*OrganizationInvoice, error) {
 	if len(invoices) == 0 {
-		return nil, errors.New("organization invoice has no ready monthly summaries")
+		return nil, errors.New("organization invoice has no ready daily summaries")
 	}
 	type accountAccumulator struct {
 		account   OrganizationInvoiceAccount
 		financial OrganizationInvoiceAccountFinancials
+		lastEnd   int64
+		gap       bool
 	}
 	type categoryAccumulator struct {
 		row           OrganizationInvoiceCategoryRow
@@ -52,6 +33,7 @@ func CombineOrganizationInvoiceSummaries(
 		CalculationVersion: OrganizationInvoiceSummaryCalculationVersion,
 		Period:             period,
 		Currency:           "USD",
+		OverviewOnly:       invoices[0] != nil && invoices[0].OverviewOnly,
 	}
 	scale, err := result.quotaScaleForDisplay()
 	if err != nil {
@@ -60,14 +42,25 @@ func CombineOrganizationInvoiceSummaries(
 	result.presentationQuotaPerUSD = scale.String()
 	var publishedOrg int
 	publications := make([]OrganizationInvoicePeriodSummary, 0, len(invoices))
+	var priorEnd int64
 	for _, invoice := range invoices {
 		if invoice == nil || invoice.GenerationStatus != OrganizationInvoiceGenerationStatusReady {
-			return nil, errors.New("organization invoice monthly summary is not ready")
+			return nil, errors.New("organization invoice daily summary is not ready")
 		}
+		if invoice.OverviewOnly != result.OverviewOnly {
+			return nil, errors.New("cannot combine overview and full organization invoices")
+		}
+		if priorEnd > 0 && invoice.Period.StartTimestamp <= priorEnd {
+			return nil, errors.New("overlapping invoice publications")
+		}
+		priorEnd = invoice.Period.EndTimestamp
 		ref := invoice.publicationReference
 		if ref.ID > 0 {
+			if publishedOrg != 0 && publishedOrg != ref.OrganizationID {
+				return nil, errors.New("invoice organizations do not match")
+			}
 			publishedOrg = ref.OrganizationID
-			publications = append(publications, OrganizationInvoicePeriodSummary{Id: ref.ID, Revision: ref.Revision, Status: OrganizationInvoiceSummaryStatusReady})
+			publications = append(publications, OrganizationInvoicePeriodSummary{Id: ref.ID, Revision: ref.Revision, WalletDependencyPending: ref.WalletDependencyPending, Status: OrganizationInvoiceSummaryStatusReady})
 		}
 		if err := mergeOrganizationInvoiceExpenseCoverage(&result.ExpenseCoverage, invoice.ExpenseCoverage); err != nil {
 			return nil, err
@@ -107,9 +100,11 @@ func CombineOrganizationInvoiceSummaries(
 			if wallet.ReconciliationStatus != "unavailable" && (wallet.Flow == nil || wallet.walletBalances == nil) {
 				result.WalletWarning = "wallet quota evidence unavailable; recalculate the period"
 			}
-			if err := wallet.applyWalletUSD(account.UserId, scale); err != nil {
-				return nil, err
+			if item.lastEnd != 0 && item.lastEnd+1 != invoice.Period.StartTimestamp {
+				item.gap = true
 			}
+			item.lastEnd = invoice.Period.EndTimestamp
+			item.account.exportName = account.exportName
 			if err := addOrganizationInvoiceFinancials(&item.financial, wallet); err != nil {
 				return nil, err
 			}
@@ -122,9 +117,11 @@ func CombineOrganizationInvoiceSummaries(
 			item, exists := categories[row.CategoryKey]
 			if !exists {
 				item = &categoryAccumulator{
-					row:           row,
-					models:        make(map[string]struct{}),
-					accountQuotas: make(map[int]int64),
+					row:    row,
+					models: make(map[string]struct{}),
+				}
+				if !result.OverviewOnly {
+					item.accountQuotas = make(map[int]int64)
 				}
 				item.row.GrossQuota = 0
 				categories[row.CategoryKey] = item
@@ -135,12 +132,8 @@ func CombineOrganizationInvoiceSummaries(
 			if err := addOrganizationInvoiceQuota(&item.row.GrossQuota, row.GrossQuota); err != nil {
 				return nil, err
 			}
-			for _, amount := range row.AccountAmounts {
-				quota := item.accountQuotas[amount.UserId]
-				if err := addOrganizationInvoiceQuota(&quota, amount.GrossQuota); err != nil {
-					return nil, err
-				}
-				item.accountQuotas[amount.UserId] = quota
+			if err := mergeOrganizationInvoiceAccountAmounts(item.accountQuotas, row.AccountAmounts); err != nil {
+				return nil, err
 			}
 		}
 
@@ -148,27 +141,33 @@ func CombineOrganizationInvoiceSummaries(
 			item, exists := models[row.ModelName]
 			if !exists {
 				item = &organizationInvoiceModelAccumulator{
-					modelName:     row.ModelName,
-					categoryKey:   row.CategoryKey,
-					accountQuotas: make(map[int]int64),
+					modelName:   row.ModelName,
+					categoryKey: row.CategoryKey,
+				}
+				if !result.OverviewOnly {
+					item.accountQuotas = make(map[int]int64)
 				}
 				models[row.ModelName] = item
 			}
 			if err := addOrganizationInvoiceQuota(&item.grossQuota, row.GrossQuota); err != nil {
 				return nil, err
 			}
-			for _, amount := range row.AccountAmounts {
-				quota := item.accountQuotas[amount.UserId]
-				if err := addOrganizationInvoiceQuota(&quota, amount.GrossQuota); err != nil {
-					return nil, err
-				}
-				item.accountQuotas[amount.UserId] = quota
+			if err := mergeOrganizationInvoiceAccountAmounts(item.accountQuotas, row.AccountAmounts); err != nil {
+				return nil, err
 			}
 		}
 	}
 
 	result.Accounts = make([]OrganizationInvoiceAccount, 0, len(accounts))
 	for _, item := range accounts {
+		if err := item.financial.applyWalletUSD(item.account.UserId, scale); err != nil {
+			return nil, err
+		}
+		if item.gap && item.financial.ReconciliationStatus != "unavailable" {
+			item.financial.OpeningBalanceAmountUSD = ""
+			item.financial.ClosingBalanceAmountUSD = ""
+			item.financial.ReconciliationStatus = "incomplete"
+		}
 		item.account.Financials = item.financial
 		result.Accounts = append(result.Accounts, item.account)
 	}
@@ -210,14 +209,18 @@ func CombineOrganizationInvoiceSummaries(
 		result.CoveragePeriod.Timezone = period.Timezone
 		result.CoveragePeriod.EndDate = time.Unix(result.CoveragePeriod.EndTimestamp, 0).In(organizationInvoiceLocation).Format("2006-01-02")
 	}
-	discounts, err := combineOrganizationInvoiceDiscounts(invoices)
+	if result.OverviewOnly {
+		result.OverviewDiscount, err = combineOrganizationInvoiceOverviewDiscounts(invoices)
+	} else {
+		result.Discounts, err = combineOrganizationInvoiceDiscounts(invoices)
+	}
 	if err != nil {
 		return nil, err
 	}
-	result.Discounts = discounts
+	result.PendingSettlementCount = result.ExpenseCoverage.PendingSettlementCount
 	result.applyConsumptionUSD(scale)
 	if len(publications) == len(invoices) {
-		periods, err := SplitOrganizationInvoicePeriod(period)
+		periods, err := OrganizationInvoiceDays(period)
 		if err != nil {
 			return nil, err
 		}
@@ -226,66 +229,92 @@ func CombineOrganizationInvoiceSummaries(
 	return result, nil
 }
 
-func addOrganizationInvoiceFinancials(
-	target *OrganizationInvoiceAccountFinancials,
-	value OrganizationInvoiceAccountFinancials,
-) error {
-	if value.ReconciliationStatus == "unavailable" || target.ReconciliationStatus == "unavailable" {
+func mergeOrganizationInvoiceAccountAmounts(quotas map[int]int64, amounts []OrganizationInvoiceAccountAmount) error {
+	if quotas == nil {
+		return nil
+	}
+	for _, amount := range amounts {
+		quota := quotas[amount.UserId]
+		if err := addOrganizationInvoiceQuota(&quota, amount.GrossQuota); err != nil {
+			return err
+		}
+		quotas[amount.UserId] = quota
+	}
+	return nil
+}
+
+func combineOrganizationInvoiceOverviewDiscounts(invoices []*OrganizationInvoice) (*BillingDiscountCoverage, error) {
+	var total BillingDiscountCoverage
+	deltas := make(map[string]int64)
+	incomplete := false
+	for _, invoice := range invoices {
+		day := invoice.OverviewDiscount
+		if day == nil {
+			day = &BillingDiscountCoverage{Eligible: invoice.ExpenseCoverage.TotalRows}
+			if invoice.Discounts != nil {
+				day.Eligible = invoice.Discounts.RawRows
+			}
+			incomplete = true
+		}
+		if day.UnknownScope || (invoice.Discounts != nil && invoice.Discounts.Status != "complete") {
+			incomplete = true
+		}
+		for _, field := range []struct {
+			target *int64
+			value  int64
+		}{
+			{&total.Base, day.Base}, {&total.Charged, day.Charged},
+			{&total.Eligible, day.Eligible}, {&total.Verified, day.Verified},
+		} {
+			if err := addOrganizationInvoiceQuota(field.target, field.value); err != nil {
+				return nil, err
+			}
+		}
+		for key, delta := range invoice.discountDeltas {
+			net, err := addOrganizationInvoiceSignedQuota(deltas[key], delta)
+			if err != nil {
+				return nil, err
+			}
+			deltas[key] = net
+		}
+	}
+	// Classify after combining the same pricing group across all days,
+	// exactly as for the full report. The checked totals bound both sums.
+	for _, delta := range deltas {
+		total.Discount += max(0, delta)
+		total.Markup += max(0, -delta)
+	}
+	// CustomerCoverage determines scope once for the entire requested period.
+	total.UnknownScope = incomplete && total.Eligible <= total.Verified
+	return &total, nil
+}
+
+// Sum recorded integer movements and convert once, retaining the first
+// opening and final closing. A missing observation is never a zero balance.
+func addOrganizationInvoiceFinancials(target *OrganizationInvoiceAccountFinancials, value OrganizationInvoiceAccountFinancials) error {
+	if value.Flow == nil || value.walletBalances == nil || value.ReconciliationStatus == "unavailable" || target.ReconciliationStatus == "unavailable" {
 		*target = OrganizationInvoiceAccountFinancials{ReconciliationStatus: "unavailable", CalculationVersion: OrganizationInvoiceSummaryCalculationVersion}
 		return nil
 	}
-	if target.CalculationVersion == 0 {
-		target.OpeningBalanceAmountUSD = value.OpeningBalanceAmountUSD
-		target.SourceFactsComplete = value.SourceFactsComplete
+	if target.Flow == nil {
+		*target = value
+		flow, balances := *value.Flow, *value.walletBalances
+		target.Flow = &flow
+		target.walletBalances = &balances
+		return nil
 	}
-	if target.CalculationVersion != 0 {
-		target.SourceFactsComplete = target.SourceFactsComplete && value.SourceFactsComplete
+	if err := addOrganizationInvoiceWalletFlow(target.Flow, *value.Flow); err != nil {
+		return err
 	}
-	fields := []struct {
-		target *string
-		value  string
-	}{
-		{&target.PaymentTopUpAmountUSD, value.PaymentTopUpAmountUSD},
-		{&target.AdminIncreaseAmountUSD, value.AdminIncreaseAmountUSD},
-		{&target.OtherIdentifiedInflowAmountUSD, value.OtherIdentifiedInflowAmountUSD},
-		{&target.AdminDecreaseAmountUSD, value.AdminDecreaseAmountUSD},
-		{&target.TotalInflowAmountUSD, value.TotalInflowAmountUSD},
-		{&target.AIWalletDeductionAmountUSD, value.AIWalletDeductionAmountUSD},
-		{&target.OtherDeductionAmountUSD, value.OtherDeductionAmountUSD},
-		{&target.TotalDeductionAmountUSD, value.TotalDeductionAmountUSD},
-	}
-	if value.WalletRefundAmountUSD != "" {
-		fields = append(fields, struct {
-			target *string
-			value  string
-		}{&target.WalletRefundAmountUSD, value.WalletRefundAmountUSD})
-	}
-	for _, field := range fields {
-		left := decimal.Zero
-		if *field.target != "" {
-			parsed, err := decimal.NewFromString(*field.target)
-			if err != nil {
-				return err
-			}
-			left = parsed
-		}
-		right, err := decimal.NewFromString(field.value)
-		if err != nil {
-			return err
-		}
-		*field.target = left.Add(right).StringFixed(10)
-	}
-	target.CurrentBalanceAmountUSD = value.CurrentBalanceAmountUSD
-	target.ClosingBalanceAmountUSD = value.ClosingBalanceAmountUSD
-	target.ReconciliationDifferenceAmountUSD = value.ReconciliationDifferenceAmountUSD
+	target.SourceFactsComplete = target.SourceFactsComplete && value.SourceFactsComplete
 	if target.ReconciliationStatus != "incomplete" {
 		target.ReconciliationStatus = value.ReconciliationStatus
 	}
-	target.CalculationVersion = value.CalculationVersion
-	if (value.NetDeltaQuota > 0 && target.NetDeltaQuota > math.MaxInt64-value.NetDeltaQuota) ||
-		(value.NetDeltaQuota < 0 && target.NetDeltaQuota < math.MinInt64-value.NetDeltaQuota) {
-		return errors.New("organization invoice net delta overflow")
-	}
-	target.NetDeltaQuota += value.NetDeltaQuota
-	return nil
+	target.ClosingBalanceAmountUSD = value.ClosingBalanceAmountUSD
+	target.walletBalances.Closing = value.walletBalances.Closing
+	target.walletBalances.Difference = value.walletBalances.Difference
+	target.ReconciliationDifferenceAmountUSD = value.ReconciliationDifferenceAmountUSD
+	var err error
+	target.NetDeltaQuota, err = addOrganizationInvoiceSignedQuota(target.NetDeltaQuota, value.NetDeltaQuota)
+	return err
 }

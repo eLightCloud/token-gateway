@@ -29,14 +29,14 @@ func TestWriteOrganizationInvoiceCSVUsesConciseAccountFinancialRows(t *testing.T
 				UserId: 11, Username: "alice", DisplayName: "A***e", GrossAmountUSD: "1.25",
 				Financials: model.OrganizationInvoiceAccountFinancials{
 					OpeningBalanceAmountUSD: "4", PaymentTopUpAmountUSD: "10", AdminIncreaseAmountUSD: "2.5",
-					TotalInflowAmountUSD: "12.5", CurrentBalanceAmountUSD: "6.25",
+					TotalInflowAmountUSD: "12.5", ClosingBalanceAmountUSD: "6.25",
 				},
 			},
 			{
 				UserId: 12, Username: "bob", GrossAmountUSD: "0.75",
 				Financials: model.OrganizationInvoiceAccountFinancials{
 					OpeningBalanceAmountUSD: "2.5", PaymentTopUpAmountUSD: "0", AdminIncreaseAmountUSD: "3",
-					TotalInflowAmountUSD: "3", CurrentBalanceAmountUSD: "1.5",
+					TotalInflowAmountUSD: "3", ClosingBalanceAmountUSD: "1.5",
 				},
 			},
 		},
@@ -94,7 +94,7 @@ func TestWriteOrganizationInvoiceCSVUsesConciseAccountFinancialRows(t *testing.T
 	assert.Equal(t, []string{"用户上期余额", "4.000000", "2.500000", ""}, rows["用户上期余额"])
 	assert.Equal(t, []string{"用户当期流入金额", "12.500000", "3.000000", ""}, rows["用户当期流入金额"])
 	assert.Equal(t, []string{"用户当期消费金额", "1.250000", "0.750000", ""}, rows["用户当期消费金额"])
-	assert.Equal(t, []string{"用户当前余额", "6.250000", "1.500000", ""}, rows["用户当前余额"])
+	assert.Equal(t, []string{"用户期末余额", "6.250000", "1.500000", ""}, rows["用户期末余额"])
 	assert.Contains(t, records, []string{"真实姓名", "张宇", "", ""})
 	assert.Equal(t, []string{"模型", "alice", "bob", "合计", "占比"}, rows["模型"])
 	assert.Equal(t, []string{"GPT", "1.250000", "0.750000", "2.000000"}, rows["GPT"])

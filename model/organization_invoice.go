@@ -14,12 +14,14 @@ import (
 )
 
 const (
-	OrganizationInvoiceTimezone                   = common.BeijingTimezone
-	organizationInvoiceMaxMonths                  = 24
-	organizationInvoiceFallbackCategoryPrefix     = "model."
-	OrganizationInvoiceGenerationStatusGenerating = "generating"
-	OrganizationInvoiceGenerationStatusReady      = "ready"
-	OrganizationInvoiceGenerationStatusOutOfScope = "out_of_scope"
+	OrganizationInvoiceTimezone                    = common.BeijingTimezone
+	organizationInvoiceMaxMonths                   = 24
+	organizationInvoiceFallbackCategoryPrefix      = "model."
+	OrganizationInvoiceGenerationStatusGenerating  = "generating"
+	OrganizationInvoiceGenerationStatusFailed      = "failed"
+	OrganizationInvoiceGenerationStatusReady       = "ready"
+	OrganizationInvoiceGenerationStatusOutOfScope  = "out_of_scope"
+	OrganizationInvoiceGenerationStatusUnavailable = "unavailable"
 )
 
 var organizationInvoiceLocation = common.BeijingBillingLocation
@@ -45,6 +47,7 @@ type OrganizationInvoicePeriod struct {
 }
 
 type OrganizationInvoiceAccount struct {
+	exportName     string
 	UserId         int                                  `json:"user_id"`
 	Username       string                               `json:"username"`
 	DisplayName    string                               `json:"display_name,omitempty"`
@@ -64,7 +67,7 @@ type OrganizationInvoiceCategoryRow struct {
 	CategoryName   string                             `json:"category_name"`
 	Fallback       bool                               `json:"fallback"`
 	Models         []string                           `json:"models"`
-	AccountAmounts []OrganizationInvoiceAccountAmount `json:"account_amounts"`
+	AccountAmounts []OrganizationInvoiceAccountAmount `json:"account_amounts,omitempty"`
 	GrossQuota     int64                              `json:"gross_quota"`
 	GrossAmountUSD string                             `json:"gross_amount_usd"`
 }
@@ -72,13 +75,20 @@ type OrganizationInvoiceCategoryRow struct {
 type OrganizationInvoiceModelRow struct {
 	ModelName      string                             `json:"model_name"`
 	CategoryKey    string                             `json:"category_key"`
-	AccountAmounts []OrganizationInvoiceAccountAmount `json:"account_amounts"`
+	AccountAmounts []OrganizationInvoiceAccountAmount `json:"account_amounts,omitempty"`
 	GrossQuota     int64                              `json:"gross_quota"`
 	GrossAmountUSD string                             `json:"gross_amount_usd"`
 	SharePercent   string                             `json:"share_percent"`
 }
 
 type OrganizationInvoice struct {
+	OverviewOnly            bool                     `json:"overview_only,omitempty"`
+	OverviewDiscount        *BillingDiscountCoverage `json:"-"`
+	discountDeltas          map[string]int64
+	Coverage                *OrganizationInvoiceCoverage `json:"coverage,omitempty"`
+	ProgressVersion         string                       `json:"progress_version,omitempty"`
+	PendingSettlementCount  int64                        `json:"pending_settlement_count"`
+	exportOrganizationName  string
 	presentationQuotaPerUSD string
 	publicationReference    organizationInvoicePublicationReference
 	publicationToken        string
@@ -91,6 +101,7 @@ type OrganizationInvoice struct {
 	EvidenceAsOf            int64                              `json:"evidence_as_of"`
 	WalletWarning           string                             `json:"wallet_warning,omitempty"`
 	GenerationStatus        string                             `json:"generation_status"`
+	FailureReason           string                             `json:"failure_reason,omitempty"`
 	SourceAsOf              int64                              `json:"source_as_of"`
 	CalculationVersion      int                                `json:"calculation_version"`
 	Revision                int                                `json:"revision"`
@@ -107,8 +118,7 @@ type OrganizationInvoice struct {
 }
 
 // OrganizationInvoiceBuildInfo is the lightweight polling contract for
-// in-flight generation: it names the month actually being built (which may be
-// an earlier dependency of the requested period), the persisted stage, and a
+// in-flight generation: it names the day actually being built, the persisted stage, and a
 // coarse shard-based percentage. It never relabels the requested Period.
 type OrganizationInvoiceBuildInfo struct {
 	Status   string                    `json:"status"`
@@ -438,6 +448,7 @@ func buildOrganizationInvoiceAccounts(
 		accounts = append(accounts, OrganizationInvoiceAccount{
 			UserId:         scope.userId,
 			Username:       OrganizationBillingUsername(user.Username, scope.userId),
+			exportName:     user.DisplayName,
 			DisplayName:    MaskOrganizationBillingName(user.DisplayName),
 			GrossQuota:     quota,
 			GrossAmountUSD: organizationInvoiceAmountString(quota),
@@ -457,6 +468,9 @@ func buildOrganizationInvoiceAccounts(
 }
 
 func buildOrganizationInvoiceAccountAmounts(quotas map[int]int64, accounts []OrganizationInvoiceAccount) []OrganizationInvoiceAccountAmount {
+	if quotas == nil { // An overview omits the entire account matrix.
+		return nil
+	}
 	items := make([]OrganizationInvoiceAccountAmount, 0, len(accounts))
 	for _, account := range accounts {
 		quota := quotas[account.UserId]

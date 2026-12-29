@@ -71,11 +71,7 @@ func OrganizationInvoiceIssue(admin bool) gin.HandlerFunc {
 			organizationInvoiceArchiveError(c, err)
 			return
 		}
-		details, err := prepareOrganizationInvoiceDelivery(org, invoice)
-		if err != nil {
-			organizationInvoiceArchiveError(c, err)
-			return
-		}
+		details := prepareOrganizationInvoiceDelivery(invoice)
 		if invoice.Export == nil || invoice.Export.Version != request.Version {
 			organizationInvoiceArchiveError(c, errBillingExportVersionChanged)
 			return

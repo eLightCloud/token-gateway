@@ -58,43 +58,12 @@ func verifyOrganizationInvoiceFundingEvidence(tx *gorm.DB, evidence []byte) (int
 	return 0, nil
 }
 
-func verifyOrganizationInvoiceIssueFunding(tx *gorm.DB, org int, period OrganizationInvoicePeriod, rows []OrganizationInvoicePeriodSummary) error {
-	prior, _, err := organizationInvoicePriorMonths(tx, org, period)
-	if err != nil {
-		return err
-	}
-	if len(prior) > 0 {
-		var carry []OrganizationInvoicePeriodSummary
-		if err := organizationInvoiceRecalculationRows(tx, org, prior).
-			Select("id", "status", "period_start", "period_end", "finalized", "wallet_dependency_pending", "funding_evidence").
-			Find(&carry).Error; err != nil {
-			return err
-		}
-		if len(carry) != len(prior) {
-			return ErrOrganizationInvoiceIssueBlocked
-		}
-		rows = append(rows, carry...)
-	}
-	for _, row := range rows {
-		if !row.Finalized || row.WalletDependencyPending || row.Status != OrganizationInvoiceSummaryStatusReady {
-			return ErrOrganizationInvoiceIssueBlocked
-		}
-		if _, err := verifyOrganizationInvoiceFundingEvidence(tx, row.FundingEvidence); err != nil {
-			if errors.Is(err, ErrOrganizationInvoiceBuildSuperseded) {
-				return ErrOrganizationInvoiceArchiveChanged
-			}
-			return err
-		}
-	}
-	return nil
-}
-
-// Recheck one older closed publication per calendar pass, including custom
-// periods. A persisted check time rotates through history across restarts.
+// Rotate one closed day per pass to detect newly committed funding records.
 func RecheckHistoricalOrganizationInvoiceFunding(ctx context.Context, org int, now time.Time) (bool, error) {
 	before := BillingCalendarDay(now).AddDate(0, 0, -1).Unix()
 	var summary OrganizationInvoicePeriodSummary
 	if err := DB.WithContext(ctx).Select("id, organization_id, revision, period_start, period_end, funding_evidence").
+		Where("period_end = period_start + ?", billingDaySeconds-1).
 		Where("organization_id = ? AND calculation_version = ? AND status = ? AND finalized = ? AND period_end < ? AND funding_checked_at <= ?",
 			org, OrganizationInvoiceSummaryCalculationVersion, OrganizationInvoiceSummaryStatusReady, true, before, now.Add(-organizationInvoiceFundingCheckInterval).Unix()).
 		Order("funding_checked_at, period_end DESC, id").Limit(1).Find(&summary).Error; err != nil || summary.Id == 0 {
@@ -128,9 +97,6 @@ func recheckOrganizationInvoiceFunding(ctx context.Context, summary Organization
 	}
 	var queued bool
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).Select("id").First(&Organization{}, summary.OrganizationId).Error; err != nil {
-			return err
-		}
 		updates := map[string]any{"status": OrganizationInvoiceSummaryStatusInvalidated, "error": "wallet funding evidence changed", "updated_at": now.Unix()}
 		result := current(tx).Updates(updates)
 		if result.Error != nil || result.RowsAffected == 0 {
@@ -142,10 +108,7 @@ func recheckOrganizationInvoiceFunding(ctx context.Context, summary Organization
 		if changedAt == 0 {
 			return nil
 		}
-		return tx.Model(&OrganizationInvoicePeriodSummary{}).
-			Where("organization_id = ? AND calculation_version = ? AND period_end >= ? AND status IN ?",
-				summary.OrganizationId, OrganizationInvoiceSummaryCalculationVersion, changedAt, []OrganizationInvoiceSummaryStatus{OrganizationInvoiceSummaryStatusReady, OrganizationInvoiceSummaryStatusBuilding}).
-			Scopes(excludeOpenDailyInvoicePreview).Updates(updates).Error
+		return markOrganizationInvoiceWalletDependents(tx, summary.OrganizationId, summary.PeriodStart)
 	})
 	return queued, err
 }

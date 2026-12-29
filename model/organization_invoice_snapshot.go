@@ -39,6 +39,9 @@ func DecodeOrganizationInvoiceSummary(summary OrganizationInvoicePeriodSummary) 
 	if summary.Status != OrganizationInvoiceSummaryStatusReady || len(summary.Payload) == 0 {
 		return nil, errors.New("organization invoice summary is not ready")
 	}
+	if summary.WalletBuildVersion == OrganizationInvoiceWalletBuildVersion && summary.PeriodEnd-summary.PeriodStart == billingDaySeconds-1 {
+		return decodeOrganizationInvoiceDay(summary, false)
+	}
 	var invoice OrganizationInvoice
 	// Decode required quota fields as pointers to distinguish missing data from
 	// recorded zero consumption in both old and new publications.
@@ -48,6 +51,7 @@ func DecodeOrganizationInvoiceSummary(summary OrganizationInvoicePeriodSummary) 
 		Accounts     []organizationInvoiceSnapshotAccount      `json:"accounts"`
 		Categories   []organizationInvoiceSnapshotCategory     `json:"category_rows"`
 		Models       []organizationInvoiceSnapshotModel        `json:"model_rows"`
+		ExportNames  map[int]string                            `json:"invoice_export_names"`
 		WalletQuotas map[int]organizationInvoiceSnapshotWallet `json:"wallet_quota_evidence"`
 	}{OrganizationInvoice: &invoice}
 	if err := common.Unmarshal(summary.Payload, &snapshot); err != nil {
@@ -82,6 +86,7 @@ func DecodeOrganizationInvoiceSummary(summary OrganizationInvoicePeriodSummary) 
 		}
 		accountQuotas[entry.UserId] = *entry.Quota
 		entry.OrganizationInvoiceAccount.GrossQuota = *entry.Quota
+		entry.exportName = snapshot.ExportNames[entry.UserId]
 		if wallet, ok := snapshot.WalletQuotas[entry.UserId]; ok {
 			entry.Financials.Flow = &wallet.Flow
 			entry.Financials.walletBalances = &wallet.Balances
@@ -154,7 +159,7 @@ func DecodeOrganizationInvoiceSummary(summary OrganizationInvoicePeriodSummary) 
 	if revision == 0 {
 		revision = summary.Revision
 	}
-	invoice.publicationReference = organizationInvoicePublicationReference{ID: summary.Id, OrganizationID: summary.OrganizationId, Revision: revision}
+	invoice.publicationReference = organizationInvoicePublicationReference{ID: summary.Id, OrganizationID: summary.OrganizationId, Revision: revision, WalletDependencyPending: summary.WalletDependencyPending}
 	return &invoice, nil
 }
 
