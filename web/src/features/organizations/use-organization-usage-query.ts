@@ -33,6 +33,7 @@ import {
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { organizationKeys } from './api'
+import { usageDirectoryParams } from './log-period'
 import {
   recalculateOrganizationUsage,
   useOrganizationRecalculation,
@@ -96,7 +97,7 @@ export function useOrganizationUsageQuery(
     start_timestamp: beijingDateStartToUnix(defaultRange?.startDate ?? ''),
     end_timestamp: beijingDateEndExclusiveToUnix(defaultRange?.endDate ?? ''),
   }
-  const filters = useUsageFilters(defaultRange)
+  const filters = useUsageFilters(defaultRange, props.mode)
   const draftParams: OrganizationUsageParams = {
     start_timestamp: filters.params.start_timestamp,
     end_timestamp: filters.params.end_timestamp,
@@ -114,15 +115,13 @@ export function useOrganizationUsageQuery(
     setAppliedParams(defaultParams)
     filters.setStartDate(defaultRange?.startDate ?? '')
     filters.setEndDate(defaultRange?.endDate ?? '')
+    filters.timeRange?.reset()
     filters.setUserId('')
     filters.setModelName('')
     filters.setChannelId('')
   }
   const params = previousScope === scopeKey ? appliedParams : defaultParams
-  const directoryParams: OrganizationUsageParams = {
-    start_timestamp: params.start_timestamp,
-    end_timestamp: params.end_timestamp,
-  }
+  const directoryParams = usageDirectoryParams(params)
   const directorySnapshotOptions = usageSnapshotOptions(props, directoryParams)
   const sharedDirectory =
     props.mode === 'billing' && hashKey([params]) === hashKey([directoryParams])
@@ -189,10 +188,7 @@ export function useOrganizationUsageQuery(
       }
       requests.push(
         queryClient.fetchQuery({
-          ...usageSnapshotOptions(props, {
-            start_timestamp: submittedParams.start_timestamp,
-            end_timestamp: submittedParams.end_timestamp,
-          }),
+          ...usageSnapshotOptions(props, usageDirectoryParams(submittedParams)),
           staleTime: 0,
         })
       )
@@ -238,7 +234,7 @@ export function useOrganizationUsageQuery(
     filters,
     appliedParams: params,
     hasChanges:
-      hashKey([draftParams]) !== hashKey([params]) || !filters.isDateRangeValid,
+      hashKey([draftParams]) !== hashKey([params]) || !filters.isValid,
     isRefreshing,
     directoryError,
     directoryOptions: payload
@@ -257,7 +253,7 @@ export function useOrganizationUsageQuery(
     refresh: () => {
       if (
         !props.enabled ||
-        !filters.isDateRangeValid ||
+        !filters.isValid ||
         submitting.current ||
         isRefreshing
       ) {

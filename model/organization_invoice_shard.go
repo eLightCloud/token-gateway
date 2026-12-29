@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,12 +22,10 @@ const (
 	organizationInvoiceDefaultShardCleanupBatch   = 1_000
 )
 
-// OrganizationInvoiceUsageShard persists the aggregated usage of one Beijing
-// calendar day (or hour sub-shard) of one monthly summary generation. A shard
-// is a complete recomputation of its slice, so replaying it never double
-// counts; done markers let an interrupted build resume without rescanning
-// earlier days. Shards belong to one summary revision: a re-claimed summary
-// starts a new generation and orphans the old rows for the cleanup loop.
+// OrganizationInvoiceUsageShard stores one time slice within a Beijing day.
+// Each completed slice is replaced as a unit. The worker can resume the
+// same revision without counting completed slices twice. A new revision
+// leaves the old shards for the cleanup loop.
 type OrganizationInvoiceUsageShard struct {
 	Id         int64  `json:"id" gorm:"primaryKey"`
 	SummaryId  int64  `json:"summary_id" gorm:"not null;uniqueIndex:idx_org_invoice_shard_range,priority:1"`
@@ -117,24 +116,39 @@ func aggregateOrganizationInvoiceSlice(
 	sliceStartDay := time.Unix(slice.start, 0).In(organizationInvoiceLocation)
 	periodMonth := sliceStartDay.Year()*100 + int(sliceStartDay.Month())
 	aggregateMap := make(map[organizationInvoiceCellKey]*organizationInvoiceAggregate)
-	for offset := 0; offset < len(members); offset += organizationInvoiceAggregateMemberBatchSize {
-		end := offset + organizationInvoiceAggregateMemberBatchSize
-		if end > len(members) {
-			end = len(members)
-		}
-		membershipFilter, membershipArgs := organizationInvoiceMemberWindowFilter(members[offset:end], slice)
+	columns := "user_id, model_name, COALESCE(sum(quota), 0) AS total_quota, count(*) AS request_count, COALESCE(min(quota), 0) AS min_quota"
+	var args []any
+	checkDiscounts := common.UsingLogDatabase(common.DatabaseTypePostgreSQL)
+	if checkDiscounts {
+		// Prove absence while the consumption rows are already in memory.
+		// A positive match still needs the full discount evidence parser.
+		columns += ", MAX(CASE WHEN other LIKE ? AND other LIKE ? THEN 1 ELSE 0 END) AS discount_candidate"
+		args = []any{organizationInvoiceDiscountBaseQuotaPattern, organizationInvoiceDiscountPricingVersionPattern}
+	}
+	noDiscounts := checkDiscounts
+	for batch := range slices.Chunk(members, organizationInvoiceLogMemberBatchSize()) {
+		membershipFilter, membershipArgs := organizationInvoiceMemberWindowFilter(batch, slice)
 		if membershipFilter == "" {
 			continue
 		}
-		var rows []organizationInvoiceAggregate
+		var rows []struct {
+			UserId            int
+			ModelName         string
+			TotalQuota        int64
+			RequestCount      int64
+			MinQuota          int64
+			DiscountCandidate int
+		}
 		err := withOrganizationInvoiceHeavyLogQuery(ctx, func(tx *gorm.DB) error {
 			query := excludeLegacyBillingDiagnostics(tx.Model(&Log{}))
 			if source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); ok && !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-				query = query.Where("id <= ? AND created_at >= ?", source.logId, source.clearedBefore)
+				start := max(slice.start, source.clearedBefore)
+				if err := checkOrganizationInvoiceLogVolume(tx, start, slice.endExclusive); err != nil {
+					return err
+				}
+				query = query.Where("id <= ? AND created_at >= ? AND created_at < ?", source.logId, start, slice.endExclusive)
 			}
-			return query.Select(
-				"user_id, model_name, COALESCE(sum(quota), 0) AS total_quota, count(*) AS request_count, COALESCE(min(quota), 0) AS min_quota",
-			).
+			return query.Select(columns, args...).
 				Where("type = ?", LogTypeConsume).
 				Where("("+membershipFilter+")", membershipArgs...).
 				Group("user_id, model_name").
@@ -144,6 +158,7 @@ func aggregateOrganizationInvoiceSlice(
 			return nil, err
 		}
 		for _, row := range rows {
+			noDiscounts = noDiscounts && row.DiscountCandidate == 0
 			if row.MinQuota < 0 || row.TotalQuota < 0 {
 				return nil, NewOrganizationInvoiceDataError(fmt.Errorf(
 					"organization invoice contains negative consume quota for user %d model %s",
@@ -178,7 +193,11 @@ func aggregateOrganizationInvoiceSlice(
 	for _, item := range aggregateMap {
 		items = append(items, *item)
 	}
-	items, _, err = reconcileOrganizationInvoiceExpenseSlice(ctx, organizationId, slice, items)
+	items, coverage, err := reconcileOrganizationInvoiceExpenseSlice(ctx, organizationId, slice, members, items)
+	if source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); ok && err == nil {
+		coverage.NoDiscountCandidates = noDiscounts
+		source.coverage[slice] = coverage
+	}
 	return items, err
 }
 

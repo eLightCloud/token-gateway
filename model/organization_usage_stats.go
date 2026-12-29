@@ -808,8 +808,7 @@ func organizationUsageTablesAvailable() bool {
 	return available
 }
 
-// acknowledgeOrganizationUsageLog runs on the hot log-write path right after
-// the invoice acknowledgement. Only consume logs change usage cells, so every
+// Only consume logs change usage cells, so every
 // other type skips without a query. The delivery drops any slice containing
 // the log and invalidates ready snapshots overlapping it; a snapshot that is
 // still building is invalidated as well; persistent day revisions also fence

@@ -17,10 +17,11 @@ const (
 	OrganizationInvoiceSummaryStatusBuilding    OrganizationInvoiceSummaryStatus = "building"
 	OrganizationInvoiceSummaryStatusReady       OrganizationInvoiceSummaryStatus = "ready"
 	OrganizationInvoiceSummaryStatusFailed      OrganizationInvoiceSummaryStatus = "failed"
+	OrganizationInvoiceSummaryStatusUncovered   OrganizationInvoiceSummaryStatus = "uncovered"
 	OrganizationInvoiceSummaryStatusInvalidated OrganizationInvoiceSummaryStatus = "invalidated"
 
-	// Version 10 adds delivery acknowledgement and retention evidence. Older
-	// source cursors must not hide late commits or cleared consumption history.
+	// Version 11 carries the published daily integer facts. Range readers
+	// accept only exact Beijing days, never historical month rows.
 	OrganizationInvoiceSummaryCalculationVersion = 11
 	organizationInvoiceSummaryStaleAfter         = 2 * time.Minute
 	organizationInvoiceSummaryFailureBackoff     = 30 * time.Second
@@ -102,7 +103,6 @@ func EnsureOrganizationInvoiceSummaryTables() error {
 	); err != nil {
 		return err
 	}
-	organizationInvoiceSourceTables.Store(DB, true)
 	return MigrateOrganizationInvoiceShardIndex()
 }
 
@@ -122,23 +122,7 @@ func getOrganizationInvoiceBaseline(db *gorm.DB, organizationId int) (*Organizat
 	return &baseline, nil
 }
 
-// InvalidateUnreadableOrganizationInvoiceSummary registers a fresh build
-// only if the unusable publication is still the generation the reader saw.
-func InvalidateUnreadableOrganizationInvoiceSummary(summary OrganizationInvoicePeriodSummary) error {
-	return DB.Model(&OrganizationInvoicePeriodSummary{}).
-		Where("id = ? AND revision = ? AND status = ?", summary.Id, summary.Revision, OrganizationInvoiceSummaryStatusReady).
-		Updates(map[string]any{
-			"status":  OrganizationInvoiceSummaryStatusInvalidated,
-			"payload": nil, "wallet_payload": nil,
-			"error": "invoice snapshot consumption could not be verified", "updated_at": common.GetTimestamp(),
-		}).Error
-}
-
-func CompleteOrganizationInvoiceSummaryWithMetrics(
-	summary OrganizationInvoicePeriodSummary,
-	invoice *OrganizationInvoice,
-	metrics string,
-) error {
+func CompleteOrganizationInvoiceSummaryWithMetrics(summary OrganizationInvoicePeriodSummary, invoice *OrganizationInvoice, metrics string) error {
 	return publishOrganizationInvoiceSnapshot(context.Background(), summary, invoice, metrics)
 }
 
@@ -190,10 +174,11 @@ func invalidateOrganizationInvoiceSummariesFrom(
 	return tx.Model(&OrganizationInvoicePeriodSummary{}).
 		Where("organization_id = ? AND period_end >= ?", organizationId, periodStart).
 		Updates(map[string]any{
-			"status":     OrganizationInvoiceSummaryStatusInvalidated,
-			"payload":    nil,
-			"error":      reason,
-			"updated_at": common.GetTimestamp(),
+			"status":         OrganizationInvoiceSummaryStatusInvalidated,
+			"payload":        nil,
+			"wallet_payload": nil,
+			"error":          reason,
+			"updated_at":     common.GetTimestamp(),
 		}).Error
 }
 
@@ -219,10 +204,11 @@ func InvalidateOrganizationInvoicePeriods(
 					OrganizationInvoiceSummaryCalculationVersion,
 				).
 				Updates(map[string]any{
-					"status":     OrganizationInvoiceSummaryStatusInvalidated,
-					"payload":    nil,
-					"error":      "invalidated by explicit refresh",
-					"updated_at": now,
+					"status":         OrganizationInvoiceSummaryStatusInvalidated,
+					"payload":        nil,
+					"wallet_payload": nil,
+					"error":          "invalidated by explicit refresh",
+					"updated_at":     now,
 				}).Error; err != nil {
 				return err
 			}

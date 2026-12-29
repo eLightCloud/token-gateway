@@ -96,9 +96,7 @@ func organizationInvoiceOpeningFinancialsCached(ctx context.Context, org int, sc
 			cursor = next
 		}
 	}
-	if err := validateOrganizationInvoiceFunding(ctx); err != nil {
-		return nil, err
-	}
+
 	result := make(map[int]OrganizationInvoiceAccountFinancials, len(scopes))
 	for id, f := range combined {
 		inflow, err := sumOrganizationInvoiceFinancialQuotas(id, f.Payment, f.Increase, f.OtherInflow)
@@ -169,25 +167,32 @@ func mergeOrganizationInvoiceWalletFlows(target, value map[int]organizationInvoi
 			target[id] = f
 			continue
 		}
-		fields := []struct {
-			target *int64
-			value  int64
-		}{{&f.Refund, v.Refund}, {&f.Payment, v.Payment}, {&f.Increase, v.Increase}, {&f.OtherInflow, v.OtherInflow}, {&f.Consume, v.Consume}, {&f.Decrease, v.Decrease}, {&f.OtherDeduction, v.OtherDeduction}}
-		for _, field := range fields {
-			if err := addOrganizationInvoiceQuota(field.target, field.value); err != nil {
-				return err
-			}
+		if err := addOrganizationInvoiceWalletFlow(&f, v); err != nil {
+			return err
 		}
-		f.Complete = f.Complete && v.Complete
 		target[id] = f
 	}
+	return nil
+}
+
+func addOrganizationInvoiceWalletFlow(f *organizationInvoiceWalletFlow, v organizationInvoiceWalletFlow) error {
+	fields := []struct {
+		target *int64
+		value  int64
+	}{{&f.Refund, v.Refund}, {&f.Payment, v.Payment}, {&f.Increase, v.Increase}, {&f.OtherInflow, v.OtherInflow}, {&f.Consume, v.Consume}, {&f.Decrease, v.Decrease}, {&f.OtherDeduction, v.OtherDeduction}}
+	for _, field := range fields {
+		if err := addOrganizationInvoiceQuota(field.target, field.value); err != nil {
+			return err
+		}
+	}
+	f.Complete = f.Complete && v.Complete
 	return nil
 }
 
 // Recent consumption can publish while the first historical month establishes
 // the baseline. This prevents the recent worker from freezing a later month.
 func organizationInvoiceEarlierBaselineRequired(ctx context.Context, summary OrganizationInvoicePeriodSummary) (bool, error) {
-	if summary.Priority != organizationInvoiceRollingPriority && summary.Priority != organizationInvoiceRecentPriority {
+	if summary.Priority == 0 {
 		return false, nil
 	}
 	if _, err := GetOrganizationInvoiceBaseline(summary.OrganizationId); !errors.Is(err, gorm.ErrRecordNotFound) {

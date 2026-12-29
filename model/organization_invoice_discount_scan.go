@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"database/sql"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -108,51 +107,31 @@ func scanPostgresOrganizationInvoiceDiscountDay(ctx context.Context, slot organi
 		return err
 	}
 
-	limit := min(1000, organizationStatsReadBatchSize(ctx))
-	failures, _ := ctx.Value(organizationStatsRetryKey{}).(int)
-	if afterId == 0 && failures == 0 {
-		if err := organizationStatsCheckBoundary(ctx); err != nil {
-			return err
-		}
-		rows, err := readPostgresOrganizationInvoiceDiscountDayHead(ctx, slot.slice, ids, source, limit)
-		switch {
-		case err == nil:
-			for _, row := range rows {
-				if err := accumulator.add(row, members[row.UserId], slot.slice); err != nil {
-					return err
-				}
-			}
-			if len(rows) < limit {
-				return finishOrganizationInvoiceDiscountDay(ctx, slot.cache, &accumulator, source, mergeDay)
-			}
-			last := rows[len(rows)-1]
-			afterAt, afterId = last.CreatedAt, int64(last.Id)
-		case ctx.Err() != nil || !isOrganizationInvoiceSliceTimeout(err):
-			return err
-		}
-	}
+	// The covering (created_at,id) index supplies just the last key of a
+	// bounded physical page. Read candidates inside that exact range, without
+	// transferring every header to the client and sending it back in an IN list.
+	pageSize := min(organizationInvoiceDefaultReadBatchSize, organizationStatsReadBatchSize(ctx))
+	limit := min(1000, pageSize)
 	rawPages := context.WithValue(ctx, organizationInvoiceWideReadKey{}, true)
 	for {
 		if err := organizationStatsCheckBoundary(ctx); err != nil {
 			return saveProgress(err)
 		}
-		var headers []Log
+		var boundary []Log
 		var rows []organizationInvoiceExpenseLog
 		err := withOrganizationInvoiceHeavyLogQuery(rawPages, func(tx *gorm.DB) error {
-			// LIMIT applies to light index entries before inspecting sparse
-			// discount markers. The raw page advances even with zero matches.
-			query := tx.Model(&Log{}).Select("id,created_at").
-				Where("created_at >= ? AND created_at < ? AND id <= ?", max(slot.slice.start, source.clearedBefore), slot.slice.endExclusive, source.logId)
-			query = applyOrganizationLogKeyset(query, afterAt, afterId, false)
-			if err := query.Order("created_at, id").Limit(limit).Find(&headers).Error; err != nil || len(headers) == 0 {
+			window := tx.Model(&Log{}).Where("created_at >= ? AND created_at < ? AND id <= ?",
+				max(slot.slice.start, source.clearedBefore, afterAt), slot.slice.endExclusive, source.logId)
+			window = applyOrganizationLogKeyset(window, afterAt, afterId, false).Order("created_at, id").Session(&gorm.Session{})
+			if err := window.Select("created_at,id").Offset(pageSize - 1).Limit(1).Find(&boundary).Error; err != nil {
 				return err
 			}
-			pageIds := make([]int, len(headers))
-			for i, header := range headers {
-				pageIds[i] = header.Id
+			query := organizationInvoiceDiscountCandidates(window, ids)
+			if len(boundary) != 0 {
+				end := boundary[0]
+				query = query.Where("created_at <= ? AND (created_at, id) <= (?, ?)", end.CreatedAt, end.CreatedAt, end.Id)
 			}
-			return organizationInvoiceDiscountCandidates(tx.Model(&Log{}), ids).Select(organizationInvoiceDiscountColumns).
-				Where("id IN ?", pageIds).Order("created_at, id").Scan(&rows).Error
+			return query.Select(organizationInvoiceDiscountColumns).Limit(limit).Scan(&rows).Error
 		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 		if err != nil {
 			return saveProgress(err)
@@ -162,28 +141,14 @@ func scanPostgresOrganizationInvoiceDiscountDay(ctx context.Context, slot organi
 				return err
 			}
 		}
-		if len(headers) < limit {
+		switch {
+		case len(rows) == limit:
+			last := rows[len(rows)-1]
+			afterAt, afterId = last.CreatedAt, int64(last.Id)
+		case len(boundary) != 0:
+			afterAt, afterId = boundary[0].CreatedAt, int64(boundary[0].Id)
+		default:
 			return finishOrganizationInvoiceDiscountDay(ctx, slot.cache, &accumulator, source, mergeDay)
 		}
-		last := headers[len(headers)-1]
-		afterAt, afterId = last.CreatedAt, int64(last.Id)
 	}
-}
-
-// Most days can be checked with one indexed read. Put a short budget on
-// this attempt so an unfavorable plan falls back to bounded raw pages
-// before it can hold resources for the entire statistics work unit.
-func readPostgresOrganizationInvoiceDiscountDayHead(ctx context.Context, slice organizationInvoiceTimeSlice, ids []int, source *organizationInvoiceSource, limit int) ([]organizationInvoiceExpenseLog, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	var rows []organizationInvoiceExpenseLog
-	err := withOrganizationInvoiceHeavyLogQuery(ctx, func(tx *gorm.DB) error {
-		if err := tx.Exec("SET LOCAL max_parallel_workers_per_gather = 0").Error; err != nil {
-			return err
-		}
-		return organizationInvoiceDiscountCandidates(tx.Model(&Log{}), ids).Select(organizationInvoiceDiscountColumns).
-			Where("created_at >= ? AND created_at < ? AND id <= ?", max(slice.start, source.clearedBefore), slice.endExclusive, source.logId).
-			Order("created_at, id").Limit(limit).Scan(&rows).Error
-	}, &sql.TxOptions{ReadOnly: true})
-	return rows, err
 }

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -32,11 +33,15 @@ func recalculateOrganizationInvoice(c *gin.Context, id int) {
 		return
 	}
 	invoice, err := service.RecalculateOrganizationInvoice(c.Request.Context(), id, period, body.Token)
+	if errors.Is(err, model.ErrOrganizationInvoiceBuildSuperseded) {
+		common.ApiErrorMsg(c, "The invoice has changed. Refresh it before recalculating.")
+		return
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, invoice)
+	sendOrganizationInvoice(c, invoice)
 }
 
 func AdminRecalculateOrganizationUsage(c *gin.Context) {

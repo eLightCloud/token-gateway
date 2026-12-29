@@ -7,11 +7,10 @@ import (
 	"gorm.io/gorm"
 )
 
-const OrganizationInvoiceWalletBuildVersion = 1
+const OrganizationInvoiceWalletBuildVersion = 2
 
 // Calendar work takes precedence over even explicitly requested history (priority 10).
 const organizationInvoiceRecentPriority = 20
-const organizationInvoiceRollingPriority = 5
 
 // Open daily previews deliberately keep their last publication. The next
 // calendar window captures fresh facts; the closed day is repaired normally.
@@ -33,11 +32,8 @@ func ScheduleOrganizationInvoicePeriod(ctx context.Context, org int, period Orga
 	}
 	today := BillingCalendarDay(now)
 	priority := 0
-	switch {
-	case organizationInvoiceDailyPeriod(period, today), organizationInvoiceDailyPeriod(period, today.AddDate(0, 0, -1)):
+	if organizationInvoiceDailyPeriod(period, today) || organizationInvoiceDailyPeriod(period, today.AddDate(0, 0, -1)) {
 		priority = organizationInvoiceRecentPriority
-	case IsOrganizationInvoiceScheduledPeriod(period, now):
-		priority = organizationInvoiceRollingPriority
 	}
 	if pending {
 		return summary, pending, prioritizeOrganizationInvoiceBuild(summary, priority)
@@ -89,16 +85,6 @@ func ScheduleOrganizationInvoicePeriod(ctx context.Context, org int, period Orga
 	return summary, false, err
 }
 
-func IsOrganizationInvoiceScheduledPeriod(period OrganizationInvoicePeriod, now time.Time) bool {
-	today := BillingCalendarDay(now)
-	yesterday := today.AddDate(0, 0, -1)
-	if organizationInvoiceDailyPeriod(period, today) || organizationInvoiceDailyPeriod(period, yesterday) {
-		return true
-	}
-	fixed, _, err := FixedCutoffOrganizationInvoicePeriod(now)
-	return err == nil && fixed.StartTimestamp == period.StartTimestamp && fixed.EndTimestamp == period.EndTimestamp
-}
-
 func OrganizationInvoiceFirstBillingAt(ctx context.Context, organization Organization) (int64, error) {
 	var first int64
 	if err := DB.WithContext(ctx).Model(&OrganizationMember{}).Where("organization_id = ?", organization.Id).
@@ -109,4 +95,21 @@ func OrganizationInvoiceFirstBillingAt(ctx context.Context, organization Organiz
 		first = organization.CreatedAt
 	}
 	return first, nil
+}
+
+// The latest recorded consumption bounds automatic closure on restored or
+// delayed log stores. Silence after the last observation cannot prove zero use.
+// A live day remains a preview even when the last event is very recent.
+func OrganizationInvoiceSourceThrough(ctx context.Context, now time.Time) (int64, error) {
+	var latest int64
+	if err := LOG_DB.WithContext(ctx).Model(&Log{}).Where("type = ? AND created_at <= ?", LogTypeConsume, now.Unix()).Select("created_at").Order("created_at DESC").Limit(1).Scan(&latest).Error; err != nil {
+		return 0, err
+	}
+	if latest <= 0 {
+		return 0, nil
+	}
+	if latest >= BillingCalendarDay(now).Unix() {
+		return now.Unix(), nil
+	}
+	return BillingCalendarDay(time.Unix(latest, 0)).Unix() - 1, nil
 }

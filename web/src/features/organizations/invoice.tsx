@@ -21,6 +21,7 @@ import { CalendarDays, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { useBillingDateRange } from '@/components/billing/use-billing-date-range'
+import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -52,16 +53,32 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { getOrganizationSelf, organizationKeys } from './api'
 import { organizationInvoiceCategoryName } from './invoice-category'
+import { OrganizationInvoiceCoverageNotice } from './invoice-coverage-notice'
 import { getBeijingInvoiceDefaultRange } from './invoice-default-range'
-import { OrganizationInvoiceDiscountPanel } from './invoice-discount-panel'
+import {
+  InvoiceAccountAmountCells,
+  OrganizationInvoiceBreakdown,
+} from './invoice-details'
 import { OrganizationInvoiceExportButton } from './invoice-export-button'
+import { organizationInvoiceFailureMessage } from './invoice-failure'
 import { OrganizationInvoiceFilterBar } from './invoice-filter-bar'
 import { OrganizationInvoiceFinancialHeader } from './invoice-financial-header'
 import { OrganizationInvoiceFinancialSummary } from './invoice-financial-summary'
-import { formatOrganizationInvoiceUSD } from './invoice-format'
+import {
+  formatInvoiceConsumption,
+  formatOrganizationInvoiceUSD,
+} from './invoice-format'
 import { OrganizationInvoiceOverview } from './invoice-overview'
-import type { OrganizationInvoice } from './invoice-types'
-import { isOrganizationInvoiceGenerating } from './organization-invoice-progress-options'
+import { useInvoicePagination } from './invoice-pagination'
+import { formatInvoiceIntervals } from './invoice-presentation'
+import type {
+  OrganizationInvoice,
+  OrganizationInvoiceDetails,
+} from './invoice-types'
+import {
+  invoiceProgressPaused,
+  isOrganizationInvoiceGenerating,
+} from './organization-invoice-progress-options'
 import { OrganizationRecalculateButton } from './organization-recalculate-button'
 import { useOrganizationInvoiceQuery } from './use-organization-invoice-query'
 
@@ -82,7 +99,7 @@ function InvoiceTableSkeleton() {
   )
 }
 
-function InvoiceEmptyState() {
+function InvoiceEmptyState(props: { partial: boolean }) {
   const { t } = useTranslation()
   return (
     <Empty className='min-h-56'>
@@ -90,7 +107,11 @@ function InvoiceEmptyState() {
         <EmptyMedia variant='icon'>
           <CalendarDays />
         </EmptyMedia>
-        <EmptyTitle>{t('No invoice usage in this period')}</EmptyTitle>
+        <EmptyTitle>
+          {props.partial
+            ? t('No recorded usage on covered dates')
+            : t('No invoice usage in this period')}
+        </EmptyTitle>
         <EmptyDescription>
           {t('Try another billing period or refresh after usage is recorded.')}
         </EmptyDescription>
@@ -101,21 +122,30 @@ function InvoiceEmptyState() {
 
 function CategoryInvoiceTable(props: {
   invoice?: OrganizationInvoice
+  details?: OrganizationInvoiceDetails
   isLoading: boolean
 }) {
   const { t } = useTranslation()
+  const { pageRows, pager } = useInvoicePagination(
+    props.details ? props.details.category_rows : props.invoice?.category_rows,
+    t('Model category consumption summary')
+  )
   if (props.isLoading) return <InvoiceTableSkeleton />
-  if (!props.invoice?.category_rows.length) return <InvoiceEmptyState />
+  const partial = props.invoice?.coverage.status === 'partial'
+  if (!props.invoice || !pageRows.length) {
+    return <InvoiceEmptyState partial={partial} />
+  }
+  const accounts = props.details ? props.invoice.accounts : []
 
   return (
-    <div className='overflow-x-auto'>
+    <>
       <Table className='min-w-max'>
         <TableHeader>
           <TableRow>
             <TableHead className='bg-background sticky left-0 z-10 min-w-40'>
               {t('Model category')}
             </TableHead>
-            {props.invoice.accounts.map((account) => (
+            {accounts.map((account) => (
               <TableHead key={account.user_id} className='min-w-32 text-right'>
                 <span className='block'>{account.username}</span>
                 {account.display_name ? (
@@ -126,57 +156,46 @@ function CategoryInvoiceTable(props: {
               </TableHead>
             ))}
             <TableHead className='min-w-32 text-right'>
-              {t('Consumption total')}
+              {partial
+                ? t('Covered consumption subtotal')
+                : t('Consumption total')}
             </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {props.invoice.category_rows.map((row) => {
-            const amounts = new Map(
-              row.account_amounts.map((amount) => [
-                amount.user_id,
-                amount.gross_amount_usd,
-              ])
-            )
-            return (
-              <TableRow key={row.category_key}>
-                <TableCell className='bg-background sticky left-0 z-10 font-medium'>
-                  <span>
-                    {organizationInvoiceCategoryName(
-                      row.category_key,
-                      row.category_name,
-                      row.fallback,
-                      t
-                    )}
-                  </span>
-                  <span className='text-muted-foreground mt-1 block max-w-56 truncate text-xs'>
-                    {row.models.join(', ')}
-                  </span>
-                </TableCell>
-                {props.invoice?.accounts.map((account) => (
-                  <TableCell
-                    key={account.user_id}
-                    className='text-right tabular-nums'
-                  >
-                    {formatOrganizationInvoiceUSD(
-                      amounts.get(account.user_id) ?? '0',
-                      true
-                    )}
-                  </TableCell>
-                ))}
-                <TableCell className='text-right font-medium tabular-nums'>
-                  {formatOrganizationInvoiceUSD(row.gross_amount_usd)}
-                </TableCell>
-              </TableRow>
-            )
-          })}
+          {pageRows.map((row) => (
+            <TableRow key={row.category_key}>
+              <TableCell className='bg-background sticky left-0 z-10 font-medium'>
+                <span>
+                  {organizationInvoiceCategoryName(
+                    row.category_key,
+                    row.category_name,
+                    row.fallback,
+                    t
+                  )}
+                </span>
+                <span className='text-muted-foreground mt-1 block max-w-56 truncate text-xs'>
+                  {row.models.join(', ')}
+                </span>
+              </TableCell>
+              {props.details ? (
+                <InvoiceAccountAmountCells
+                  accounts={accounts}
+                  amounts={row.account_amounts}
+                />
+              ) : null}
+              <TableCell className='text-right font-medium tabular-nums'>
+                {formatOrganizationInvoiceUSD(row.gross_amount_usd)}
+              </TableCell>
+            </TableRow>
+          ))}
         </TableBody>
         <TableFooter>
           <TableRow>
             <TableCell className='bg-muted sticky left-0 z-10 font-semibold'>
-              {t('Total')}
+              {partial ? t('Covered consumption subtotal') : t('Total')}
             </TableCell>
-            {props.invoice.accounts.map((account) => (
+            {accounts.map((account) => (
               <TableCell
                 key={account.user_id}
                 className='text-right tabular-nums'
@@ -185,82 +204,79 @@ function CategoryInvoiceTable(props: {
               </TableCell>
             ))}
             <TableCell className='text-right font-semibold tabular-nums'>
-              {formatOrganizationInvoiceUSD(
-                props.invoice.gross_total_amount_usd
-              )}
+              {formatInvoiceConsumption(props.invoice)}
             </TableCell>
           </TableRow>
         </TableFooter>
       </Table>
-    </div>
+      {pager}
+    </>
   )
 }
 
 function ModelInvoiceTable(props: {
   invoice?: OrganizationInvoice
+  details?: OrganizationInvoiceDetails
   isLoading: boolean
 }) {
   const { t } = useTranslation()
+  const { pageRows, pager } = useInvoicePagination(
+    props.details ? props.details.model_rows : props.invoice?.model_rows,
+    t('AI model usage summary')
+  )
   if (props.isLoading) return <InvoiceTableSkeleton />
-  if (!props.invoice?.model_rows.length) return <InvoiceEmptyState />
+  const partial = props.invoice?.coverage.status === 'partial'
+  if (!props.invoice || !pageRows.length) {
+    return <InvoiceEmptyState partial={partial} />
+  }
+  const accounts = props.details ? props.invoice.accounts : []
 
   return (
-    <div className='overflow-x-auto'>
+    <>
       <Table className='min-w-max'>
         <TableHeader>
           <TableRow>
             <TableHead className='bg-background sticky left-0 z-10 min-w-56'>
               {t('Model')}
             </TableHead>
-            {props.invoice.accounts.map((account) => (
+            {accounts.map((account) => (
               <TableHead key={account.user_id} className='min-w-32 text-right'>
                 {account.username}
               </TableHead>
             ))}
-            <TableHead className='min-w-32 text-right'>{t('Total')}</TableHead>
+            <TableHead className='min-w-32 text-right'>
+              {partial ? t('Covered consumption subtotal') : t('Total')}
+            </TableHead>
             <TableHead className='min-w-24 text-right'>{t('Share')}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {props.invoice.model_rows.map((row) => {
-            const amounts = new Map(
-              row.account_amounts.map((amount) => [
-                amount.user_id,
-                amount.gross_amount_usd,
-              ])
-            )
-            return (
-              <TableRow key={row.model_name}>
-                <TableCell className='bg-background sticky left-0 z-10 font-medium'>
-                  {row.model_name}
-                </TableCell>
-                {props.invoice?.accounts.map((account) => (
-                  <TableCell
-                    key={account.user_id}
-                    className='text-right tabular-nums'
-                  >
-                    {formatOrganizationInvoiceUSD(
-                      amounts.get(account.user_id) ?? '0',
-                      true
-                    )}
-                  </TableCell>
-                ))}
-                <TableCell className='text-right font-medium tabular-nums'>
-                  {formatOrganizationInvoiceUSD(row.gross_amount_usd)}
-                </TableCell>
-                <TableCell className='text-right tabular-nums'>
-                  {row.share_percent}%
-                </TableCell>
-              </TableRow>
-            )
-          })}
+          {pageRows.map((row) => (
+            <TableRow key={row.model_name}>
+              <TableCell className='bg-background sticky left-0 z-10 font-medium'>
+                {row.model_name}
+              </TableCell>
+              {props.details ? (
+                <InvoiceAccountAmountCells
+                  accounts={accounts}
+                  amounts={row.account_amounts}
+                />
+              ) : null}
+              <TableCell className='text-right font-medium tabular-nums'>
+                {formatOrganizationInvoiceUSD(row.gross_amount_usd)}
+              </TableCell>
+              <TableCell className='text-right tabular-nums'>
+                {row.share_percent}%
+              </TableCell>
+            </TableRow>
+          ))}
         </TableBody>
         <TableFooter>
           <TableRow>
             <TableCell className='bg-muted sticky left-0 z-10 font-semibold'>
-              {t('Total')}
+              {partial ? t('Covered consumption subtotal') : t('Total')}
             </TableCell>
-            {props.invoice.accounts.map((account) => (
+            {accounts.map((account) => (
               <TableCell
                 key={account.user_id}
                 className='text-right tabular-nums'
@@ -269,15 +285,14 @@ function ModelInvoiceTable(props: {
               </TableCell>
             ))}
             <TableCell className='text-right font-semibold tabular-nums'>
-              {formatOrganizationInvoiceUSD(
-                props.invoice.gross_total_amount_usd
-              )}
+              {formatInvoiceConsumption(props.invoice)}
             </TableCell>
             <TableCell className='text-right'>100.0%</TableCell>
           </TableRow>
         </TableFooter>
       </Table>
-    </div>
+      {pager}
+    </>
   )
 }
 
@@ -299,7 +314,7 @@ export function OrganizationInvoicePanel(props: OrganizationInvoicePanelProps) {
   const userId = useAuthStore((state) => state.auth.user?.id)
   return (
     <OrganizationInvoiceContent
-      key={`${props.organizationId ?? props.currentOrganizationId}:${userId}`}
+      key={`${props.organizationId}:${props.currentOrganizationId}:${userId}`}
       {...props}
     />
   )
@@ -327,19 +342,26 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
   })
   const { invoiceQuery, params } = submitted
   const invoice = invoiceQuery.data?.data
+  const publicationKey = `${params.start_date}:${params.end_date}:${invoice?.export?.version}`
   const invoiceGenerating = isOrganizationInvoiceGenerating(invoice)
-  const showingPreviousPublication =
-    invoice?.previous_publication ||
-    (invoiceGenerating && invoice?.generation_status === 'ready')
+  const published = invoice?.generation_status === 'ready'
+  const paused = invoiceProgressPaused(invoiceQuery.data)
   const invoiceOutsideScope = invoice?.generation_status === 'out_of_scope'
-  const invoiceLoading =
-    invoiceQuery.isLoading || (invoiceGenerating && !showingPreviousPublication)
+  const invoiceFailed = invoice?.generation_status === 'failed'
+  const missingDates =
+    invoice?.coverage?.status === 'none'
+      ? t('Missing dates: {{dates}}', {
+          dates: formatInvoiceIntervals(invoice.coverage.missing_intervals),
+        })
+      : undefined
+  const invoiceLoading = invoiceQuery.isLoading
   const invalidRange = !dateRange.isDateRangeValid
   let invoiceError: string | undefined
   if (invoiceQuery.error instanceof Error) {
     invoiceError = invoiceQuery.error.message
-  } else if (invoiceQuery.data && !invoiceQuery.data.success) {
-    invoiceError = invoiceQuery.data.message || t('Failed to load')
+  } else if (invoiceFailed) {
+    invoiceError = organizationInvoiceFailureMessage(invoice.failure_reason, t)
+    if (missingDates) invoiceError += ` ${missingDates}`
   }
 
   return (
@@ -366,7 +388,7 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
         </Button>
         <OrganizationRecalculateButton
           kind='invoice'
-          coveredUntil={invoice?.source_as_of}
+          coveredUntil={invoice?.coverage?.as_of}
           organizationId={props.organizationId ?? props.currentOrganizationId}
           scope={`${params.start_date} – ${params.end_date}`}
           pending={submitted.isRecalculating}
@@ -398,7 +420,7 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
           <ErrorState
             title={t('Failed to load organization invoice')}
             description={invoiceError}
-            onRetry={submitted.retry}
+            onRetry={invoiceFailed ? undefined : submitted.retry}
             className='min-h-64'
           />
         </Card>
@@ -428,14 +450,19 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
                         end: invoice.build.period.end_date,
                       })
                     : t('Generating...')}
-                  {showingPreviousPublication
+                  {published
                     ? ` · ${t('Showing the last published result')}`
                     : ''}
                 </p>
+                {missingDates ? <p>{missingDates}</p> : null}
                 <p>
-                  {t(
-                    'This query will update automatically when processing finishes.'
-                  )}
+                  {paused
+                    ? t(
+                        'Automatic updates paused because progress has not changed. Select Query to check again.'
+                      )
+                    : t(
+                        'This query will update automatically when processing finishes.'
+                      )}
                 </p>
                 {invoice?.build?.stage ? (
                   <p className='text-xs'>
@@ -447,6 +474,21 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
                 ) : null}
               </CardContent>
             </Card>
+          ) : null}
+          {invoice?.generation_status === 'unavailable' ? (
+            <EmptyState
+              bordered
+              className='min-h-48'
+              title={t('No summarized invoice data yet')}
+              description={missingDates}
+            />
+          ) : null}
+        </>
+      ) : null}
+      {!invoiceError && (invoiceLoading || published) ? (
+        <>
+          {published ? (
+            <OrganizationInvoiceCoverageNotice invoice={invoice} />
           ) : null}
           <OrganizationInvoiceOverview
             invoice={invoice}
@@ -461,40 +503,61 @@ function OrganizationInvoiceContent(props: OrganizationInvoicePanelProps) {
             />
             <CardContent className='px-0'>
               <OrganizationInvoiceFinancialSummary
+                key={publicationKey}
                 invoice={invoice}
                 isLoading={invoiceLoading}
               />
             </CardContent>
           </Card>
 
-          <Card size='sm' className='gap-1'>
-            <CardHeader>
-              <CardTitle>{t('Model category consumption summary')}</CardTitle>
-            </CardHeader>
-            <CardContent className='px-0'>
-              <CategoryInvoiceTable
-                invoice={invoice}
-                isLoading={invoiceLoading}
-              />
-            </CardContent>
-          </Card>
+          <OrganizationInvoiceBreakdown
+            key={publicationKey}
+            invoice={invoice}
+            params={params}
+            queryKey={submitted.queryKey}
+            organizationId={props.organizationId}
+            disabled={props.enabled === false || submitted.isRefreshing}
+            refresh={submitted.retry}
+          >
+            {(details) => (
+              <>
+                <Card size='sm' className='gap-1'>
+                  <CardHeader>
+                    <CardTitle>
+                      {t('Model category consumption summary')}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className='px-0'>
+                    <CategoryInvoiceTable
+                      invoice={invoice}
+                      details={details}
+                      isLoading={invoiceLoading}
+                    />
+                  </CardContent>
+                </Card>
 
-          <Card size='sm' className='gap-1'>
-            <CardHeader>
-              <CardTitle>{t('AI model usage summary')}</CardTitle>
-              <CardDescription>
-                {t(
-                  'Amounts are grouped by account and full model name in USD.'
-                )}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className='px-0'>
-              <ModelInvoiceTable invoice={invoice} isLoading={invoiceLoading} />
-            </CardContent>
-          </Card>
-          {invoice?.generation_status === 'ready' ? (
-            <OrganizationInvoiceDiscountPanel invoice={invoice} />
-          ) : null}
+                <Card size='sm' className='gap-1'>
+                  <CardHeader>
+                    <CardTitle>{t('AI model usage summary')}</CardTitle>
+                    {details ? (
+                      <CardDescription>
+                        {t(
+                          'Amounts are grouped by account and full model name in USD.'
+                        )}
+                      </CardDescription>
+                    ) : null}
+                  </CardHeader>
+                  <CardContent className='px-0'>
+                    <ModelInvoiceTable
+                      invoice={invoice}
+                      details={details}
+                      isLoading={invoiceLoading}
+                    />
+                  </CardContent>
+                </Card>
+              </>
+            )}
+          </OrganizationInvoiceBreakdown>
         </>
       ) : null}
     </div>

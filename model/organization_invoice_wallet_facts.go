@@ -41,12 +41,6 @@ func forEachOrganizationInvoiceWalletFact(ctx context.Context, org int, scopes [
 		}
 		return nil
 	}
-	userIds := make([]int, 0, len(scopes))
-	for _, scope := range scopes {
-		userIds = append(userIds, scope.userId)
-	}
-	scopeMap := organizationInvoiceAccountScopeMap(scopes)
-	endExclusive := part.endExclusive
 	facts := make([]organizationInvoiceClassifiedWalletFact, 0)
 	type factKey struct {
 		userId, kind int
@@ -86,62 +80,61 @@ func forEachOrganizationInvoiceWalletFact(ctx context.Context, org int, scopes [
 		}
 		return nil
 	}
-	walletFactBaseFilter := func(query *gorm.DB) *gorm.DB {
-		return query.
-			Where("user_id IN ?", userIds).
-			Where("created_at >= ? AND created_at < ?", period.StartTimestamp, endExclusive).
-			Scopes(excludeLegacyBillingDiagnostics).Where("type IN ?", []int{LogTypeConsume, LogTypeRefund})
-	}
-	structuredColumns := []string{"id", "user_id", "created_at", "type", "quota", "billing_source"}
-	if err := aggregateOrganizationInvoiceWalletSource(ctx, scopes, period, true, metrics, recordFact); err != nil {
+	hasLegacy, err := aggregateOrganizationInvoiceWalletSource(ctx, scopes, period, metrics, recordFact)
+	if err != nil {
 		return err
 	}
-	if err := forEachOrganizationInvoiceKeysetBatch[walletLogFact](
-		ctx,
-		append(structuredColumns, "other"),
-		func(query *gorm.DB) *gorm.DB {
-			return walletFactBaseFilter(query).
-				Where("(billing_source IS NULL OR billing_source = '')").
-				Where("other LIKE ?", `%"billing_source"%`)
-		},
-		func(rows []walletLogFact) error {
-			parseStart := time.Now()
-			for _, fact := range rows {
-				if !organizationInvoiceFinancialFactInScope(scopeMap[fact.UserId], period, fact.CreatedAt) {
-					continue
+	if hasLegacy {
+		userIds := make([]int, 0, len(scopes))
+		for _, scope := range scopes {
+			userIds = append(userIds, scope.userId)
+		}
+		scopeMap := organizationInvoiceAccountScopeMap(scopes)
+		if err := forEachOrganizationInvoiceKeysetBatch[walletLogFact](
+			ctx,
+			[]string{"id", "user_id", "created_at", "type", "quota", "billing_source", "other"},
+			func(query *gorm.DB) *gorm.DB {
+				return excludeLegacyBillingDiagnostics(query).
+					Where("user_id IN ? AND type IN ?", userIds, []int{LogTypeConsume, LogTypeRefund}).
+					Where("created_at >= ? AND created_at < ?", part.start, part.endExclusive).
+					Where("(billing_source IS NULL OR billing_source = '')").
+					Where("other LIKE ?", `%"billing_source"%`)
+			},
+			func(rows []walletLogFact) error {
+				parseStart := time.Now()
+				for _, fact := range rows {
+					if !organizationInvoiceFinancialFactInScope(scopeMap[fact.UserId], period, fact.CreatedAt) {
+						continue
+					}
+					if metrics != nil {
+						metrics.WalletCandidateRows++
+						metrics.EmptySourceRows++
+						metrics.LegacyFallbackRows++
+						metrics.LegacyOtherBytes += int64(len(fact.Other))
+					}
+					var legacySource struct {
+						BillingSource string `json:"billing_source"`
+					}
+					if err := common.UnmarshalJsonStr(fact.Other, &legacySource); err != nil {
+						return NewOrganizationInvoiceDataError(fmt.Errorf(
+							"organization invoice contains invalid legacy billing source for user %d: %w",
+							fact.UserId,
+							err,
+						))
+					}
+					if err := recordFact(fact, legacySource.BillingSource); err != nil {
+						return err
+					}
 				}
 				if metrics != nil {
-					metrics.WalletCandidateRows++
-					metrics.EmptySourceRows++
-					metrics.LegacyFallbackRows++
-					metrics.LegacyOtherBytes += int64(len(fact.Other))
+					metrics.LegacyParseMillis += time.Since(parseStart).Milliseconds()
 				}
-				var legacySource struct {
-					BillingSource string `json:"billing_source"`
-				}
-				if err := common.UnmarshalJsonStr(fact.Other, &legacySource); err != nil {
-					return NewOrganizationInvoiceDataError(fmt.Errorf(
-						"organization invoice contains invalid legacy billing source for user %d: %w",
-						fact.UserId,
-						err,
-					))
-				}
-				if err := recordFact(fact, legacySource.BillingSource); err != nil {
-					return err
-				}
-			}
-			if metrics != nil {
-				metrics.LegacyParseMillis += time.Since(parseStart).Milliseconds()
-			}
-			return nil
-		},
-	); err != nil {
-		return err
+				return nil
+			},
+		); err != nil {
+			return err
+		}
 	}
-	if err := aggregateOrganizationInvoiceWalletSource(ctx, scopes, period, false, metrics, recordFact); err != nil {
-		return err
-	}
-
 	if cache != nil && cacheable {
 		payload, err := common.Marshal(facts)
 		if err != nil {

@@ -162,9 +162,6 @@ func deliverOrganizationUsageLog(log *Log) error {
 			existing = *log
 		}
 	}
-	if err := acknowledgeOrganizationInvoiceLogOn(DB, &existing, true); err != nil {
-		return err
-	}
 	if err := acknowledgeOrganizationUsageLog(&existing); err != nil {
 		return err
 	}

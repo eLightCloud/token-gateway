@@ -7,32 +7,16 @@ type OrganizationInvoiceExportContext struct {
 	AccountDisplayNames map[int]string
 }
 
-func GetOrganizationInvoiceExportContext(
-	organizationId int,
-	accounts []OrganizationInvoiceAccount,
-) (*OrganizationInvoiceExportContext, error) {
-	organization, err := GetOrganizationById(organizationId)
-	if err != nil {
-		return nil, err
-	}
+// The public response contains masked names only. Names for authorized CSV
+// downloads come from the same publication; older snapshots carry no raw name.
+func (inv *OrganizationInvoice) SetExportOrganization(name string) {
+	inv.exportOrganizationName = name
+}
 
-	userIds := make([]int, 0, len(accounts))
-	for _, account := range accounts {
-		userIds = append(userIds, account.UserId)
+func (inv *OrganizationInvoice) ExportContext() *OrganizationInvoiceExportContext {
+	names := make(map[int]string, len(inv.Accounts))
+	for _, a := range inv.Accounts {
+		names[a.UserId] = a.exportName
 	}
-
-	displayNames := make(map[int]string, len(userIds))
-	if len(userIds) > 0 {
-		var users []User
-		if err := DB.Select("id", "display_name").Where("id IN ?", userIds).Find(&users).Error; err != nil {
-			return nil, err
-		}
-		for _, user := range users {
-			displayNames[user.Id] = user.DisplayName
-		}
-	}
-	return &OrganizationInvoiceExportContext{
-		OrganizationName:    organization.Name,
-		AccountDisplayNames: displayNames,
-	}, nil
+	return &OrganizationInvoiceExportContext{OrganizationName: inv.exportOrganizationName, AccountDisplayNames: names}
 }

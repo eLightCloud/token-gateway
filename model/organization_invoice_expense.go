@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +24,8 @@ type OrganizationInvoiceExpenseIssue struct {
 	ReservedQuota int64  `json:"reserved_quota"`
 }
 type OrganizationInvoiceExpenseCoverage struct {
+	// Internal shard evidence only. Never infer absence from an older shard.
+	NoDiscountCandidates    bool                              `json:"no_discount_candidates,omitempty"`
 	WalletIncompleteUserIds []int                             `json:"wallet_incomplete_user_ids,omitempty"`
 	WalletIssues            []OrganizationInvoiceExpenseIssue `json:"wallet_issues,omitempty"`
 	PendingSourceRows       int64                             `json:"pending_source_rows"`
@@ -37,6 +39,7 @@ type OrganizationInvoiceExpenseCoverage struct {
 	UnknownRows             int64                             `json:"unknown_rows"`
 	UnknownQuota            int64                             `json:"unknown_quota"`
 	PendingTasks            int64                             `json:"pending_tasks"`
+	PendingSettlementCount  int64                             `json:"pending_settlement_count"`
 	MissingTaskLogs         int64                             `json:"missing_task_logs"`
 	Issues                  []OrganizationInvoiceExpenseIssue `json:"issues,omitempty"`
 }
@@ -44,32 +47,46 @@ type OrganizationInvoiceExpenseCoverage struct {
 var errOrganizationInvoiceSliceCapacity = errors.New("invoice task evidence slice needs subdivision")
 
 const organizationInvoiceTaskEvidenceLimit = 5000
-const organizationInvoiceTaskEventReferenceLimit = 128
 
+// Task journals, including zero-delta confirmations, publish one immutable
+// amount and a separate funding receipt. Older rows need proof that the task
+// quota has left its reservation state before that column can be read as final.
 type organizationInvoiceTaskEvidence struct {
-	originKnown    bool
 	id             int64
 	entity         string
-	firstConsume   *organizationInvoiceExpenseLog
-	consumes       map[string]organizationInvoiceAggregate
-	truncated      bool
 	userId         int
 	taskId         string
 	origin         int64
+	originKnown    bool
 	model          string
-	currentQuota   int64
 	finalQuota     *int64
-	confirmedAt    int64
-	source         string
-	fixed          bool
-	success        bool
-	failure        bool
-	pending        bool
-	unknown        bool
 	fundingPending bool
-	walletMismatch bool
-	logs           []organizationInvoiceExpenseLog
+	consumes       map[string]organizationInvoiceAggregate
+	hasEvent       bool
+	hasCharge      bool
+	legacyCharge   bool
+	unknown        bool
 }
+
+type organizationInvoiceTaskRecord struct {
+	TaskInvoiceExpense
+	ID           int64
+	UserId       int
+	TaskID       string
+	CreatedAt    int64
+	Status       TaskStatus
+	UsagePending bool
+	Quota        *int64
+	Properties   Properties
+	Action       string
+}
+
+type organizationInvoiceLegacyTask struct {
+	evidence *organizationInvoiceTaskEvidence
+	quota    *int64
+	refund   bool
+}
+
 type organizationInvoiceExpenseLog struct {
 	Id        int
 	UserId    int
@@ -91,322 +108,261 @@ type organizationInvoiceTaskLogMetadata struct {
 	BillingStage string `json:"billing_stage"`
 }
 
-func organizationInvoiceBusinessKey(userId int, taskId string) string {
-	return fmt.Sprintf("%d:%s", userId, taskId)
+func organizationInvoiceBusinessKey(entity string, userId int, taskId string) string {
+	return fmt.Sprintf("%s:%d:%s", entity, userId, taskId)
 }
 
-// This legacy correlation pass only transfers task candidates, in bounded
-// batches. It runs for missing/dirty days, never for a ready HTTP cache hit.
-// A task's original charge date owns the expense and its coefficient month;
-// completion evidence can arrive later without moving consumption to that day.
-func loadOrganizationInvoiceTaskEvidence(ctx context.Context, org int, period OrganizationInvoicePeriod) (map[string]*organizationInvoiceTaskEvidence, error) {
-	ids, err := GetOrganizationInvoiceAccountUserIds(org, period)
-	if err != nil {
-		return nil, err
-	}
-	members, err := activeAndHistoricalOrganizationMembers(org, 0)
-	if err != nil {
-		return nil, err
-	}
-	scope := organizationInvoiceTimeSlice{start: period.StartTimestamp, endExclusive: period.EndTimestamp + 1}
+// Only the selected slice's task logs are removed from the ordinary totals.
+// Neither later adjustment amounts nor wallet movements enter the expense.
+func loadOrganizationInvoiceTaskEvidence(ctx context.Context, org int, scope organizationInvoiceTimeSlice, members map[int][]OrganizationMember) (map[string]*organizationInvoiceTaskEvidence, error) {
 	result := make(map[string]*organizationInvoiceTaskEvidence)
-	if len(ids) == 0 {
+	if len(members) == 0 {
 		return result, nil
 	}
-	var afterTask int64
-	for {
-		var tasks []Task
-		if err := DB.WithContext(ctx).Select("id,user_id,task_id,created_at,quota,status,usage_pending,properties,invoice_origin_at,invoice_expense_quota,invoice_expense_confirmed_at,invoice_expense_source,invoice_expense_applied").Where("user_id IN ? AND ((invoice_origin_at >= ? AND invoice_origin_at <= ?) OR ((invoice_origin_at IS NULL OR invoice_origin_at = 0) AND created_at >= ? AND created_at <= ?))", ids, period.StartTimestamp, period.EndTimestamp, period.StartTimestamp, period.EndTimestamp).Where("id > ?", afterTask).Order("id").Limit(128).Find(&tasks).Error; err != nil {
-			return nil, err
-		}
-		if len(tasks) == 0 {
-			break
-		}
-
-		for _, t := range tasks {
-			e := &organizationInvoiceTaskEvidence{id: t.ID, entity: TaskSettlementEntityTask, originKnown: t.InvoiceOriginAt > 0, userId: t.UserId, taskId: t.TaskID, origin: t.CreatedAt, model: t.Properties.OriginModelName, currentQuota: int64(t.Quota), finalQuota: t.InvoiceExpenseQuota, confirmedAt: t.InvoiceExpenseConfirmedAt, source: t.InvoiceExpenseSource, success: t.Status == TaskStatusSuccess, failure: t.Status == TaskStatusFailure, pending: t.UsagePending}
-			if t.InvoiceOriginAt > 0 {
-				e.origin = t.InvoiceOriginAt
-			}
-			e.fundingPending = t.InvoiceExpenseQuota != nil && !t.InvoiceExpenseApplied
-
-			key := organizationInvoiceBusinessKey(t.UserId, t.TaskID)
-			if _, duplicate := result[key]; duplicate {
-				return nil, NewOrganizationInvoiceDataError(fmt.Errorf("ambiguous task billing identity %s", key))
-			}
-			result[key] = e
-			if len(result) > organizationInvoiceTaskEvidenceLimit {
-				return nil, errOrganizationInvoiceSliceCapacity
-			}
-		}
-		afterTask = tasks[len(tasks)-1].ID
-		if len(tasks) < 128 {
-			break
-		}
-	}
-	var mj []Midjourney
-	if err := DB.WithContext(ctx).Select("id,user_id,mj_id,submit_time,quota,status,action,invoice_origin_at,invoice_expense_quota,invoice_expense_confirmed_at,invoice_expense_source,invoice_expense_applied").Where("user_id IN ? AND submit_time >= ? AND submit_time < ?", ids, period.StartTimestamp*1000, (period.EndTimestamp+1)*1000).Limit(organizationInvoiceTaskEvidenceLimit + 1).Find(&mj).Error; err != nil {
-		return nil, err
-	}
-	if len(result)+len(mj) > organizationInvoiceTaskEvidenceLimit {
-		return nil, errOrganizationInvoiceSliceCapacity
-	}
-	for _, t := range mj {
-		name := "mj_" + strings.ToLower(t.Action)
-		if t.Action == "SWAP_FACE" {
-			name = "swap_face"
-		}
-		key := organizationInvoiceBusinessKey(t.UserId, t.MjId)
-		if _, duplicate := result[key]; duplicate {
-			return nil, NewOrganizationInvoiceDataError(fmt.Errorf("ambiguous task billing identity %s", key))
-		}
-		result[key] = &organizationInvoiceTaskEvidence{id: int64(t.Id), entity: TaskSettlementEntityMidjourney, originKnown: t.InvoiceOriginAt > 0, userId: t.UserId, taskId: t.MjId, origin: t.SubmitTime / 1000, model: name, currentQuota: int64(t.Quota), finalQuota: t.InvoiceExpenseQuota, confirmedAt: t.InvoiceExpenseConfirmedAt, source: t.InvoiceExpenseSource, fixed: true, success: t.Status == "SUCCESS", failure: t.Status == "FAILURE"}
-		e := result[key]
-		if t.InvoiceOriginAt > 0 {
-			e.origin = t.InvoiceOriginAt
-		}
-		e.fundingPending = t.InvoiceExpenseQuota != nil && !t.InvoiceExpenseApplied
-	}
-	evidenceAt := common.GetTimestamp()
-	if source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); ok {
-		evidenceAt = source.evidenceAt
-	}
-	associationEnd := period.EndTimestamp
-	for _, e := range result {
-		if e.finalQuota == nil {
-			associationEnd = evidenceAt
-			break
-		}
-	}
-	err = forEachOrganizationInvoiceTaskAssociation(ctx, org, period, associationEnd, func(rows []organizationInvoiceExpenseLog) error {
+	ids := slices.Sorted(maps.Keys(members))
+	err := forEachOrganizationInvoiceTaskAssociation(ctx, org, ids, scope, func(rows []organizationInvoiceExpenseLog) error {
 		for _, r := range rows {
-			var m organizationInvoiceTaskLogMetadata
-			if common.UnmarshalJsonStr(r.Other, &m) != nil || m.TaskId == "" {
-				if r.CreatedAt < period.StartTimestamp || r.CreatedAt > period.EndTimestamp {
-					continue
-				}
-				if len(result) >= organizationInvoiceTaskEvidenceLimit {
-					return errOrganizationInvoiceSliceCapacity
-				}
-				key := fmt.Sprintf("%d:unclassified:%d:%d", r.UserId, r.CreatedAt, r.Id)
-				e := result[key]
-				if e == nil {
-					e = &organizationInvoiceTaskEvidence{userId: r.UserId, origin: r.CreatedAt, model: r.ModelName, pending: true, unknown: true}
-					result[key] = e
-				}
-				if err := collectOrganizationInvoiceTaskEvent(e, r, m, organizationInvoiceSliceOwnsConsumption(members, scope, r.UserId, r.CreatedAt)); err != nil {
-					return err
-				}
+			if !organizationInvoiceSliceOwnsConsumption(members[r.UserId], scope, r.UserId, r.CreatedAt) {
 				continue
 			}
-			key := organizationInvoiceBusinessKey(r.UserId, m.TaskId)
-			e, exists := result[key]
-			if !exists {
-				if r.CreatedAt < period.StartTimestamp || r.CreatedAt > period.EndTimestamp {
-					continue
-				}
+			var m organizationInvoiceTaskLogMetadata
+			if common.UnmarshalJsonStr(r.Other, &m) != nil {
+				m = organizationInvoiceTaskLogMetadata{}
+			}
+			entity := TaskSettlementEntityTask
+			if strings.HasPrefix(r.ModelName, "mj_") || r.ModelName == "swap_face" {
+				entity = TaskSettlementEntityMidjourney
+			}
+			key := organizationInvoiceBusinessKey(entity, r.UserId, m.TaskId)
+			if m.TaskId == "" {
+				key = fmt.Sprintf("unclassified:%d:%d:%d", r.UserId, r.CreatedAt, r.Id)
+			}
+			e := result[key]
+			if e == nil {
 				if len(result) >= organizationInvoiceTaskEvidenceLimit {
 					return errOrganizationInvoiceSliceCapacity
 				}
-				// An orphan log is excluded from ordinary consumption too. Without its
-				// original task/ownership evidence it remains an unresolved business.
-				var owner Task
-				queryErr := DB.WithContext(ctx).Select("id,user_id,task_id,created_at,quota,status,usage_pending,properties,invoice_origin_at,invoice_expense_quota,invoice_expense_confirmed_at,invoice_expense_source,invoice_expense_applied").Where("user_id = ? AND task_id = ?", r.UserId, m.TaskId).First(&owner).Error
-				if queryErr == nil {
-					e = &organizationInvoiceTaskEvidence{id: owner.ID, entity: TaskSettlementEntityTask, originKnown: owner.InvoiceOriginAt > 0, userId: owner.UserId, taskId: owner.TaskID, origin: owner.CreatedAt, model: owner.Properties.OriginModelName, currentQuota: int64(owner.Quota), finalQuota: owner.InvoiceExpenseQuota, confirmedAt: owner.InvoiceExpenseConfirmedAt, source: owner.InvoiceExpenseSource, success: owner.Status == TaskStatusSuccess, failure: owner.Status == TaskStatusFailure, pending: owner.UsagePending}
-					if owner.InvoiceOriginAt > 0 {
-						e.origin = owner.InvoiceOriginAt
-					}
-					e.fundingPending = owner.InvoiceExpenseQuota != nil && !owner.InvoiceExpenseApplied
-
-				} else if errors.Is(queryErr, gorm.ErrRecordNotFound) {
-					var mj Midjourney
-					mjErr := DB.WithContext(ctx).Select("id,user_id,mj_id,submit_time,quota,status,action,invoice_origin_at,invoice_expense_quota,invoice_expense_confirmed_at,invoice_expense_source,invoice_expense_applied").Where("user_id = ? AND mj_id = ?", r.UserId, m.TaskId).First(&mj).Error
-					if mjErr == nil {
-						e = &organizationInvoiceTaskEvidence{id: int64(mj.Id), entity: TaskSettlementEntityMidjourney, originKnown: mj.InvoiceOriginAt > 0, userId: r.UserId, taskId: m.TaskId, origin: mj.SubmitTime / 1000, model: r.ModelName, currentQuota: int64(mj.Quota), finalQuota: mj.InvoiceExpenseQuota, confirmedAt: mj.InvoiceExpenseConfirmedAt, source: mj.InvoiceExpenseSource, fixed: true, success: mj.Status == "SUCCESS", failure: mj.Status == "FAILURE", fundingPending: mj.InvoiceExpenseQuota != nil && !mj.InvoiceExpenseApplied}
-						if mj.InvoiceOriginAt > 0 {
-							e.origin = mj.InvoiceOriginAt
-						}
-					} else if errors.Is(mjErr, gorm.ErrRecordNotFound) {
-						e = &organizationInvoiceTaskEvidence{userId: r.UserId, taskId: m.TaskId, origin: r.CreatedAt, model: r.ModelName, pending: true}
-					} else {
-						return mjErr
-					}
-				} else {
-					return queryErr
-				}
+				e = &organizationInvoiceTaskEvidence{entity: entity, userId: r.UserId, taskId: m.TaskId, origin: r.CreatedAt, model: r.ModelName, unknown: m.TaskId == ""}
 				result[key] = e
 			}
-			if err := collectOrganizationInvoiceTaskEvent(e, r, m, organizationInvoiceSliceOwnsConsumption(members, scope, r.UserId, r.CreatedAt)); err != nil {
+			e.hasEvent = true
+			if r.Type != LogTypeConsume {
+				continue
+			}
+			if m.ActualQuota == nil && m.PreQuota == nil && (!e.hasCharge || r.CreatedAt < e.origin) {
+				e.hasCharge = true
+				e.origin, e.model = r.CreatedAt, r.ModelName
+				e.legacyCharge = m.BillingStage == ""
+			}
+			if e.consumes == nil {
+				e.consumes = make(map[string]organizationInvoiceAggregate)
+			}
+			cell := e.consumes[r.ModelName]
+			if err := addOrganizationInvoiceQuota(&cell.TotalQuota, r.Quota); err != nil {
 				return err
 			}
+			if err := addOrganizationInvoiceQuota(&cell.RequestCount, 1); err != nil {
+				return err
+			}
+			e.consumes[r.ModelName] = cell
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	var fixedCandidates []int64
-	byId := make(map[int64]*organizationInvoiceTaskEvidence)
-	for _, e := range result {
-		if e.entity == TaskSettlementEntityTask && e.id > 0 && e.finalQuota == nil && e.success && e.origin >= period.StartTimestamp && e.origin <= period.EndTimestamp {
-			fixedCandidates = append(fixedCandidates, e.id)
-			byId[e.id] = e
-		}
+	evidenceAt := common.GetTimestamp()
+	if source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); ok {
+		evidenceAt = source.evidenceAt
 	}
-	for start := 0; start < len(fixedCandidates); start += 128 {
-		var rows []Task
-		if err := DB.WithContext(ctx).Select("id,private_data").Where("id IN ?", fixedCandidates[start:min(start+128, len(fixedCandidates))]).Find(&rows).Error; err != nil {
+	for _, entity := range []string{TaskSettlementEntityTask, TaskSettlementEntityMidjourney} {
+		var target any = &Task{}
+		dateCol, idCol, unit := "created_at", "task_id", int64(1)
+		if entity == TaskSettlementEntityMidjourney {
+			target = &Midjourney{}
+			dateCol, idCol, unit = "submit_time", "mj_id", 1000
+		}
+		// Submission time scopes old records and missing-origin diagnostics.
+		// A confirmed receipt is always attributed by invoice_origin_at.
+		dates := DB.WithContext(ctx).Model(target).Where("user_id IN ?", ids).Where("(invoice_origin_at >= ? AND invoice_origin_at < ?) OR ((invoice_origin_at IS NULL OR invoice_origin_at = 0) AND "+dateCol+" >= ? AND "+dateCol+" < ?)",
+			scope.start, scope.endExclusive, scope.start*unit, scope.endExclusive*unit)
+		if err := readOrganizationInvoiceTaskRecords(ctx, dates, entity, evidenceAt, result); err != nil {
 			return nil, err
 		}
-		for _, t := range rows {
-			byId[t.ID].fixed = t.PrivateData.BillingContext != nil && t.PrivateData.BillingContext.PerCallBilling
+		// A delta on another day belongs to the task's original day. Resolve
+		// these keys in batches instead of issuing a query per adjustment.
+		links := make(map[int][]string)
+		for _, e := range result {
+			if e.id == 0 && !e.unknown && e.entity == entity {
+				links[e.userId] = append(links[e.userId], e.taskId)
+			}
 		}
-	}
-	for _, e := range result {
-		if err := resolveOrganizationInvoiceTaskExpense(e, evidenceAt); err != nil {
-			return nil, err
+		for userId, keys := range links {
+			for batch := range slices.Chunk(keys, 128) {
+				linked := DB.WithContext(ctx).Model(target).Where("user_id = ? AND "+idCol+" IN ?", userId, batch)
+				if err := readOrganizationInvoiceTaskRecords(ctx, linked, entity, evidenceAt, result); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	return result, nil
 }
 
-func resolveOrganizationInvoiceTaskExpense(e *organizationInvoiceTaskEvidence, evidenceAt int64) error {
-	initial := e.firstConsume
-	var adjusted *int64
-	var adjustedPre *int64
-	var hasWholeRefund bool
-	for i := range e.logs {
-		l := &e.logs[i]
-		var m organizationInvoiceTaskLogMetadata
-		if err := common.UnmarshalJsonStr(l.Other, &m); err != nil {
-			e.pending = true
-			continue
+// Project just the invoice receipt and the fields needed to identify the
+// historical settlement contract. Never replace a missing modern receipt
+// with a reservation, even when the upstream job reports SUCCESS.
+func readOrganizationInvoiceTaskRecords(ctx context.Context, query *gorm.DB, entity string, evidenceAt int64, result map[string]*organizationInvoiceTaskEvidence) error {
+	columns := "id,user_id,status,quota,invoice_origin_at,invoice_expense_quota,invoice_expense_confirmed_at,invoice_expense_source,invoice_expense_applied,"
+	if entity == TaskSettlementEntityMidjourney {
+		columns += "mj_id AS task_id,submit_time AS created_at,action"
+	} else {
+		columns += "task_id,created_at,properties,usage_pending"
+	}
+	var after int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if l.Type == LogTypeRefund && l.Quota < 0 && l.Quota != math.MinInt64 {
-			l.Quota = -l.Quota
+		var rows []organizationInvoiceTaskRecord
+		if err := query.Session(&gorm.Session{}).Select(columns).Where("id > ?", after).Order("id").Limit(128).Find(&rows).Error; err != nil {
+			return err
 		}
-		if l.Quota < 0 {
-			return NewOrganizationInvoiceDataError(errors.New("negative task billing quota"))
-		}
-		if m.BillingStage == "reservation" {
-			continue
-		}
-		if m.ActualQuota != nil {
-			if m.PreQuota == nil || *m.ActualQuota < 0 || *m.PreQuota < 0 || *m.ActualQuota > common.MaxWalletQuota || *m.PreQuota > common.MaxWalletQuota {
-				e.pending = true
-				continue
-			}
-			delta := *m.ActualQuota - *m.PreQuota
-			if (delta > 0 && l.Type == LogTypeConsume && delta == l.Quota) || (delta < 0 && l.Type == LogTypeRefund && -delta == l.Quota) {
-				if adjusted != nil && *adjusted != *m.ActualQuota {
-					e.pending = true
-				} else {
-					v := *m.ActualQuota
-					adjusted = &v
-					adjustedPre = m.PreQuota
+		legacy := make(map[int64]organizationInvoiceLegacyTask)
+		for _, t := range rows {
+			key := organizationInvoiceBusinessKey(entity, t.UserId, t.TaskID)
+			e := result[key]
+			if e == nil {
+				if len(result) >= organizationInvoiceTaskEvidenceLimit {
+					return errOrganizationInvoiceSliceCapacity
 				}
-			} else {
-				e.pending = true
+				e = &organizationInvoiceTaskEvidence{entity: entity, userId: t.UserId, taskId: t.TaskID}
+				result[key] = e
 			}
-		} else if l.Type == LogTypeConsume && (initial == nil || l.CreatedAt < initial.CreatedAt) {
-			initial = l
-		} else if l.Type == LogTypeRefund && m.PreQuota == nil {
-			hasWholeRefund = true
-		}
-	}
-	if initial != nil {
-		e.origin = initial.CreatedAt
-		e.originKnown = true
-		e.model = initial.ModelName
-	}
-	if e.finalQuota != nil && e.confirmedAt <= evidenceAt {
-		if *e.finalQuota < 0 || *e.finalQuota > common.MaxWalletQuota {
-			return NewOrganizationInvoiceDataError(errors.New("invalid confirmed task expense"))
-		}
-		e.pending = !e.fundingPending && e.currentQuota != *e.finalQuota
-		return nil
-	}
-	if e.finalQuota != nil && e.confirmedAt > evidenceAt {
-		e.pending = true
-	}
-	e.finalQuota = nil
-	if e.truncated {
-		e.pending = true
-	}
-	if e.pending {
-		return nil
-	}
-	if adjusted != nil && initial != nil {
-		pre := initial.Quota
-		for _, l := range e.logs {
-			var m organizationInvoiceTaskLogMetadata
-			if common.UnmarshalJsonStr(l.Other, &m) != nil || m.BillingStage != "reservation" || m.ActualQuota == nil {
+			if e.id != 0 {
+				return NewOrganizationInvoiceDataError(fmt.Errorf("ambiguous task billing identity %s", key))
+			}
+			e.id = t.ID
+			if !e.hasCharge {
+				e.origin, e.model = t.CreatedAt, t.Properties.OriginModelName
+				if entity == TaskSettlementEntityMidjourney {
+					e.origin = t.CreatedAt / 1000
+					if t.Action != "" {
+						e.model = "mj_" + strings.ToLower(t.Action)
+					}
+					if t.Action == "SWAP_FACE" {
+						e.model = "swap_face"
+					}
+				}
+			}
+			if t.InvoiceOriginAt > 0 {
+				e.origin, e.originKnown = t.InvoiceOriginAt, true
+			}
+			if t.TaskID == "" {
 				continue
 			}
-			delta := l.Quota
-			if l.Type == LogTypeRefund {
-				delta = -delta
+			if t.TaskInvoiceExpense != (TaskInvoiceExpense{}) {
+				if t.InvoiceExpenseQuota != nil && t.InvoiceExpenseSource != "" && t.InvoiceExpenseConfirmedAt > 0 && t.InvoiceExpenseConfirmedAt <= evidenceAt {
+					e.finalQuota = t.InvoiceExpenseQuota
+					e.fundingPending = !t.InvoiceExpenseApplied
+				}
+				continue
 			}
-			var err error
-			pre, err = addOrganizationInvoiceSignedQuota(pre, delta)
-			if err != nil {
+			if !e.legacyCharge || t.Quota == nil || t.UsagePending || (t.Status != TaskStatusSuccess && t.Status != TaskStatusFailure) {
+				continue
+			}
+			e.originKnown = true
+			if entity == TaskSettlementEntityMidjourney {
+				// Legacy MJ charges a fixed fee at submission. A failed task
+				// with remaining quota is still awaiting its refund.
+				if t.Status == TaskStatusSuccess || *t.Quota == 0 {
+					e.finalQuota = t.Quota
+				}
+				continue
+			}
+			if t.Status == TaskStatusSuccess || *t.Quota == 0 {
+				legacy[t.ID] = organizationInvoiceLegacyTask{evidence: e, quota: t.Quota, refund: t.Status == TaskStatusFailure}
+			}
+		}
+		if len(legacy) > 0 {
+			if err := readOrganizationInvoiceLegacySettlements(ctx, legacy, evidenceAt); err != nil {
 				return err
 			}
 		}
-		if adjustedPre == nil || *adjustedPre != pre {
-			e.pending = true
+		if len(rows) < 128 {
 			return nil
+		}
+		after = rows[len(rows)-1].ID
+	}
+}
+
+// In the pre-receipt journal contract, applying a recalculation or refund
+// commits tasks.quota with the funds. Its operation ID is delivered afterwards.
+// A terminal status alone is insufficient: failed pricing retained reservations.
+func readOrganizationInvoiceLegacySettlements(ctx context.Context, legacy map[int64]organizationInvoiceLegacyTask, evidenceAt int64) error {
+	var ids []int64
+	for id, task := range legacy {
+		if !task.refund {
+			ids = append(ids, id)
 		}
 	}
-
-	if adjusted != nil && initial != nil && *adjusted == e.currentQuota && (e.success || e.failure) {
-		// Verify the complete charge/refund chain, not just actual_quota in a
-		// single JSON document. No historical repricing is performed here.
-		var net int64
-		for _, l := range e.logs {
-			delta := l.Quota
-			if l.Type == LogTypeRefund {
-				delta = -delta
-			}
-			var err error
-			net, err = addOrganizationInvoiceSignedQuota(net, delta)
-			if err != nil {
-				return err
+	if len(ids) > 0 {
+		var tasks []Task
+		if err := DB.WithContext(ctx).Select("id,private_data").Where("id IN ?", ids).Find(&tasks).Error; err != nil {
+			return err
+		}
+		for _, t := range tasks {
+			task := legacy[t.ID]
+			usage := t.PrivateData.UsageReconciliation
+			billing := t.PrivateData.BillingContext
+			// PersistTaskUsage sets SettledAt only after completion. Fixed
+			// charges without a tiered contract do not generate a delta.
+			if usage != nil {
+				if usage.SettledAt > 0 && usage.SettledAt <= evidenceAt {
+					task.evidence.finalQuota = task.quota
+				}
+				delete(legacy, t.ID)
+			} else if billing != nil && billing.PerCallBilling && billing.TieredSnapshot == nil {
+				task.evidence.finalQuota = task.quota
+				delete(legacy, t.ID)
 			}
 		}
-		e.finalQuota = adjusted
-		e.source = "legacy_adjustment_chain"
-		e.walletMismatch = net != *adjusted
-	} else if e.failure && e.currentQuota == 0 && hasWholeRefund && initial != nil {
-		var net int64
-		for _, l := range e.logs {
-			delta := l.Quota
-			if l.Type == LogTypeRefund {
-				delta = -delta
-			}
-			var err error
-			net, err = addOrganizationInvoiceSignedQuota(net, delta)
-			if err != nil {
-				return err
-			}
+	}
+	operations := make(map[string]organizationInvoiceLegacyTask, len(legacy))
+	for id, task := range legacy {
+		if task.refund {
+			operations[fmt.Sprintf("task-refund:%d", id)] = task
+		} else {
+			operations[fmt.Sprintf("task-recalculate:%d", id)] = task
 		}
-		if net != 0 {
-			e.pending = true
-			return nil
+	}
+	if len(operations) == 0 {
+		return nil
+	}
+	var receipts []Log
+	err := withOrganizationInvoiceHeavyLogQuery(ctx, func(tx *gorm.DB) error {
+		q := tx.Select("user_id,billing_operation_id,created_at,type").
+			Where("billing_operation_id IN ? AND created_at <= ? AND type IN ?", slices.Collect(maps.Keys(operations)), evidenceAt, []int{LogTypeConsume, LogTypeRefund})
+		if source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); ok && !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			q = q.Where("id <= ?", source.logId)
 		}
-		v := int64(0)
-		e.finalQuota = &v
-		e.source = "legacy_full_refund"
-	} else if e.fixed && e.success && initial != nil && initial.Quota == e.currentQuota && len(e.logs) == 1 {
-		v := e.currentQuota
-		e.finalQuota = &v
-		e.source = "legacy_fixed_fee"
+		return q.Limit(len(operations) + 1).Find(&receipts).Error
+	})
+	if err != nil {
+		return err
+	}
+	for _, receipt := range receipts {
+		task := operations[*receipt.BillingOperationId]
+		e := task.evidence
+		if e == nil || e.finalQuota != nil || receipt.UserId != e.userId || receipt.CreatedAt < e.origin || (task.refund && receipt.Type != LogTypeRefund) {
+			return NewOrganizationInvoiceDataError(errors.New("ambiguous task settlement receipt"))
+		}
+		e.finalQuota = task.quota
 	}
 	return nil
 }
 
-func reconcileOrganizationInvoiceExpenseSlice(ctx context.Context, org int, slice organizationInvoiceTimeSlice, all []organizationInvoiceAggregate) ([]organizationInvoiceAggregate, OrganizationInvoiceExpenseCoverage, error) {
+func reconcileOrganizationInvoiceExpenseSlice(ctx context.Context, org int, slice organizationInvoiceTimeSlice, members []OrganizationMember, all []organizationInvoiceAggregate) ([]organizationInvoiceAggregate, OrganizationInvoiceExpenseCoverage, error) {
 	coverage := OrganizationInvoiceExpenseCoverage{Status: "complete"}
 	cells := make(map[organizationInvoiceCellKey]*organizationInvoiceAggregate)
 	month := time.Unix(slice.start, 0).In(organizationInvoiceLocation)
@@ -421,35 +377,15 @@ func reconcileOrganizationInvoiceExpenseSlice(ctx context.Context, org int, slic
 			return nil, coverage, err
 		}
 	}
-	source, hasSource := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource)
-	var evidence map[string]*organizationInvoiceTaskEvidence
-	if hasSource && source.expensePeriod.StartTimestamp == slice.start && source.expensePeriod.EndTimestamp == slice.endExclusive-1 {
-		evidence = source.expenses
-	}
-	if evidence == nil {
-		p := OrganizationInvoicePeriod{StartTimestamp: slice.start, EndTimestamp: slice.endExclusive - 1, StartDate: month.Format("2006-01-02"), EndDate: month.Format("2006-01-02")}
-		var err error
-		evidence, err = loadOrganizationInvoiceTaskEvidence(ctx, org, p)
-		if err != nil {
-			return nil, coverage, err
-		}
-		if hasSource {
-			source.expenses = evidence
-			source.expensePeriod = p
+	byUser := make(map[int][]OrganizationMember)
+	for _, member := range members {
+		if _, _, ok := organizationInvoiceMembershipSliceBounds(member, slice); ok {
+			byUser[member.UserId] = append(byUser[member.UserId], member)
 		}
 	}
-	members, err := activeAndHistoricalOrganizationMembers(org, 0)
+	evidence, err := loadOrganizationInvoiceTaskEvidence(ctx, org, slice, byUser)
 	if err != nil {
 		return nil, coverage, err
-	}
-	belongs := func(uid int, at int64) bool {
-		for _, m := range members {
-			lo, hi, ok := organizationInvoiceMembershipSliceBounds(m, slice)
-			if ok && m.UserId == uid && at >= lo && at < hi {
-				return true
-			}
-		}
-		return false
 	}
 	for _, e := range evidence {
 		for modelName, raw := range e.consumes {
@@ -478,7 +414,7 @@ func reconcileOrganizationInvoiceExpenseSlice(ctx context.Context, org int, slic
 	ambiguousCells := make(map[organizationInvoiceCellKey]bool)
 	ambiguousUsers := make(map[int]bool)
 	for _, e := range evidence {
-		if e.firstConsume != nil || !belongs(e.userId, e.origin) {
+		if e.hasCharge || !organizationInvoiceSliceOwnsConsumption(byUser[e.userId], slice, e.userId, e.origin) {
 			continue
 		}
 		if e.model == "" {
@@ -502,20 +438,18 @@ func reconcileOrganizationInvoiceExpenseSlice(ctx context.Context, org int, slic
 		cell.TotalQuota = 0
 	}
 	for _, e := range evidence {
-		if !belongs(e.userId, e.origin) {
+		if !organizationInvoiceSliceOwnsConsumption(byUser[e.userId], slice, e.userId, e.origin) {
 			continue
 		}
-		hasCharge := e.firstConsume != nil
-		if !hasCharge {
+		if !e.hasCharge {
 			coverage.MissingTaskLogs++
 		}
 		walletReason := ""
-		if e.fundingPending {
+		if e.fundingPending && e.originKnown && e.model != "" {
+			coverage.PendingSettlementCount++
 			walletReason = "task_funding_pending"
-		} else if !hasCharge && (len(e.logs) > 0 || e.currentQuota > 0) {
+		} else if !e.hasCharge && (e.hasEvent || e.finalQuota != nil && *e.finalQuota > 0) {
 			walletReason = "original_task_charge_missing"
-		} else if e.walletMismatch {
-			walletReason = "task_cash_flow_mismatch"
 		}
 		if walletReason != "" && walletReason != "task_funding_pending" && !slices.Contains(coverage.WalletIncompleteUserIds, e.userId) {
 			coverage.WalletIncompleteUserIds = append(coverage.WalletIncompleteUserIds, e.userId)
@@ -523,14 +457,14 @@ func reconcileOrganizationInvoiceExpenseSlice(ctx context.Context, org int, slic
 		if walletReason != "" && len(coverage.WalletIssues) < 100 {
 			coverage.WalletIssues = append(coverage.WalletIssues, OrganizationInvoiceExpenseIssue{UserId: e.userId, TaskId: e.taskId, Reason: walletReason, OriginAt: e.origin})
 		}
-		if e.finalQuota == nil || e.pending || e.model == "" || !e.originKnown {
+		if e.finalQuota == nil || e.model == "" || !e.originKnown {
 			coverage.PendingTasks++
 			reason := "final_expense_evidence_missing"
 			if !e.originKnown {
 				reason = "expense_origin_missing"
 			}
 			if len(coverage.Issues) < 100 {
-				coverage.Issues = append(coverage.Issues, OrganizationInvoiceExpenseIssue{UserId: e.userId, TaskId: e.taskId, Reason: reason, ReservedQuota: e.currentQuota})
+				coverage.Issues = append(coverage.Issues, OrganizationInvoiceExpenseIssue{UserId: e.userId, TaskId: e.taskId, Reason: reason, OriginAt: e.origin})
 			}
 			continue
 		}
@@ -540,10 +474,15 @@ func reconcileOrganizationInvoiceExpenseSlice(ctx context.Context, org int, slic
 			target = &organizationInvoiceAggregate{UserId: e.userId, ModelName: e.model, PeriodMonth: monthKey}
 			cells[key] = target
 		}
+		if *e.finalQuota < 0 || *e.finalQuota > common.MaxWalletQuota {
+			return nil, coverage, NewOrganizationInvoiceDataError(errors.New("invalid confirmed task expense"))
+		}
 		if err := addOrganizationInvoiceQuota(&target.TotalQuota, *e.finalQuota); err != nil {
 			return nil, coverage, err
 		}
-		target.RequestCount++
+		if err := addOrganizationInvoiceQuota(&target.RequestCount, 1); err != nil {
+			return nil, coverage, err
+		}
 	}
 	coverage.OrdinaryRows = coverage.TotalRows - coverage.TaskRows - coverage.UnknownRows
 	coverage.OrdinaryQuota = coverage.TotalQuota - coverage.TaskQuota - coverage.UnknownQuota
@@ -552,9 +491,6 @@ func reconcileOrganizationInvoiceExpenseSlice(ctx context.Context, org int, slic
 	}
 	if coverage.PendingTasks > 0 || coverage.UnknownRows > 0 || coverage.PendingSourceRows > 0 || !common.LogConsumeEnabled {
 		coverage.Status = "incomplete"
-	}
-	if hasSource {
-		source.coverage[slice] = coverage
 	}
 	rows := make([]organizationInvoiceAggregate, 0, len(cells))
 	for _, a := range cells {
@@ -575,7 +511,15 @@ func mergeOrganizationInvoiceExpenseCoverage(target *OrganizationInvoiceExpenseC
 	fields := []struct {
 		p *int64
 		v int64
-	}{{&target.PendingSourceRows, value.PendingSourceRows}, {&target.TotalRows, value.TotalRows}, {&target.TotalQuota, value.TotalQuota}, {&target.OrdinaryRows, value.OrdinaryRows}, {&target.OrdinaryQuota, value.OrdinaryQuota}, {&target.TaskRows, value.TaskRows}, {&target.TaskQuota, value.TaskQuota}, {&target.UnknownRows, value.UnknownRows}, {&target.UnknownQuota, value.UnknownQuota}, {&target.PendingTasks, value.PendingTasks}, {&target.MissingTaskLogs, value.MissingTaskLogs}}
+	}{
+		{&target.PendingSourceRows, value.PendingSourceRows},
+		{&target.TotalRows, value.TotalRows}, {&target.TotalQuota, value.TotalQuota},
+		{&target.OrdinaryRows, value.OrdinaryRows}, {&target.OrdinaryQuota, value.OrdinaryQuota},
+		{&target.TaskRows, value.TaskRows}, {&target.TaskQuota, value.TaskQuota},
+		{&target.UnknownRows, value.UnknownRows}, {&target.UnknownQuota, value.UnknownQuota},
+		{&target.PendingTasks, value.PendingTasks}, {&target.MissingTaskLogs, value.MissingTaskLogs},
+		{&target.PendingSettlementCount, value.PendingSettlementCount},
+	}
 	for _, f := range fields {
 		if err := addOrganizationInvoiceQuota(f.p, f.v); err != nil {
 			return err
@@ -618,6 +562,12 @@ func organizationInvoiceBuildExpenseCoverage(ctx context.Context, summary Organi
 		}
 		if source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); ok {
 			day := organizationInvoiceEvidenceDay(s.ShardStart)
+			if c.NoDiscountCandidates {
+				if source.discountEmptySeconds == nil {
+					source.discountEmptySeconds = make(map[int64]int64)
+				}
+				source.discountEmptySeconds[day] += s.ShardEnd - s.ShardStart
+			}
 			if source.walletIncompleteDays == nil {
 				source.walletIncompleteDays = make(map[int64]map[int]bool)
 			}
@@ -633,36 +583,6 @@ func organizationInvoiceBuildExpenseCoverage(ctx context.Context, summary Organi
 		}
 	}
 	return result, nil
-}
-
-func collectOrganizationInvoiceTaskEvent(e *organizationInvoiceTaskEvidence, r organizationInvoiceExpenseLog, m organizationInvoiceTaskLogMetadata, included bool) error {
-	if r.Type == LogTypeConsume && included {
-		if e.consumes == nil {
-			e.consumes = make(map[string]organizationInvoiceAggregate)
-		}
-		cell := e.consumes[r.ModelName]
-		if err := addOrganizationInvoiceQuota(&cell.TotalQuota, r.Quota); err != nil {
-			return err
-		}
-		if err := addOrganizationInvoiceQuota(&cell.RequestCount, 1); err != nil {
-			return err
-		}
-		e.consumes[r.ModelName] = cell
-	}
-	if r.Type == LogTypeConsume && m.ActualQuota == nil && m.PreQuota == nil && (e.firstConsume == nil || r.CreatedAt < e.firstConsume.CreatedAt) {
-		copy := r
-		e.firstConsume = &copy
-		e.originKnown = true
-		e.origin = r.CreatedAt
-		e.model = r.ModelName
-	}
-	if len(e.logs) < organizationInvoiceTaskEventReferenceLimit {
-		e.logs = append(e.logs, r)
-	} else {
-		e.truncated = true
-		e.walletMismatch = true
-	}
-	return nil
 }
 
 // Consumption ownership follows the existing member interval, even when a

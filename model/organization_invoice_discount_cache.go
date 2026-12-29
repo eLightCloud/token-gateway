@@ -31,6 +31,10 @@ func collectOrganizationInvoiceChargeDiscounts(ctx context.Context, org int, per
 	days := make([]organizationInvoiceDiscountDaySlot, 0, len(slices))
 	for _, slice := range slices {
 		slice.start = max(slice.start, period.StartTimestamp)
+		// Covered shards are disjoint. Only skip a complete calendar slice.
+		if source.discountEmptySeconds[organizationInvoiceEvidenceDay(slice.start)] == slice.endExclusive-slice.start {
+			continue
+		}
 		// Use the ordinary day-cache watermark and invalidation rules, with a
 		// distinct scope so wallet or usage writes cannot advance this result.
 		cache, err := loadOrganizationInvoiceDayCache(ctx, org, slice, source, organizationInvoiceDiscountCacheScope+source.scopeHash)

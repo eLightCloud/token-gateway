@@ -315,6 +315,7 @@ func registerOrganizationE2ERoutes(router *gin.Engine) {
 		organizationRoute.GET("/current/billing/logs/display-export", ExportCurrentOrganizationBillingDisplayLogs)
 		organizationRoute.GET("/current/billing/export", ExportCurrentOrganizationBilling)
 		organizationRoute.GET("/current/invoice", GetCurrentOrganizationInvoice)
+		organizationRoute.GET("/current/invoice/status", OrganizationInvoiceStatus(false))
 		organizationRoute.POST("/current/invoice/recalculate", RecalculateCurrentOrganizationInvoice)
 		organizationRoute.GET("/current/invoice/export", ExportCurrentOrganizationInvoice)
 	}
@@ -332,6 +333,7 @@ func registerOrganizationE2ERoutes(router *gin.Engine) {
 		adminOrganizationRoute.GET("/:id/billing/channels", AdminGetOrganizationBillingChannels)
 		adminOrganizationRoute.GET("/:id/billing/logs/display-export", AdminExportOrganizationBillingDisplayLogs)
 		adminOrganizationRoute.GET("/:id/invoice", AdminGetOrganizationInvoice)
+		adminOrganizationRoute.GET("/:id/invoice/status", OrganizationInvoiceStatus(true))
 		adminOrganizationRoute.POST("/:id/invoice/recalculate", AdminRecalculateOrganizationInvoice)
 		adminOrganizationRoute.GET("/:id/invoice/export", AdminExportOrganizationInvoice)
 	}
@@ -404,7 +406,7 @@ func requireOrganizationE2ESuccess(t *testing.T, recorder *httptest.ResponseReco
 	return response
 }
 
-func requireOrganizationE2EInvoiceReady(
+func getOrganizationE2EInvoice(
 	t *testing.T,
 	router *gin.Engine,
 	fixture organizationE2EFixture,
@@ -412,40 +414,23 @@ func requireOrganizationE2EInvoiceReady(
 	target string,
 ) model.OrganizationInvoice {
 	t.Helper()
-	var invoice model.OrganizationInvoice
-	lastResult := "no response"
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		recorder := performOrganizationE2ERequest(t, router, fixture, userId, http.MethodGet, target, nil)
-		if recorder.Code != http.StatusOK {
-			lastResult = fmt.Sprintf("http status %d", recorder.Code)
-			time.Sleep(20 * time.Millisecond)
-			continue
-		}
-		var response organizationE2EResponse
-		if err := common.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
-			lastResult = err.Error()
-			time.Sleep(20 * time.Millisecond)
-			continue
-		}
-		if !response.Success {
-			lastResult = response.Message
-			time.Sleep(20 * time.Millisecond)
-			continue
-		}
-		if err := common.Unmarshal(response.Data, &invoice); err != nil {
-			lastResult = err.Error()
-			time.Sleep(20 * time.Millisecond)
-			continue
-		}
-		lastResult = "generation status " + invoice.GenerationStatus
-		if invoice.GenerationStatus == model.OrganizationInvoiceGenerationStatusReady {
-			return invoice
-		}
-		time.Sleep(20 * time.Millisecond)
+	response := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, userId, http.MethodGet, target, nil))
+	return decodeOrganizationE2EData[model.OrganizationInvoice](t, response)
+}
+
+// Drive the same persisted work as the runner, stopping at a deterministic
+// publication boundary so a partial range can be inspected without a race.
+func publishOrganizationE2EInvoiceDays(t *testing.T, days int) {
+	t.Helper()
+	t.Setenv("ORGANIZATION_INVOICE_BATCH_DELAY_MS", "0")
+	ctx := model.WithOrganizationStatsAdmission(t.Context(), func() bool { return true })
+	for range days {
+		item, err := model.ClaimNextOrganizationInvoiceBuild(ctx, 0)
+		require.NoError(t, err)
+		require.NotNil(t, item)
+		require.Equal(t, item.Period.StartDate, item.Period.EndDate)
+		require.NoError(t, model.RunOrganizationInvoiceMonthlyBuild(ctx, item))
 	}
-	require.FailNowf(t, "invoice did not become ready", "last invoice result: %s", lastResult)
-	return model.OrganizationInvoice{}
 }
 
 func TestOrganizationE2EPermissions(t *testing.T) {
@@ -1023,13 +1008,41 @@ func TestOrganizationE2EUSDCSVExports(t *testing.T) {
 		{UserId: 1001, Username: "org-admin", CreatedAt: day.Unix() + 3, Type: model.LogTypeConsume, ModelName: "csv-legacy", Quota: 264},
 		{UserId: 1001, Username: "org-admin", CreatedAt: day.AddDate(0, 0, 1).Unix() + 1, Type: model.LogTypeConsume, ModelName: "csv-no-discount", Quota: 264},
 	}).Error)
-	ctx, cancel := context.WithCancel(t.Context())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		service.RunSystemTaskRunner(model.WithOrganizationStatsAdmission(ctx, func() bool { return true }))
-	}()
-	t.Cleanup(func() { cancel(); <-stopped })
+	const rangeQuery = "?start_date=2026-07-10&end_date=2026-07-11"
+	adminURL := fmt.Sprintf("/api/admin/organizations/%d/invoice", fixture.Organization.Id)
+	requested := getOrganizationE2EInvoice(t, router, fixture, 1000, adminURL+rangeQuery)
+	requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, 1000, http.MethodPost,
+		adminURL+"/recalculate"+rangeQuery, map[string]any{"expected_token": requested.RecalculationToken}))
+	publishOrganizationE2EInvoiceDays(t, 1)
+	partialResponse := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, 1000, http.MethodGet, adminURL+rangeQuery, nil))
+	partial := decodeOrganizationE2EData[model.OrganizationInvoice](t, partialResponse)
+	require.Equal(t, model.OrganizationInvoiceGenerationStatusReady, partial.GenerationStatus)
+	require.NotNil(t, partial.Coverage)
+	assert.Equal(t, "partial", partial.Coverage.Status)
+	assert.Equal(t, [][2]string{{"2026-07-10", "2026-07-10"}}, partial.Coverage.CoveredIntervals)
+	assert.Equal(t, [][2]string{{"2026-07-11", "2026-07-11"}}, partial.Coverage.MissingIntervals)
+	assert.Equal(t, day.AddDate(0, 0, 1).Unix()-1, partial.Coverage.AsOf)
+	amounts := decodeOrganizationE2EData[map[string]any](t, partialResponse)
+	assert.Contains(t, amounts, "gross_total_quota")
+	assert.Nil(t, amounts["gross_total_quota"])
+	assert.Equal(t, "", amounts["gross_total_amount_usd"])
+	assert.EqualValues(t, 1214, amounts["covered_subtotal_quota"])
+	assert.Equal(t, "0.0024280000", amounts["covered_subtotal_amount_usd"])
+	require.NotNil(t, partial.Export)
+	assert.False(t, partial.Export.CanIssue)
+	for _, format := range []string{"", "legacy"} {
+		download := performOrganizationE2ERequest(t, router, fixture, 1000, http.MethodGet,
+			adminURL+"/export"+rangeQuery+"&format="+format+"&version="+partial.Export.Version, nil)
+		require.Equal(t, "text/csv; charset=utf-8", download.Header().Get("Content-Type"), download.Body.String())
+		assert.Contains(t, download.Header().Get("Content-Disposition"), "-partial.csv")
+		assert.Contains(t, download.Body.String(), "未完整")
+		assert.Contains(t, download.Body.String(), "已覆盖消费小计（USD）,0.002428")
+		assert.Contains(t, download.Body.String(), "未覆盖,2026-07-11,2026-07-11")
+	}
+	publishOrganizationE2EInvoiceDays(t, 1)
+	stalePartial := performOrganizationE2ERequest(t, router, fixture, 1000, http.MethodGet,
+		adminURL+"/export"+rangeQuery+"&version="+partial.Export.Version, nil)
+	assert.Contains(t, stalePartial.Body.String(), errBillingExportVersionChanged.Error())
 
 	checkUSD := func(body string) {
 		t.Helper()
@@ -1073,7 +1086,8 @@ func TestOrganizationE2EUSDCSVExports(t *testing.T) {
 
 		for _, date := range []string{"2026-07-10", "2026-07-11"} {
 			query := "?start_date=" + date + "&end_date=" + date
-			invoice := requireOrganizationE2EInvoiceReady(t, router, fixture, scope.user, scope.base+"/invoice"+query)
+			invoice := getOrganizationE2EInvoice(t, router, fixture, scope.user, scope.base+"/invoice"+query)
+			require.Equal(t, model.OrganizationInvoiceGenerationStatusReady, invoice.GenerationStatus)
 			require.NotNil(t, invoice.Export)
 			require.Equal(t, common.BillingReportFormat, invoice.Export.Format)
 			exportURL := scope.base + "/invoice/export" + query
@@ -1106,13 +1120,6 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 		common.IsMasterNode = previousMaster
 	})
 	fixture, router := setupOrganizationE2E(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		service.RunSystemTaskRunner(model.WithOrganizationStatsAdmission(ctx, func() bool { return true }))
-	}()
-	t.Cleanup(func() { cancel(); <-stopped })
 
 	organizationId := fixture.Organization.Id
 	require.NoError(t, model.DB.Create(&model.OrganizationInvoiceBaseline{
@@ -1162,36 +1169,54 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 		},
 	}).Error)
 
-	memberResponse := performOrganizationE2ERequest(
-		t,
-		router,
-		fixture,
-		1002,
-		http.MethodGet,
-		"/api/organization/current/invoice?"+invoiceQuery,
-		nil,
-	)
-	memberBody := decodeOrganizationE2EResponse(t, memberResponse)
-	assert.False(t, memberBody.Success)
-	assert.Contains(t, memberBody.Message, "no organization management permission")
+	const base = "/api/organization/current/invoice"
+	for _, path := range []string{base, base + "/status"} {
+		memberResponse := performOrganizationE2ERequest(t, router, fixture, 1002, http.MethodGet, path+"?"+invoiceQuery, nil)
+		memberBody := decodeOrganizationE2EResponse(t, memberResponse)
+		assert.False(t, memberBody.Success)
+		assert.Contains(t, memberBody.Message, "no organization management permission")
+	}
+	adminStatus := fmt.Sprintf("/api/admin/organizations/%d/invoice/status?%s", fixture.Organization.Id, invoiceQuery)
+	assert.Equal(t, http.StatusUnauthorized, performOrganizationE2ERequest(t, router, fixture, 0, http.MethodGet, adminStatus, nil).Code)
+	denied := performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, adminStatus, nil)
+	assert.False(t, decodeOrganizationE2EResponse(t, denied).Success)
+	missing := getOrganizationE2EInvoice(t, router, fixture, 1001, base+"?"+invoiceQuery)
+	require.Equal(t, model.OrganizationInvoiceGenerationStatusUnavailable, missing.GenerationStatus)
+	require.NotNil(t, missing.Coverage)
+	assert.Equal(t, "none", missing.Coverage.Status)
+	assert.Equal(t, [][2]string{{"2026-07-01", "2026-07-31"}}, missing.Coverage.MissingIntervals)
+	assert.Empty(t, missing.GrossTotalAmountUSD)
+	assert.Nil(t, missing.Export)
+	assert.Nil(t, missing.Build)
+	require.NotEmpty(t, missing.RecalculationToken)
+	unpublished := decodeOrganizationE2EResponse(t, performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, base+"/export?"+invoiceQuery, nil))
+	assert.False(t, unpublished.Success)
+	assert.Equal(t, "No published invoice data for the selected period.", unpublished.Message)
+	var registered int64
+	require.NoError(t, model.DB.Model(&model.OrganizationInvoicePeriodSummary{}).Count(&registered).Error)
+	assert.Zero(t, registered)
 
-	currentInvoiceResponse := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(
-		t,
-		router,
-		fixture,
-		1001,
-		http.MethodGet,
-		"/api/organization/current/invoice?"+invoiceQuery,
-		nil,
-	))
-	assert.Equal(
-		t,
-		model.OrganizationInvoiceGenerationStatusGenerating,
-		decodeOrganizationE2EData[model.OrganizationInvoice](t, currentInvoiceResponse).GenerationStatus,
-	)
-	currentInvoice := requireOrganizationE2EInvoiceReady(
-		t, router, fixture, 1001, "/api/organization/current/invoice?"+invoiceQuery,
-	)
+	requested := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodPost, base+"/recalculate?"+invoiceQuery,
+		map[string]any{"expected_token": missing.RecalculationToken}))
+	queued := decodeOrganizationE2EData[model.OrganizationInvoice](t, requested)
+	require.Equal(t, model.OrganizationInvoiceGenerationStatusGenerating, queued.GenerationStatus)
+	status := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, base+"/status?"+invoiceQuery, nil))
+	progress := decodeOrganizationE2EData[service.OrganizationInvoiceProgress](t, status)
+	require.True(t, progress.Generating)
+	require.NotEmpty(t, progress.Version)
+	assert.Equal(t, queued.ProgressVersion, progress.Version)
+	adminProgress := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, 1000, http.MethodGet, adminStatus, nil))
+	assert.Equal(t, progress.Version, decodeOrganizationE2EData[service.OrganizationInvoiceProgress](t, adminProgress).Version)
+	assert.NotContains(t, string(status.Data), "accounts")
+	assert.NotContains(t, string(status.Data), "export")
+	publishOrganizationE2EInvoiceDays(t, 31)
+	currentInvoice := getOrganizationE2EInvoice(t, router, fixture, 1001, base+"?"+invoiceQuery)
+	require.Equal(t, model.OrganizationInvoiceGenerationStatusReady, currentInvoice.GenerationStatus)
+	require.NotNil(t, currentInvoice.Coverage)
+	assert.Equal(t, "complete", currentInvoice.Coverage.Status)
+	assert.Equal(t, [][2]string{{"2026-07-01", "2026-07-31"}}, currentInvoice.Coverage.CoveredIntervals)
+	assert.Empty(t, currentInvoice.Coverage.MissingIntervals)
+	assert.NotEqual(t, progress.Version, currentInvoice.ProgressVersion)
 	assert.Equal(t, int64(765), currentInvoice.GrossTotalQuota)
 	assert.Len(t, currentInvoice.Accounts, 2)
 	for _, account := range currentInvoice.Accounts {
@@ -1207,19 +1232,56 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 	assert.Equal(t, []string{"glm-5-turbo", "glm-5.1", "glm-5.2"}, currentInvoice.CategoryRows[1].Models)
 	assert.Equal(t, "qwen", currentInvoice.CategoryRows[2].CategoryKey)
 	assert.Equal(t, "vector", currentInvoice.CategoryRows[3].CategoryKey)
-	// The existing v10 publication includes actual usage alongside retired fields.
-	summary, err := model.LookupOrganizationInvoiceSummary(organizationId, currentInvoice.Period, true)
+	overview := getOrganizationE2EInvoice(t, router, fixture, 1001, base+"?"+invoiceQuery+"&view=overview")
+	require.True(t, overview.OverviewOnly)
+	require.NotNil(t, overview.Export)
+	assert.Equal(t, currentInvoice.Export, overview.Export)
+	assert.Equal(t, currentInvoice.Accounts, overview.Accounts)
+	assert.Equal(t, currentInvoice.GrossTotalAmountUSD, overview.GrossTotalAmountUSD)
+	require.Len(t, overview.CategoryRows, len(currentInvoice.CategoryRows))
+	require.Len(t, overview.ModelRows, len(currentInvoice.ModelRows))
+	assert.Nil(t, overview.CategoryRows[0].AccountAmounts)
+	assert.Nil(t, overview.ModelRows[0].AccountAmounts)
+	assert.Nil(t, overview.Discounts)
+	detailURL := base + "?" + invoiceQuery + "&view=details&version="
+	details := getOrganizationE2EInvoice(t, router, fixture, 1001, detailURL+overview.Export.Version)
+	assert.Nil(t, details.Accounts)
+	assert.Equal(t, currentInvoice.CategoryRows, details.CategoryRows)
+	assert.Equal(t, currentInvoice.ModelRows, details.ModelRows)
+	assert.Equal(t, currentInvoice.Discounts, details.Discounts)
+	for _, version := range []string{"", "stale"} {
+		response := decodeOrganizationE2EResponse(t, performOrganizationE2ERequest(t, router, fixture, 1001, http.MethodGet, detailURL+version, nil))
+		assert.False(t, response.Success)
+		assert.Equal(t, "The invoice has changed. Refresh it before loading details.", response.Message)
+	}
+	// No exact monthly snapshot is needed. Retired fields in a published
+	// day must not leak into the combined response or a legacy export.
+	monthly, err := model.LookupOrganizationInvoiceSummary(organizationId, currentInvoice.Period, false)
+	require.NoError(t, err)
+	require.Nil(t, monthly)
+	day, err := model.NewOrganizationInvoicePeriod("2026-07-06", "2026-07-06", time.Now())
+	require.NoError(t, err)
+	summary, err := model.LookupOrganizationInvoiceSummary(organizationId, day, true)
 	require.NoError(t, err)
 	require.NotNil(t, summary)
 	var legacyPayload map[string]any
-	require.NoError(t, common.Unmarshal(summary.Payload, &legacyPayload))
+	decoded, err := model.DecodeOrganizationInvoiceSummary(*summary)
+	require.NoError(t, err)
+	legacyJSON, err := common.Marshal(decoded)
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(legacyJSON, &legacyPayload))
 	legacyPayload["settled_total_amount_usd"] = "0.0013550000"
 	category := legacyPayload["category_rows"].([]any)[1].(map[string]any)
 	category["settled_amount_usd"] = "0.0001750000"
 	category["factor"] = "0.5000"
 	payload, err := common.Marshal(legacyPayload)
 	require.NoError(t, err)
-	require.NoError(t, model.DB.Model(summary).Update("payload", payload).Error)
+	require.NoError(t, model.DB.Model(summary).UpdateColumns(map[string]any{"payload": payload, "wallet_build_version": 1}).Error)
+	for _, expected := range []int{1, 0} {
+		count, err := model.MigrateOrganizationInvoiceDays(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, expected, count)
+	}
 
 	adminInvoiceResponse := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(
 		t,
@@ -1243,8 +1305,12 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 			assert.Equal(t, http.StatusNotFound, performOrganizationE2ERequest(t, router, fixture, 1000, method, path, nil).Code)
 		}
 	}
-	legacyExport := performOrganizationE2ERequest(t, router, fixture, 1000, http.MethodGet,
-		fmt.Sprintf("/api/admin/organizations/%d/invoice/export?format=legacy&%s", organizationId, invoiceQuery), nil)
+	require.NotNil(t, adminInvoice.Export)
+	legacyURL := fmt.Sprintf("/api/admin/organizations/%d/invoice/export?format=legacy&%s", organizationId, invoiceQuery)
+	unversioned := decodeOrganizationE2EResponse(t, performOrganizationE2ERequest(t, router, fixture, 1000, http.MethodGet, legacyURL, nil))
+	assert.False(t, unversioned.Success)
+	assert.Equal(t, errBillingExportVersionChanged.Error(), unversioned.Message)
+	legacyExport := performOrganizationE2ERequest(t, router, fixture, 1000, http.MethodGet, legacyURL+"&version="+adminInvoice.Export.Version, nil)
 	require.Equal(t, http.StatusOK, legacyExport.Code)
 	assert.Contains(t, legacyExport.Body.String(), "消费合计")
 	assert.NotContains(t, legacyExport.Body.String(), "0.001355")
@@ -1270,7 +1336,7 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 			Status:          common.TopUpStatusSuccess,
 		},
 	}).Error)
-	invoiceBeforeRecalculation := requireOrganizationE2EInvoiceReady(t, router, fixture, 1001, "/api/organization/current/invoice?"+invoiceQuery)
+	invoiceBeforeRecalculation := getOrganizationE2EInvoice(t, router, fixture, 1001, base+"?"+invoiceQuery)
 	refreshResponse := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(
 		t,
 		router,
@@ -1280,22 +1346,25 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 		"/api/organization/current/invoice/recalculate?"+invoiceQuery,
 		map[string]any{"expected_token": invoiceBeforeRecalculation.RecalculationToken},
 	))
-	assert.Equal(
-		t,
-		model.OrganizationInvoiceGenerationStatusGenerating,
-		decodeOrganizationE2EData[model.OrganizationInvoice](t, refreshResponse).GenerationStatus,
-	)
 	buildingInvoice := decodeOrganizationE2EData[model.OrganizationInvoice](t, refreshResponse)
+	assert.Equal(t, model.OrganizationInvoiceGenerationStatusReady, buildingInvoice.GenerationStatus)
+	require.NotNil(t, buildingInvoice.Build)
+	assert.Equal(t, model.OrganizationInvoiceGenerationStatusGenerating, buildingInvoice.Build.Status)
+	require.NotNil(t, buildingInvoice.Export)
+	assert.False(t, buildingInvoice.Export.CanIssue)
 	assert.True(t, buildingInvoice.PreviousPublication)
 	assert.Equal(t, invoiceBeforeRecalculation.GrossTotalQuota, buildingInvoice.GrossTotalQuota)
 	assert.Equal(t, invoiceBeforeRecalculation.SourceAsOf, buildingInvoice.SourceAsOf)
-	duplicate := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, 1001,
+	duplicate := decodeOrganizationE2EResponse(t, performOrganizationE2ERequest(t, router, fixture, 1001,
 		http.MethodPost, "/api/organization/current/invoice/recalculate?"+invoiceQuery,
 		map[string]any{"expected_token": invoiceBeforeRecalculation.RecalculationToken}))
-	assert.Equal(t, buildingInvoice.RecalculationToken, decodeOrganizationE2EData[model.OrganizationInvoice](t, duplicate).RecalculationToken)
-	exportedInvoice := requireOrganizationE2EInvoiceReady(
-		t, router, fixture, 1001, "/api/organization/current/invoice?"+invoiceQuery,
-	)
+	assert.False(t, duplicate.Success)
+	assert.Equal(t, "The invoice has changed. Refresh it before recalculating.", duplicate.Message)
+	publishOrganizationE2EInvoiceDays(t, 31)
+	exportedInvoice := getOrganizationE2EInvoice(t, router, fixture, 1001, base+"?"+invoiceQuery)
+	require.NotNil(t, exportedInvoice.Export)
+	assert.Nil(t, exportedInvoice.Build)
+	assert.Equal(t, currentInvoice.GrossTotalQuota, exportedInvoice.GrossTotalQuota)
 	var cachedSourceReads int
 	countCachedSourceRead := func(tx *gorm.DB) {
 		if tx.Statement.Table == "logs" || strings.Contains(tx.Statement.SQL.String(), "FROM logs") || strings.Contains(tx.Statement.SQL.String(), "FROM `logs`") {
@@ -1314,10 +1383,11 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 		http.MethodGet, "/api/organization/current/invoice?"+invoiceQuery+"&refresh=1", nil))
 	assert.False(t, legacyInvoice.Success)
 	assert.Contains(t, legacyInvoice.Message, "version-checked POST")
-	completedRetry := requireOrganizationE2ESuccess(t, performOrganizationE2ERequest(t, router, fixture, 1001,
+	completedRetry := decodeOrganizationE2EResponse(t, performOrganizationE2ERequest(t, router, fixture, 1001,
 		http.MethodPost, "/api/organization/current/invoice/recalculate?"+invoiceQuery,
 		map[string]any{"expected_token": invoiceBeforeRecalculation.RecalculationToken}))
-	assert.Equal(t, model.OrganizationInvoiceGenerationStatusReady, decodeOrganizationE2EData[model.OrganizationInvoice](t, completedRetry).GenerationStatus)
+	assert.False(t, completedRetry.Success)
+	assert.Equal(t, "The invoice has changed. Refresh it before recalculating.", completedRetry.Message)
 	deniedRecalculation := performOrganizationE2ERequest(t, router, fixture, 1002,
 		http.MethodPost, "/api/organization/current/invoice/recalculate?"+invoiceQuery,
 		map[string]any{"expected_token": exportedInvoice.RecalculationToken})
@@ -1333,11 +1403,12 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 		fixture,
 		1001,
 		http.MethodGet,
-		"/api/organization/current/invoice/export?format=legacy&"+invoiceQuery,
+		"/api/organization/current/invoice/export?format=legacy&"+invoiceQuery+"&version="+exportedInvoice.Export.Version,
 		nil,
 	)
 	require.Equal(t, http.StatusOK, exportResponse.Code)
-	assert.Contains(t, exportResponse.Header().Get("Content-Disposition"), "organization-7001-invoice-2026-07-01-2026-07-31.csv")
+	assert.Contains(t, exportResponse.Header().Get("Content-Disposition"), "organization-7001-invoice-review-2026-07-01-2026-07-31.csv")
+	assert.NotContains(t, exportResponse.Body.String(), "用户当前余额")
 	assert.Contains(t, exportResponse.Body.String(), "组织名称,"+fixture.Organization.Name)
 	assert.Contains(t, exportResponse.Body.String(), "# 模型分类消费汇总")
 	assert.Contains(t, exportResponse.Body.String(), "GLM（阿里云）")
@@ -1358,7 +1429,7 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 	var previousBalanceAmounts []string
 	var periodRechargeAmounts []string
 	var consumptionAmounts []string
-	var currentBalances []string
+	var closingBalances []string
 	for _, record := range exportRecords {
 		if len(record) == 0 {
 			continue
@@ -1372,36 +1443,49 @@ func TestOrganizationE2EInvoiceUsesConfirmedConsumption(t *testing.T) {
 			periodRechargeAmounts = record
 		case "用户当期消费金额":
 			consumptionAmounts = record
-		case "用户当前余额":
-			currentBalances = record
+		case "用户期末余额":
+			closingBalances = record
 		}
 	}
 	require.NotNil(t, categoryHeader)
 	require.NotNil(t, previousBalanceAmounts)
 	require.NotNil(t, periodRechargeAmounts)
 	require.NotNil(t, consumptionAmounts)
-	require.NotNil(t, currentBalances)
+	require.NotNil(t, closingBalances)
 	assert.Contains(t, categoryHeader, "org-admin")
 	assert.Contains(t, categoryHeader, "org-member")
 	assert.NotContains(t, categoryHeader, "org-admin display")
 	assert.NotContains(t, categoryHeader, "org-member display")
 	for column, username := range categoryHeader {
+		account, ok := exportedAccounts[username]
+		if !ok {
+			continue
+		}
 		switch username {
 		case "org-admin":
 			assert.Equal(t, "1.250000", periodRechargeAmounts[column])
-			assert.Equal(t, "0.040000", currentBalances[column])
+			assert.Equal(t, "0.000000", previousBalanceAmounts[column])
 		case "org-member":
 			assert.Equal(t, "0.000060", periodRechargeAmounts[column])
-			assert.Equal(t, "0.020000", currentBalances[column])
 		}
-		if account, ok := exportedAccounts[username]; ok {
-			expectedPreviousBalance, err := invoiceCSVAmount(account.Financials.OpeningBalanceAmountUSD)
+		// Compare only published balances. A missing observation is neither
+		// a zero nor the account's current wallet value.
+		for _, balance := range []struct{ amount, cell string }{
+			{account.Financials.OpeningBalanceAmountUSD, previousBalanceAmounts[column]},
+			{account.Financials.ClosingBalanceAmountUSD, closingBalances[column]},
+		} {
+			if balance.amount == "" {
+				assert.Equal(t, "incomplete", account.Financials.ReconciliationStatus)
+				assert.Equal(t, "—", balance.cell)
+				continue
+			}
+			expected, err := invoiceCSVAmount(balance.amount)
 			require.NoError(t, err)
-			assert.Equal(t, expectedPreviousBalance, previousBalanceAmounts[column])
-			expectedConsumption, err := invoiceCSVAmount(account.GrossAmountUSD)
-			require.NoError(t, err)
-			assert.Equal(t, expectedConsumption, consumptionAmounts[column])
+			assert.Equal(t, expected, balance.cell)
 		}
+		expectedConsumption, err := invoiceCSVAmount(account.GrossAmountUSD)
+		require.NoError(t, err)
+		assert.Equal(t, expectedConsumption, consumptionAmounts[column])
 	}
 	assert.NotContains(t, exportResponse.Body.String(), "组织 ID")
 	assert.NotContains(t, exportResponse.Body.String(), "时区")

@@ -97,61 +97,42 @@ func getOrganizationInvoiceAccountFinancials(ctx context.Context, org int, scope
 			return nil, err
 		}
 	}
-	opening, complete, err := organizationInvoiceOpeningWithPrefix(ctx, org, scopes, period)
+	opening, complete, err := organizationInvoiceDailyOpening(ctx, org, scopes, period)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateOrganizationInvoiceFunding(ctx); err != nil {
-		return nil, err
-	}
-	var users []User
-	ids := make([]int, 0, len(scopes))
-	for _, s := range scopes {
-		ids = append(ids, s.userId)
-	}
-	if len(ids) > 0 {
-		if err := DB.WithContext(ctx).Select("id,quota").Where("id IN ?", ids).Find(&users).Error; err != nil {
-			return nil, err
-		}
+	if source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); ok && source.owner != nil {
+		source.owner.WalletDependencyPending = opening == nil
 	}
 	result := make(map[int]OrganizationInvoiceAccountFinancials, len(scopes))
-	for _, u := range users {
-		f := flows[u.Id]
-		inflow, err := sumOrganizationInvoiceFinancialQuotas(u.Id, f.Payment, f.Increase, f.OtherInflow)
+	for _, scope := range scopes {
+		id := scope.userId
+		f := flows[id]
+		inflow, err := sumOrganizationInvoiceFinancialQuotas(id, f.Payment, f.Increase, f.OtherInflow)
 		if err != nil {
 			return nil, err
 		}
-		deduction, err := sumOrganizationInvoiceFinancialQuotas(u.Id, f.Consume, f.Decrease, f.OtherDeduction)
+		deduction, err := sumOrganizationInvoiceFinancialQuotas(id, f.Consume, f.Decrease, f.OtherDeduction)
 		if err != nil {
 			return nil, err
 		}
-		net := inflow - deduction
-		closing, err := addOrganizationInvoiceSignedQuota(opening[u.Id], net)
-		if err != nil {
+		financials := OrganizationInvoiceAccountFinancials{
+			Flow: &f, SourceFactsComplete: f.Complete, CalculationVersion: OrganizationInvoiceSummaryCalculationVersion,
+			NetDeltaQuota:                  inflow - deduction,
+			WalletRefundAmountUSD:          organizationInvoiceAmountString(f.Refund),
+			PaymentTopUpAmountUSD:          organizationInvoiceAmountString(f.Payment),
+			AdminIncreaseAmountUSD:         organizationInvoiceAmountString(f.Increase),
+			OtherIdentifiedInflowAmountUSD: organizationInvoiceAmountString(f.OtherInflow),
+			TotalInflowAmountUSD:           organizationInvoiceAmountString(inflow),
+			AIWalletDeductionAmountUSD:     organizationInvoiceAmountString(f.Consume),
+			AdminDecreaseAmountUSD:         organizationInvoiceAmountString(f.Decrease),
+			OtherDeductionAmountUSD:        organizationInvoiceAmountString(f.OtherDeduction),
+			TotalDeductionAmountUSD:        organizationInvoiceAmountString(deduction),
+		}
+		if err := financials.carryOpening(opening[id], complete[id]); err != nil {
 			return nil, err
 		}
-		status := "derived"
-		if !complete[u.Id] || !f.Complete {
-			status = "incomplete"
-		}
-		// A cached historical cutoff has no independent balance observation.
-		// Never compare yesterday's replay with today's mutable wallet.
-		result[u.Id] = OrganizationInvoiceAccountFinancials{
-			walletBalances:        &organizationInvoiceWalletBalances{Opening: opening[u.Id], Closing: closing},
-			WalletRefundAmountUSD: organizationInvoiceAmountString(f.Refund), OpeningBalanceAmountUSD: organizationInvoiceAmountString(opening[u.Id]), PaymentTopUpAmountUSD: organizationInvoiceAmountString(f.Payment), AdminIncreaseAmountUSD: organizationInvoiceAmountString(f.Increase), OtherIdentifiedInflowAmountUSD: organizationInvoiceAmountString(f.OtherInflow), TotalInflowAmountUSD: organizationInvoiceAmountString(inflow), AIWalletDeductionAmountUSD: organizationInvoiceAmountString(f.Consume), AdminDecreaseAmountUSD: organizationInvoiceAmountString(f.Decrease), OtherDeductionAmountUSD: organizationInvoiceAmountString(f.OtherDeduction), TotalDeductionAmountUSD: organizationInvoiceAmountString(deduction), ClosingBalanceAmountUSD: organizationInvoiceAmountString(closing), CurrentBalanceAmountUSD: organizationInvoiceAmountString(u.Quota), ReconciliationStatus: status, CalculationVersion: OrganizationInvoiceSummaryCalculationVersion, NetDeltaQuota: net, SourceFactsComplete: f.Complete, Flow: &f,
-		}
-		if !complete[u.Id] {
-			v := result[u.Id]
-			v.OpeningBalanceAmountUSD = ""
-			v.ClosingBalanceAmountUSD = ""
-			result[u.Id] = v
-		}
-		if !f.Complete {
-			v := result[u.Id]
-			v.ClosingBalanceAmountUSD = ""
-			result[u.Id] = v
-		}
-
+		result[id] = financials
 	}
 	return result, nil
 }
@@ -178,7 +159,11 @@ func organizationInvoiceWalletRange(ctx context.Context, org int, scopes []organ
 	wasSplit := cache != nil && cache.WalletSourceHash == organizationInvoiceShardStatusSplit
 	dense := wasSplit
 	var funding *organizationInvoiceFundingSnapshot
-	if !wasSplit {
+	// A covering batch already has the funding facts for a split parent.
+	// Hash them just as for a leaf, so completed ranges can be reused without
+	// reopening every child on each subsequent worker pass.
+	batch, _ := ctx.Value(organizationInvoiceFundingSnapshotKey{}).(*organizationInvoiceFundingSnapshot)
+	if !wasSplit || (batch != nil && batch.start <= part.start && batch.end >= part.endExclusive) {
 		budget := min(OrganizationInvoiceSliceBudget(), organizationStatsUnitBudget(ctx))
 		fundingCtx, cancel := context.WithTimeout(ctx, budget)
 		var fundingErr error
@@ -216,7 +201,7 @@ func organizationInvoiceWalletRange(ctx context.Context, org int, scopes []organ
 	if err := organizationStatsCheckBoundary(ctx); err != nil {
 		return nil, err
 	}
-	split := dense
+	split := dense || wasSplit
 	if dense && !wasSplit {
 		if err := saveOrganizationInvoiceDayCache(ctx, cache, map[string]any{"wallet_source_hash": organizationInvoiceShardStatusSplit}); err != nil {
 			return nil, err

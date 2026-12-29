@@ -29,7 +29,7 @@ func extendOrganizationInvoiceSourcePrefix(tx *gorm.DB, row *OrganizationInvoice
 	return nil
 }
 
-func finishOrganizationInvoiceSourcePrefix(ctx context.Context, source *organizationInvoiceSource, cursor OrganizationInvoiceSourceCursor) error {
+func finishOrganizationInvoiceSourcePrefix(ctx context.Context, cursor OrganizationInvoiceSourceCursor) error {
 	result := DB.WithContext(ctx).Model(&OrganizationInvoiceSourceCursor{}).
 		Where("organization_id = ? AND user_id = ? AND revision = ? AND prefix_until = ? AND prefix_log_id >= ?", cursor.OrganizationId, cursor.UserId, cursor.Revision, cursor.PrefixUntil, cursor.PrefixHead).
 		Updates(map[string]any{"prefix_until": 0, "prefix_head": 0, "prefix_log_id": 0})
@@ -39,5 +39,5 @@ func finishOrganizationInvoiceSourcePrefix(ctx context.Context, source *organiza
 	if result.RowsAffected != 1 {
 		return ErrOrganizationInvoiceBuildSuperseded
 	}
-	return prepareOrganizationInvoiceMemberLogEvidence(ctx, source, cursor.OrganizationId, cursor.UserId)
+	return nil
 }

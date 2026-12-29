@@ -3,8 +3,6 @@ package model
 import (
 	"context"
 	"fmt"
-	"strings"
-	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 
@@ -19,24 +17,6 @@ import (
 type OrganizationInvoiceLogRetention struct {
 	Id            int `gorm:"primaryKey;autoIncrement:false"`
 	ClearedBefore int64
-}
-
-// organizationInvoiceSourceTables caches the presence of the invoice source
-// tables per database handle. The hot log-write path consults it on every
-// consume log, so the answer is fixed after the startup migration and never
-// probed again.
-var organizationInvoiceSourceTables sync.Map
-
-func organizationInvoiceSourceTablesAvailable() bool {
-	if DB == nil {
-		return false
-	}
-	if available, ok := organizationInvoiceSourceTables.Load(DB); ok {
-		return available.(bool)
-	}
-	available := DB.Migrator().HasTable(&OrganizationInvoiceSourceCursor{})
-	organizationInvoiceSourceTables.Store(DB, available)
-	return available
 }
 
 // organizationInvoiceClearedBefore returns the retained history boundary. A
@@ -63,7 +43,7 @@ func prepareOrganizationInvoiceLogCleanup(ctx context.Context, before int64) (bo
 		return false, nil
 	}
 	// Probe outside the transaction so SQLite's single connection stays usable.
-	if !organizationInvoiceSourceTablesAvailable() {
+	if DB == nil || !DB.WithContext(ctx).Migrator().HasTable(&OrganizationInvoiceSourceCursor{}) {
 		return true, nil
 	}
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -106,18 +86,22 @@ func prepareOrganizationInvoiceLogCleanup(ctx context.Context, before int64) (bo
 // boundary must restart. An earlier requested start instead registers a
 // disjoint prefix checkpoint while preserving valid suffix associations.
 func registerOrganizationInvoiceSourceCoverage(ctx context.Context, org int, ids []int, from, through int64) error {
+	var existing []int
+	if err := DB.WithContext(ctx).Model(&OrganizationInvoiceSourceCursor{}).
+		Where("organization_id = ? AND version = ? AND from_at > 0 AND from_at <= ? AND covered_through >= ?", org, OrganizationInvoiceSummaryCalculationVersion, from, through).
+		Pluck("user_id", &existing).Error; err != nil {
+		return err
+	}
+	covered := make(map[int]bool, len(existing))
+	for _, id := range existing {
+		covered[id] = true
+	}
 	for _, uid := range ids {
+		if covered[uid] {
+			continue
+		}
 		if err := organizationStatsCheckBoundary(ctx); err != nil {
 			return err
-		}
-		var covered []int
-		if err := DB.WithContext(ctx).Model(&OrganizationInvoiceSourceCursor{}).
-			Where("organization_id = ? AND user_id = ? AND version = ? AND from_at > 0 AND from_at <= ? AND covered_through >= ?", org, uid, OrganizationInvoiceSummaryCalculationVersion, from, through).
-			Limit(1).Pluck("user_id", &covered).Error; err != nil {
-			return err
-		}
-		if len(covered) != 0 {
-			continue
 		}
 		if err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			row := OrganizationInvoiceSourceCursor{OrganizationId: org, UserId: uid, Version: OrganizationInvoiceSummaryCalculationVersion, FromAt: from, CoveredThrough: through}
@@ -179,177 +163,4 @@ func advanceOrganizationInvoiceSourceCursor(tx *gorm.DB, cursor OrganizationInvo
 		return ErrOrganizationInvoiceBuildSuperseded
 	}
 	return nil
-}
-
-// acknowledgeOrganizationInvoiceLog runs on the hot log-write path. A summary
-// or day cache that already claims coverage of this delivery (by read head, or
-// by a coverage window when the store has no reliable log id) must not keep
-// serving facts that silently changed, so the touched periods are invalidated
-// and a late low-id task delivery rewinds only the affected association
-// suffix. Installations without the invoice tables pay one cached map lookup.
-func acknowledgeOrganizationInvoiceLog(log *Log, transaction ...*gorm.DB) error {
-	if !organizationInvoiceSourceTablesAvailable() {
-		return nil
-	}
-	database := DB
-	if len(transaction) > 0 {
-		database = transaction[0]
-	}
-	return acknowledgeOrganizationInvoiceLogOn(database, log, false)
-}
-
-func acknowledgeOrganizationInvoiceLogOn(database *gorm.DB, log *Log, deferTask bool) error {
-	if log == nil || log.UserId <= 0 {
-		return nil
-	}
-	if log.Type != LogTypeConsume && log.Type != LogTypeRefund && log.Type != LogTypeManage && log.Type != LogTypeTopup {
-		return nil
-	}
-	if deferTask && !organizationInvoiceSourceTablesAvailable() {
-		return nil
-	}
-	clickHouse := common.UsingLogDatabase(common.DatabaseTypeClickHouse)
-	cursorQuery := database.Where("user_id = ? AND version = ?", log.UserId, OrganizationInvoiceSummaryCalculationVersion)
-	if log.Id > 0 && !clickHouse {
-		cursorQuery = cursorQuery.Where("read_head >= ? OR covered_through >= ?", log.Id, log.CreatedAt)
-	} else {
-		// ClickHouse and outbox-style deliveries carry no usable log id, so only
-		// a registered coverage window can claim this delivery.
-		cursorQuery = cursorQuery.Where("covered_through >= ?", log.CreatedAt)
-	}
-	var cursors []OrganizationInvoiceSourceCursor
-	if err := cursorQuery.Find(&cursors).Error; err != nil {
-		return err
-	}
-	if len(cursors) == 0 {
-		return nil
-	}
-	taskCandidate := strings.Contains(log.Other, `"task_id"`) || strings.Contains(log.Other, `"is_task"`) || strings.HasPrefix(log.ModelName, "mj_") || log.ModelName == "swap_face"
-	if taskCandidate && deferTask {
-		var metadata organizationInvoiceTaskLogMetadata
-		_ = common.UnmarshalJsonStr(log.Other, &metadata)
-		// The worker resolves the original task date. Until then this intent
-		// conservatively blocks issuance for that account's affected history.
-		return database.Create(&OrganizationInvoiceTaskChange{
-			UserId: log.UserId, LogId: log.Id, LogAt: log.CreatedAt, LogType: log.Type, TaskId: metadata.TaskId,
-		}).Error
-	}
-	return database.Transaction(func(tx *gorm.DB) error {
-		origin := log.CreatedAt
-		// A task adjustment belongs to its original evidence day, which may sit
-		// in an earlier period than the cash log itself.
-		if taskCandidate {
-			var metadata organizationInvoiceTaskLogMetadata
-			if common.UnmarshalJsonStr(log.Other, &metadata) == nil && metadata.TaskId != "" {
-				var tasks []Task
-				if err := tx.Select("created_at,invoice_origin_at").Where("user_id = ? AND task_id = ?", log.UserId, metadata.TaskId).Limit(1).Find(&tasks).Error; err != nil {
-					return err
-				}
-				var at int64
-				if len(tasks) > 0 {
-					at = tasks[0].InvoiceOriginAt
-					if at == 0 {
-						at = tasks[0].CreatedAt
-					}
-				}
-				if at == 0 {
-					var mj []Midjourney
-					if err := tx.Select("submit_time,invoice_origin_at").Where("user_id = ? AND mj_id = ?", log.UserId, metadata.TaskId).Limit(1).Find(&mj).Error; err != nil {
-						return err
-					}
-					if len(mj) > 0 {
-						at = mj[0].InvoiceOriginAt
-						if at == 0 {
-							at = mj[0].SubmitTime / 1000
-						}
-					}
-				}
-				if at > 0 {
-					origin = min(origin, at)
-				}
-			}
-		}
-		for _, cursor := range cursors {
-			// No status filter: an in-flight build must be superseded by this
-			// delivery through its own conditional updates, so stale facts can
-			// never publish as ready.
-			if err := tx.Model(&OrganizationInvoicePeriodSummary{}).Where("organization_id = ? AND period_end >= ? AND (source_as_of >= ? OR source_as_of = 0)", cursor.OrganizationId, origin, origin).Scopes(excludeOpenDailyInvoicePreview).Updates(map[string]any{"status": OrganizationInvoiceSummaryStatusInvalidated, "payload": nil, "wallet_payload": nil, "error": "log delivery changed covered evidence", "updated_at": common.GetTimestamp()}).Error; err != nil {
-				return err
-			}
-			if err := tx.Model(&OrganizationInvoiceDayCache{}).Where("organization_id = ? AND scope_hash NOT LIKE ? AND ((start_at <= ? AND end_at > ?) OR (start_at <= ? AND end_at > ?))", cursor.OrganizationId, organizationInvoiceTaskAssociationScope+":%", origin, origin, log.CreatedAt, log.CreatedAt).Updates(map[string]any{"usage": nil, "wallet_log_facts": nil, "wallet": nil, "coverage": nil}).Error; err != nil {
-				return err
-			}
-			// A late task delivery behind the read head invalidates the shared
-			// association suffix from the earliest affected chunk onward.
-			rewinding := taskCandidate && log.Id > 0 && !clickHouse && int64(log.Id) <= cursor.ReadHead
-			rewindTo := int64(log.Id) - 1
-			if rewinding {
-				var chunks []OrganizationInvoiceDayCache
-				if err := tx.Select("id,source_start_id,log_id").Where("organization_id = ? AND scope_hash LIKE ? AND version = ? AND log_id >= ?", cursor.OrganizationId, fmt.Sprintf("%s:%d:%%", organizationInvoiceTaskAssociationScope, log.UserId), OrganizationInvoiceSummaryCalculationVersion, log.Id).Order("log_id").Limit(1).Find(&chunks).Error; err != nil {
-					return err
-				}
-				if len(chunks) > 0 && chunks[0].Id > 0 {
-					rewindTo = min(chunks[0].SourceStartId, rewindTo)
-				}
-				if err := tx.Where("organization_id = ? AND scope_hash LIKE ? AND version = ? AND log_id > ?", cursor.OrganizationId, fmt.Sprintf("%s:%d:%%", organizationInvoiceTaskAssociationScope, log.UserId), OrganizationInvoiceSummaryCalculationVersion, rewindTo).Delete(&OrganizationInvoiceDayCache{}).Error; err != nil {
-					return err
-				}
-			}
-			updates := map[string]any{"revision": gorm.Expr("revision + 1")}
-			if rewinding && cursor.PrefixUntil > 0 {
-				if err := tx.Where("organization_id = ? AND scope_hash LIKE ?", cursor.OrganizationId, fmt.Sprintf("%s:%d:%%", organizationInvoiceTaskAssociationScope, log.UserId)).Delete(&OrganizationInvoiceDayCache{}).Error; err != nil {
-					return err
-				}
-				rewindTo = 0
-				updates["prefix_until"], updates["prefix_head"], updates["prefix_log_id"] = 0, 0, 0
-			}
-			if rewinding {
-				// Only a cursor still ahead of the rewind point moves back.
-				updates["log_id"] = gorm.Expr("CASE WHEN log_id > ? THEN ? ELSE log_id END", rewindTo, rewindTo)
-			}
-			if err := tx.Model(&OrganizationInvoiceSourceCursor{}).Where("organization_id = ? AND user_id = ?", cursor.OrganizationId, cursor.UserId).Updates(updates).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// acknowledgeExistingOrganizationInvoiceLog resolves a durable billing retry by
-// operation id instead of writing a duplicate log. It reports whether an
-// existing log was found; a found log is acknowledged exactly like a fresh
-// delivery. ClickHouse keeps no autolog id, so the preserved operation id is
-// the only existence proof.
-func acknowledgeExistingOrganizationInvoiceLog(operation string) (bool, error) {
-	var log Log
-	if err := LOG_DB.Where("billing_operation_id = ?", operation).Limit(1).Find(&log).Error; err != nil {
-		return false, err
-	}
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		return log.BillingOperationId != nil, acknowledgeChannelBillConsumeLog(DB, &log)
-	}
-	if log.Id == 0 {
-		return false, nil
-	}
-	if err := acknowledgeOrganizationInvoiceLogOn(DB, &log, true); err != nil {
-		return true, err
-	}
-	return true, acknowledgeOrganizationUsageLog(&log)
-}
-
-func createLogWithInvoiceAcknowledgement(log *Log) error {
-	prepared, err := prepareOrganizationUsageDelivery(log)
-	if err != nil {
-		return err
-	}
-	if prepared {
-		return deliverOrganizationUsageLog(log)
-	}
-	if err := LOG_DB.Create(log).Error; err != nil {
-		return err
-	}
-	if err := acknowledgeOrganizationInvoiceLogOn(DB, log, true); err != nil {
-		return err
-	}
-	return acknowledgeOrganizationUsageLog(log)
 }

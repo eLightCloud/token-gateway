@@ -125,8 +125,10 @@ func writeOrganizationInvoiceCSVHeaderNotes(writer *csv.Writer, invoice *model.O
 		}
 		coverage = []string{"实际覆盖", start, end}
 	}
-	if err := writer.Write(coverage); err != nil {
-		return err
+	if !invoice.Partial() {
+		if err := writer.Write(coverage); err != nil {
+			return err
+		}
 	}
 	if organizationInvoiceCSVReviewFor(invoice).expenseNeedsReview {
 		return writer.Write([]string{"金额说明", "已确认消费小计，仍有费用待核对"})

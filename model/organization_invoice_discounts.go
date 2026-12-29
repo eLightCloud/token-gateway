@@ -189,16 +189,12 @@ func organizationInvoiceDiscountEvidence(log organizationInvoiceExpenseLog) (Org
 		return OrganizationInvoiceDiscountRow{}, false
 	}
 	ratio := scaled.IntPart()
-	charged, clamp, err := RealtimeCustomerQuota(int(*facts.Base), ratio, facts.Version)
-	if err != nil || clamp != nil || int64(charged) != log.Quota {
-		return OrganizationInvoiceDiscountRow{}, false
-	}
 	row := OrganizationInvoiceDiscountRow{UserID: log.UserId, Model: log.ModelName, Source: facts.Source, Ratio: ratio, Records: 1, Base: *facts.Base, Charged: log.Quota}
-	if money := VerifiedBillingLogMoneySnapshot(LogTypeConsume, row.Charged, log.Other); money != nil {
+	if money := LogMoneySnapshot(log.Other); money != nil {
 		scale, _ := decimal.NewFromString(money.QuotaPerUnit)
 		rate, _ := decimal.NewFromString(money.ExchangeRate)
 		row.HistoricalRecords = 1
-		row.HistoricalCharged = decimal.NewFromInt(row.Charged).Mul(rate).DivRound(scale, 24)
+		row.HistoricalCharged, _ = decimal.NewFromString(money.Amount)
 		row.HistoricalBase = decimal.NewFromInt(row.Base).Mul(rate).DivRound(scale, 24)
 	}
 	return row, true

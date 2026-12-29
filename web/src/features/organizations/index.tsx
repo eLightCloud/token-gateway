@@ -124,6 +124,7 @@ import { organizationUsageExportScope } from './billing-export-reports'
 import { canViewOrganizationBillingChannels } from './billing-visibility'
 import { FilterDraftNotice } from './filter-draft-notice'
 import { OrganizationInvoicePanel } from './invoice'
+import { formatLogPeriod } from './log-period'
 import {
   searchOrganizationMemberCandidates,
   type OrganizationMemberCandidate,
@@ -133,6 +134,7 @@ import {
   OrganizationPeriodToolbar,
   OrganizationUsagePeriodActions,
 } from './organization-billing-period-bar'
+import { OrganizationPager } from './organization-pager'
 import { OrganizationRecalculateButton } from './organization-recalculate-button'
 import { OrganizationUsageBuildNotice } from './organization-usage-build-notice'
 import {
@@ -565,6 +567,7 @@ export function UsageFilters({
   const periodControls = (
     <BillingPeriodControls
       range={filters}
+      timeRange={filters.timeRange}
       currentMonth={getBeijingMonthToDateRange()}
     />
   )
@@ -676,7 +679,7 @@ export function UsageFilters({
   )
   const actions = (
     <OrganizationUsagePeriodActions
-      isDateRangeValid={filters.isDateRangeValid}
+      isDateRangeValid={filters.isValid}
       onRefresh={onRefresh}
       hasChanges={hasChanges}
       isRefreshing={isRefreshing}
@@ -707,10 +710,12 @@ export function UsageFilters({
 
   const appliedStart = appliedParams?.start_timestamp
   const appliedEnd = appliedParams?.end_timestamp
-  const dateRange =
-    appliedStart || appliedEnd
-      ? `${appliedStart ? unixTimestampToBeijingDateInput(appliedStart) : '—'} – ${appliedEnd ? unixTimestampToBeijingDateInput(appliedEnd - 1) : '—'}`
-      : undefined
+  let dateRange: string | undefined
+  if (appliedStart || appliedEnd) {
+    dateRange = filters.timeRange
+      ? formatLogPeriod(appliedStart, appliedEnd)
+      : `${appliedStart ? unixTimestampToBeijingDateInput(appliedStart) : '—'} – ${appliedEnd ? unixTimestampToBeijingDateInput(appliedEnd - 1) : '—'}`
+  }
   return (
     <BillingFilterPanel
       dateRange={dateRange}
@@ -1194,44 +1199,6 @@ function EmptyTableRow({ colSpan }: { colSpan: number }) {
         {t('No data')}
       </TableCell>
     </TableRow>
-  )
-}
-
-function Pager({
-  page,
-  total,
-  pageSize,
-  onPageChange,
-}: {
-  page: number
-  total: number
-  pageSize: number
-  onPageChange: (page: number) => void
-}) {
-  const { t } = useTranslation()
-  const pageCount = Math.max(1, Math.ceil(total / pageSize))
-  return (
-    <div className='flex items-center justify-end gap-3 pt-3'>
-      <div className='text-muted-foreground text-sm'>
-        {t('Page')} {page} / {pageCount}
-      </div>
-      <Button
-        variant='outline'
-        size='sm'
-        disabled={page <= 1}
-        onClick={() => onPageChange(page - 1)}
-      >
-        {t('Previous')}
-      </Button>
-      <Button
-        variant='outline'
-        size='sm'
-        disabled={page >= pageCount}
-        onClick={() => onPageChange(page + 1)}
-      >
-        {t('Next')}
-      </Button>
-    </div>
   )
 }
 
@@ -2084,7 +2051,8 @@ export function OrganizationLogsPage() {
                     ...organizationUsageExportScope(
                       logsParams,
                       logsData.range_start,
-                      logsData.range_end
+                      logsData.range_end,
+                      'logs'
                     ),
                     refresh: usage.retry,
                   }
@@ -2296,7 +2264,7 @@ export function AdminOrganizationsPage() {
             {!pageData?.items?.length ? <EmptyTableRow colSpan={4} /> : null}
           </TableBody>
         </Table>
-        <Pager
+        <OrganizationPager
           page={pageData?.page ?? page}
           total={pageData?.total ?? 0}
           pageSize={pageData?.page_size ?? 20}
@@ -2628,7 +2596,8 @@ function AdminOrganizationDetailView({ id }: { id: number }) {
                     ...organizationUsageExportScope(
                       logsParams,
                       logsData.range_start,
-                      logsData.range_end
+                      logsData.range_end,
+                      'logs'
                     ),
                     refresh: usage.retry,
                   }

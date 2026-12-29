@@ -105,6 +105,10 @@ async function renderPage(
   initialResponse?:
     | 'building'
     | 'invoice generating'
+    | 'invoice timeout'
+    | 'invoice partial'
+    | 'invoice unavailable'
+    | 'invoice stalled'
     | 'truncated log preview'
     | 'legacy logs'
     | 'priced logs',
@@ -112,12 +116,14 @@ async function renderPage(
 ) {
   let initialUsagePending = initialResponse === 'building'
   let invoiceRequests = 0
+  let statusRequests = 0
   const requests: URL[] = []
   const get = vi.spyOn(api, 'get').mockImplementation(async (path) => {
     const url = new URL(path, 'http://localhost')
     if (
       url.pathname.includes('/billing/') ||
-      url.pathname.endsWith('/invoice')
+      url.pathname.endsWith('/invoice') ||
+      url.pathname.endsWith('/invoice/status')
     ) {
       requests.push(url)
     }
@@ -183,36 +189,140 @@ async function renderPage(
         next_cursor:
           initialResponse === 'truncated log preview' ? undefined : 'page-2',
         preview_truncated: initialResponse === 'truncated log preview',
-        range_start: 1790784000,
-        range_end: 1792252800,
+        range_start: Number(
+          url.searchParams.get('start_timestamp') ?? 1790784000
+        ),
+        range_end: Number(url.searchParams.get('end_timestamp') ?? 1792252800),
       }
+    } else if (url.pathname.endsWith('/invoice/status')) {
+      statusRequests += 1
+      data = {
+        generating:
+          initialResponse === 'invoice stalled' ||
+          (initialResponse === 'invoice generating' && statusRequests === 1),
+        version: 'published-v1',
+        build: { status: 'generating', stage: 'usage', progress: 25 },
+      }
+    } else if (url.pathname.endsWith('/invoice/originals')) {
+      data =
+        initialResponse === 'invoice partial'
+          ? [{ number: 'INV-101', version: 'issued-v1', issued_at: 1790000000 }]
+          : []
     } else if (url.pathname.endsWith('/invoice')) {
       invoiceRequests += 1
-      const generating =
-        initialResponse === 'invoice generating' && invoiceRequests <= 2
-      data = {
-        generation_status: generating ? 'generating' : 'ready',
-        export: generating
-          ? undefined
-          : {
-              version: 'fixture-version',
-              format: invoiceExportFormat,
-              kind: 'review',
-              quota_per_usd: '500000',
-              balance_observed_at: 1790000000,
+      if (initialResponse === 'invoice timeout' && invoiceRequests === 1) {
+        return {
+          data: {
+            success: true,
+            data: {
+              generation_status: 'failed',
+              coverage: {
+                status: 'none',
+                covered_intervals: [],
+                missing_intervals: [['2026-11-01', '2026-11-30']],
+                as_of: 0,
+              },
+              failure_reason: 'deadline',
+              recalculation_token: 'failed-generation',
+              period: { start_date: '2026-11-01', end_date: '2026-11-30' },
+              accounts: [],
+              category_rows: [],
+              model_rows: [],
             },
-        build: generating
-          ? { stage: invoiceRequests === 1 ? 'pending' : 'usage', progress: 25 }
-          : undefined,
-        gross_total_amount_usd: '0.0577',
-        recalculation_token: 'observed-invoice-generation',
-        period: {
-          start_date: url.searchParams.get('start_date'),
-          end_date: url.searchParams.get('end_date'),
+          },
+        }
+      }
+      const generating =
+        (initialResponse === 'invoice generating' ||
+          initialResponse === 'invoice stalled') &&
+        invoiceRequests === 1
+      const partial = initialResponse === 'invoice partial'
+      const period = {
+        start_date: url.searchParams.get('start_date'),
+        end_date: url.searchParams.get('end_date'),
+      }
+      if (initialResponse === 'invoice unavailable' || generating) {
+        return {
+          data: {
+            success: true,
+            data: {
+              generation_status: generating ? 'generating' : 'unavailable',
+              progress_version: 'published-v1',
+              build: generating
+                ? { status: 'generating', stage: 'pending' }
+                : undefined,
+              period,
+              recalculation_token: 'missing-dates',
+              coverage: {
+                status: 'none',
+                covered_intervals: [],
+                missing_intervals: [[period.start_date, period.end_date]],
+                as_of: 0,
+              },
+            },
+          },
+        }
+      }
+      data = {
+        generation_status: 'ready',
+        overview_only: true,
+        failure_reason: partial ? 'data' : undefined,
+        progress_version: 'published-v1',
+        pending_settlement_count: partial ? 2 : 0,
+        coverage: partial
+          ? {
+              status: 'partial',
+              covered_intervals: [
+                ['2026-10-01', '2026-10-04'],
+                ['2026-10-06', '2026-10-12'],
+              ],
+              missing_intervals: [
+                ['2026-10-05', '2026-10-05'],
+                ['2026-10-13', '2026-10-17'],
+              ],
+              as_of: 1791820799,
+            }
+          : {
+              status: 'complete',
+              covered_intervals: [[period.start_date, period.end_date]],
+              missing_intervals: [],
+              as_of: 1792252799,
+            },
+        export: {
+          version: 'fixture-version',
+          format: invoiceExportFormat,
+          kind: 'review',
+          quota_per_usd: '500000',
+          balance_observed_at: 1790000000,
+          can_issue: partial,
+          issuance_enabled: partial,
         },
+        gross_total_amount_usd: partial ? '' : '0.0577',
+        gross_total_quota: partial ? null : 28850,
+        covered_subtotal_amount_usd: partial ? '0.0577' : undefined,
+        covered_subtotal_quota: partial ? 28850 : undefined,
+        recalculation_token: 'observed-invoice-generation',
+        period,
         accounts: [],
-        category_rows: [],
-        model_rows: [],
+        category_rows: partial
+          ? [
+              {
+                category_key: 'gpt',
+                category_name: 'GPT',
+                models: ['gpt-4o'],
+                gross_amount_usd: '0.0577',
+              },
+            ]
+          : [],
+        model_rows: partial
+          ? [
+              {
+                model_name: 'gpt-4o',
+                gross_amount_usd: '0.0577',
+                share_percent: '100.0',
+              },
+            ]
+          : [],
         expense_coverage: {
           status: 'complete',
           pending_tasks: 0,
@@ -321,6 +431,188 @@ describe('manually submitted organization filters', () => {
   )
 
   test.each(['admin logs', 'current logs'])(
+    '%s queries and exports the same Beijing minute for the selected model',
+    async (page) => {
+      const view = await renderPage(page)
+      const startTime = screen.getByLabelText(/^Start Time/)
+      const endTime = screen.getByLabelText(/^End Time/)
+      expect(startTime).toBeDisabled()
+      expect(endTime).toBeDisabled()
+      for (const label of [/^Start date/, /^End date/]) {
+        fireEvent.change(screen.getByLabelText(label), {
+          target: { value: '2026-10-17' },
+        })
+      }
+      expect(startTime).toHaveValue('00:00')
+      expect(endTime).toHaveValue('23:59')
+      fireEvent.change(screen.getByRole('combobox', { name: 'Model' }), {
+        target: { value: 'gpt-4' },
+      })
+      view.requests.length = 0
+      fireEvent.change(startTime, { target: { value: '09:47' } })
+      fireEvent.change(endTime, { target: { value: '09:47' } })
+      expect(view.requests).toEqual([])
+      expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled()
+      fireEvent.click(screen.getByRole('button', { name: 'Query' }))
+      await waitFor(() => expect(view.client.isFetching()).toBe(0))
+      const cursor = view.requests.find((url) =>
+        url.pathname.endsWith('/cursor')
+      )
+      const start = Date.parse('2026-10-17T09:47:00+08:00') / 1000
+      expect(cursor?.searchParams.get('start_timestamp')).toBe(String(start))
+      expect(cursor?.searchParams.get('end_timestamp')).toBe(String(start + 60))
+      expect(cursor?.searchParams.get('model_name')).toBe('gpt-4')
+      const directory = view.requests.find((url) =>
+        url.pathname.endsWith('/usage')
+      )
+      expect(directory?.searchParams.get('start_timestamp')).toBe('1792166400')
+      expect(directory?.searchParams.get('end_timestamp')).toBe('1792252800')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Export' }))
+      const dialog = within(await screen.findByRole('dialog'))
+      expect(
+        dialog.getByText(/2026-10-17 09:47:00 – 2026-10-17 09:47:59/)
+      ).toBeVisible()
+      expect(dialog.queryByText('Data as of')).toBeNull()
+      view.get.mockRejectedValueOnce(new Error('Export unavailable'))
+      fireEvent.click(dialog.getByRole('button', { name: 'Start export' }))
+      expect(await dialog.findByRole('alert')).toHaveTextContent(
+        'Export unavailable'
+      )
+      const download = new URL(
+        view.get.mock.lastCall?.[0] ?? '',
+        'http://localhost'
+      )
+      const prefix =
+        page === 'admin logs'
+          ? '/api/admin/organizations/1'
+          : '/api/organization/current'
+      expect(download.pathname).toBe(`${prefix}/billing/logs/display-export`)
+      expect(download.searchParams.get('start_timestamp')).toBe(String(start))
+      expect(download.searchParams.get('end_timestamp')).toBe(
+        String(start + 59)
+      )
+      expect(download.searchParams.get('timezone_offset')).toBe('-480')
+      expect(download.searchParams.get('model_name')).toBe('gpt-4')
+      view.unmount()
+      view.client.clear()
+    }
+  )
+
+  test('splitting today at noon starts a new cursor without overlapping or dropping a minute', async () => {
+    const view = await renderPage('admin logs')
+    for (const label of [/^Start date/, /^End date/]) {
+      fireEvent.change(screen.getByLabelText(label), {
+        target: { value: '2026-10-18' },
+      })
+    }
+    const query = screen.getByRole('button', { name: 'Query' })
+    const end = screen.getByLabelText(/^End Time/)
+    fireEvent.change(end, { target: { value: '11:59' } })
+    view.requests.length = 0
+    fireEvent.click(query)
+    await waitFor(() => expect(view.client.isFetching()).toBe(0))
+    const morning = view.requests.find((url) =>
+      url.pathname.endsWith('/cursor')
+    )
+    const noon = String(Date.parse('2026-10-18T12:00:00+08:00') / 1000)
+    expect(morning?.searchParams.get('end_timestamp')).toBe(noon)
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Previous' })).toBeEnabled()
+    )
+
+    view.requests.length = 0
+    fireEvent.change(end, { target: { value: '23:59' } })
+    fireEvent.change(screen.getByLabelText(/^Start Time/), {
+      target: { value: '12:00' },
+    })
+    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled()
+    fireEvent.click(query)
+    await waitFor(() => expect(view.client.isFetching()).toBe(0))
+    const afternoon = view.requests.filter((url) =>
+      url.pathname.endsWith('/cursor')
+    )
+    expect(afternoon).toHaveLength(1)
+    expect(afternoon[0].searchParams.has('cursor')).toBe(false)
+    expect(afternoon[0].searchParams.get('start_timestamp')).toBe(noon)
+    expect(afternoon[0].searchParams.get('end_timestamp')).toBe(
+      String(Date.parse('2026-10-19T00:00:00+08:00') / 1000)
+    )
+    view.unmount()
+    view.client.clear()
+  })
+
+  test('clearing or reversing times blocks actions until the range is corrected across midnight', async () => {
+    const view = await renderPage('current logs')
+    const start = screen.getByLabelText(/^Start Time/)
+    const end = screen.getByLabelText(/^End Time/)
+    const query = screen.getByRole('button', { name: 'Query' })
+    for (const label of [/^Start date/, /^End date/]) {
+      fireEvent.change(screen.getByLabelText(label), {
+        target: { value: '2026-10-17' },
+      })
+    }
+    fireEvent.change(start, { target: { value: '' } })
+    expect(query).toBeDisabled()
+    expect(start).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(start, { target: { value: '23:59' } })
+    fireEvent.change(end, { target: { value: '00:00' } })
+    expect(end).toHaveAccessibleDescription(
+      'Start time cannot be after end time'
+    )
+    expect(query).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(/^End date/), {
+      target: { value: '2026-10-18' },
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+    view.requests.length = 0
+    fireEvent.click(query)
+    await waitFor(() => expect(view.client.isFetching()).toBe(0))
+    const cursor = view.requests.find((url) => url.pathname.endsWith('/cursor'))
+    expect(cursor?.searchParams.get('start_timestamp')).toBe('1792252740')
+    expect(cursor?.searchParams.get('end_timestamp')).toBe('1792252860')
+    expect(
+      screen.getByText(/2026-10-17 23:59 – 2026-10-18 00:00/)
+    ).toBeVisible()
+    fireEvent.change(end, { target: { value: '00:01' } })
+    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled()
+    view.unmount()
+    view.client.clear()
+  })
+
+  test.each(['By day', 'By month'])(
+    'switching to %s clears custom log minutes',
+    async (mode) => {
+      const view = await renderPage('admin logs')
+      fireEvent.change(screen.getByLabelText(/^Start date/), {
+        target: { value: '2026-10-17' },
+      })
+      fireEvent.change(screen.getByLabelText(/^Start Time/), {
+        target: { value: '12:30' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: mode }))
+      expect(screen.queryByLabelText(/^Start Time/)).toBeNull()
+      view.requests.length = 0
+      fireEvent.click(screen.getByRole('button', { name: 'Query' }))
+      await waitFor(() => expect(view.client.isFetching()).toBe(0))
+      const cursor = view.requests.find((url) =>
+        url.pathname.endsWith('/cursor')
+      )
+      const start = mode === 'By day' ? '2026-10-17' : '2026-10-01'
+      expect(cursor?.searchParams.get('start_timestamp')).toBe(
+        String(Date.parse(`${start}T00:00:00+08:00`) / 1000)
+      )
+      openCustomPeriod()
+      expect(screen.getByLabelText(/^Start Time/)).toHaveValue('00:00')
+      expect(screen.getByLabelText(/^End Time/)).toHaveValue('23:59')
+      view.unmount()
+      view.client.clear()
+    }
+  )
+
+  test.each(['admin logs', 'current logs'])(
     '%s labels a truncated preview and still offers export',
     async (page) => {
       await renderPage(page, 'truncated log preview')
@@ -422,7 +714,11 @@ describe('manually submitted organization filters', () => {
             success: true,
             data: invoice
               ? {
-                  generation_status: 'generating',
+                  generation_status: 'ready',
+                  progress_version: 'published-v1',
+                  build: { status: 'generating' },
+                  coverage: { status: 'complete', as_of: 1792252799 },
+                  gross_total_amount_usd: '0.0577',
                   previous_publication: true,
                   period: { start_date: '2026-10-01', end_date: '2026-10-17' },
                   accounts: [],
@@ -1540,11 +1836,14 @@ describe('manually submitted organization filters', () => {
   })
 
   test.each(['invoice current', 'invoice admin'])(
-    '%s automatically shows the first published invoice, then stops polling',
+    '%s polls invoice status for the submitted period and fetches the body only on completion',
     async (page) => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
       const view = await renderPage(page, 'invoice generating')
       expect(await screen.findByText('Generating...')).toBeVisible()
+      expect(
+        screen.getByText(/Missing dates: 2026-10-01 – 2026-10-17/)
+      ).toBeVisible()
       expect(screen.queryByText('$0.0577')).not.toBeInTheDocument()
       expect(view.requests).toHaveLength(1)
       openCustomPeriod()
@@ -1555,7 +1854,13 @@ describe('manually submitted organization filters', () => {
         await vi.advanceTimersByTimeAsync(2000)
       })
       expect(view.requests).toHaveLength(2)
-      expect(view.requests[1].href).toBe(view.requests[0].href)
+      expect(view.requests[1].pathname).toBe(
+        `${view.requests[0].pathname}/status`
+      )
+      expect(view.requests[0].searchParams.get('view')).toBe('overview')
+      expect(view.requests[1].search).toBe(
+        '?start_date=2026-10-01&end_date=2026-10-17'
+      )
       expect(
         await screen.findByText('Aggregating model usage · 25%')
       ).toBeVisible()
@@ -1563,20 +1868,171 @@ describe('manually submitted organization filters', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2000)
       })
-      expect(view.requests).toHaveLength(3)
-      expect(view.requests[2].href).toBe(view.requests[0].href)
-      expect(view.requests[2].searchParams.has('refresh')).toBe(false)
+      expect(view.requests).toHaveLength(4)
+      expect(view.requests[2].href).toBe(view.requests[1].href)
+      expect(view.requests[3].href).toBe(view.requests[0].href)
       expect(await screen.findByText('$0.0577')).toBeVisible()
       expect(screen.queryByText('Generating...')).not.toBeInTheDocument()
       expect(screen.getByLabelText(/^Start date/)).toHaveValue('2026-10-10')
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60000)
       })
-      expect(view.requests).toHaveLength(3)
+      expect(view.requests).toHaveLength(4)
       view.unmount()
       view.client.clear()
     }
   )
+
+  test('a partial invoice shows the covered subtotal and gaps and offers a marked review copy and existing originals only', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const view = await renderPage('invoice admin', 'invoice partial')
+    expect(await screen.findByText('$0.0577')).toBeVisible()
+    expect(
+      screen.getAllByRole('row', {
+        name: /Covered consumption subtotal 0\.0577/,
+      })
+    ).toHaveLength(2)
+    expect(screen.queryByRole('columnheader', { name: 'Total' })).toBeNull()
+    expect(
+      screen.getByText('2026-10-01 – 2026-10-04, 2026-10-06 – 2026-10-12')
+    ).toBeVisible()
+    expect(
+      screen.getByText('2026-10-05, 2026-10-13 – 2026-10-17')
+    ).toBeVisible()
+    expect(screen.getByText(/2026-10-12 23:59:59/)).toBeVisible()
+    expect(screen.getByText(/Invoice data needs review/)).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Force recalculation' })
+    ).toBeEnabled()
+    expect(
+      screen.getByText(/Confirmed tasks awaiting settlement: 2/)
+    ).toBeVisible()
+    expect(screen.queryByText('Consumption total')).toBeNull()
+    expect(screen.queryByText('Expenses awaiting confirmation')).toBeNull()
+    expect(screen.queryByText('No invoice usage in this period')).toBeNull()
+    expect(screen.queryByText('Generating...')).toBeNull()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000)
+    })
+    expect(view.requests).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Export' }))
+    const dialog = within(
+      await screen.findByRole('dialog', { name: 'Export bill' })
+    )
+    expect(
+      dialog.getByRole('option', { name: /Partial invoice review copy/ })
+    ).toBeVisible()
+    expect(
+      dialog.getByRole('option', { name: /Official original INV-101/ })
+    ).toBeVisible()
+    expect(dialog.getAllByRole('option')).toHaveLength(2)
+    expect(
+      dialog.getByText(/2026-10-05, 2026-10-13 – 2026-10-17/)
+    ).toBeVisible()
+    expect(dialog.getByRole('button', { name: 'Start export' })).toBeEnabled()
+    view.unmount()
+    view.client.clear()
+  })
+
+  test('an invoice with no covered days shows no amount and allows recalculation without polling', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const view = await renderPage('invoice current', 'invoice unavailable')
+    expect(
+      await screen.findByText('No summarized invoice data yet')
+    ).toBeVisible()
+    expect(
+      screen.getByText(/Missing dates: 2026-10-01 – 2026-10-17/)
+    ).toBeVisible()
+    expect(screen.queryByText(/\$0/)).toBeNull()
+    expect(screen.queryByText('No invoice usage in this period')).toBeNull()
+    expect(screen.queryByText('Generating...')).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Force recalculation' })
+    ).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000)
+    })
+    expect(view.requests).toHaveLength(1)
+    view.unmount()
+    view.client.clear()
+  })
+
+  test('an invoice without progress pauses status checks until the next manual query', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const view = await renderPage('invoice current', 'invoice stalled')
+    expect(await screen.findByText('Generating...')).toBeVisible()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120000)
+    })
+    expect(await screen.findByText(/Automatic updates paused/)).toBeVisible()
+    const requests = view.requests.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000)
+    })
+    expect(view.requests).toHaveLength(requests)
+    expect(
+      view.requests
+        .slice(1)
+        .every((url) => url.pathname.endsWith('/invoice/status'))
+    ).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Query' }))
+    expect(await screen.findByText('$0.0577')).toBeVisible()
+    expect(screen.queryByText(/Automatic updates paused/)).toBeNull()
+    view.unmount()
+    view.client.clear()
+  })
+
+  test('a timed out invoice waits for confirmed recalculation before polling the same period', async () => {
+    vi.mocked(Date.now).mockReturnValue(Date.parse('2026-12-01T08:00:00Z'))
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const view = await renderPage('invoice admin', 'invoice timeout')
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          generation_status: 'generating',
+          progress_version: 'published-v1',
+        },
+      },
+    })
+    expect(
+      await screen.findByText(/Invoice generation timed out/)
+    ).toBeVisible()
+    expect(
+      screen.getByText(/Missing dates: 2026-11-01 – 2026-11-30/)
+    ).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(screen.queryByText('No invoice usage in this period')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000)
+    })
+    expect(view.requests).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Force recalculation' }))
+    const confirm = await screen.findByRole('button', {
+      name: 'Confirm recalculation',
+    })
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
+    expect(await screen.findByText('Generating...')).toBeVisible()
+    expect(post).toHaveBeenCalledWith(
+      '/api/admin/organizations/1/invoice/recalculate?start_date=2026-11-01&end_date=2026-11-30',
+      { expected_token: 'failed-generation' }
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+    expect(await screen.findByText('$0.0577')).toBeVisible()
+    expect(view.requests).toHaveLength(3)
+    expect(view.requests[1].pathname).toBe(
+      '/api/admin/organizations/1/invoice/status'
+    )
+    expect(view.requests[2].href).toBe(view.requests[0].href)
+    expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled()
+    view.unmount()
+    view.client.clear()
+  })
 
   test('recalculation refreshes a retained daily invoice when its replacement is published', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
@@ -1589,6 +2045,8 @@ describe('manually submitted organization filters', () => {
       success: true,
       data: {
         generation_status: 'ready',
+        progress_version: 'published-v1',
+        coverage: { status: 'complete', as_of: 1792252799 },
         gross_total_amount_usd: '0.0577',
         period: { start_date: '2026-10-01', end_date: '2026-10-17' },
         accounts: [],
@@ -1601,6 +2059,18 @@ describe('manually submitted organization filters', () => {
     view.get.mockImplementation(async (...args) => {
       const response = (await original(...args)) as {
         data: { success: boolean; data: Record<string, unknown> }
+      }
+      if (String(args[0]).includes('/invoice/status?')) {
+        return {
+          data: {
+            success: true,
+            data: {
+              generating: true,
+              version: replacementReady ? 'published-v2' : 'published-v1',
+              build,
+            },
+          },
+        }
       }
       if (!String(args[0]).includes('/invoice?')) return response
       return {
@@ -1638,7 +2108,12 @@ describe('manually submitted organization filters', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60000)
     })
-    expect(view.requests).toHaveLength(before + 2)
+    expect(view.requests).toHaveLength(before + 3)
+    expect(view.requests.slice(before).map((url) => url.pathname)).toEqual([
+      '/api/organization/current/invoice/status',
+      '/api/organization/current/invoice/status',
+      '/api/organization/current/invoice',
+    ])
     view.unmount()
     view.client.clear()
   })

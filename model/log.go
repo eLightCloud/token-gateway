@@ -104,7 +104,7 @@ func ensureLogRequestId(log *Log) {
 
 func createLog(log *Log) error {
 	ensureLogRequestId(log)
-	err := createLogWithInvoiceAcknowledgement(log)
+	err := createLogWithUsageDelivery(log)
 	if err != nil {
 		common.ReportOperationsFault("usage_log_write")
 	}
@@ -894,7 +894,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) error {
 		return nil
 	}
 	if params.OperationId != "" {
-		if found, err := acknowledgeExistingOrganizationInvoiceLog(params.OperationId); err != nil || found {
+		if found, err := acknowledgeExistingBillingLog(params.OperationId); err != nil || found {
 			return err
 		}
 	}
@@ -942,7 +942,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) error {
 	err := createLog(log)
 	if err != nil {
 		if params.OperationId != "" {
-			if found, queryErr := acknowledgeExistingOrganizationInvoiceLog(params.OperationId); found && queryErr == nil {
+			if found, queryErr := acknowledgeExistingBillingLog(params.OperationId); found && queryErr == nil {
 				return nil
 			}
 		}

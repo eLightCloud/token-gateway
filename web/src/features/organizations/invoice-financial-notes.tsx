@@ -18,21 +18,20 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { formatOrganizationInvoiceCoverage } from './invoice-presentation'
+import { formatTimestampInBeijingTime } from '@/lib/beijing-time'
+
 import type { OrganizationInvoice } from './invoice-types'
 
 export function OrganizationInvoiceFinancialNotes(props: {
   invoice: OrganizationInvoice
 }) {
   const { t } = useTranslation()
-  const coverage = formatOrganizationInvoiceCoverage(
-    props.invoice.coverage_period
-  )
+  const coverage = props.invoice.coverage
   return (
     <div className='text-muted-foreground max-w-prose space-y-1 px-4 pb-3 text-sm'>
       <p>
         {t(
-          'All billing-period organization accounts, including accounts with no usage, are shown.'
+          'Confirmed consumption includes confirmed task fees awaiting settlement. Wallet flows show only amounts posted on the covered dates.'
         )}
       </p>
       <p>
@@ -43,22 +42,14 @@ export function OrganizationInvoiceFinancialNotes(props: {
           'Refunds are included in other inflow, not added again. Unresolved expenses are described in the review notice.'
         )}
       </p>
-      <p>
-        {t('Confirmed consumption is the final charge recorded for usage.')}
-      </p>
-      <p>
-        {coverage ? (
-          <>
-            {t(
-              'Closing balance is derived from opening balance and period flows through {{cutoff}} (Beijing time).',
-              { cutoff: coverage.end }
-            )}{' '}
-          </>
-        ) : null}
-        {t(
-          'Current balance is read at query time. This page does not continuously refresh wallet balances.'
-        )}
-      </p>
+      {coverage.as_of ? (
+        <p>
+          {t(
+            'Balances are shown through {{cutoff}} (Beijing time). Opening and closing balances are unavailable across gaps.',
+            { cutoff: formatTimestampInBeijingTime(coverage.as_of) }
+          )}
+        </p>
+      ) : null}
     </div>
   )
 }

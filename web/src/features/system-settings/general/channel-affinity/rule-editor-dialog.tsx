@@ -30,6 +30,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import { FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -503,26 +504,32 @@ export function RuleEditorDialog(props: Props) {
               />
             </div>
 
-            <div className='grid gap-3 sm:grid-cols-3'>
+            <FieldSet
+              aria-label={t('Scope')}
+              className='grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3'
+            >
               <SettingsSwitchField
+                controlId='affinity-rule-include-group'
                 checked={form.watch('include_using_group')}
                 onCheckedChange={(v) => form.setValue('include_using_group', v)}
                 label={t('Include Group')}
-                className='py-0'
+                className='rounded-xl border px-3'
               />
               <SettingsSwitchField
+                controlId='affinity-rule-include-model'
                 checked={form.watch('include_model_name')}
                 onCheckedChange={(v) => form.setValue('include_model_name', v)}
                 label={t('Include Model')}
-                className='py-0'
+                className='rounded-xl border px-3'
               />
               <SettingsSwitchField
+                controlId='affinity-rule-include-rule-name'
                 checked={form.watch('include_rule_name')}
                 onCheckedChange={(v) => form.setValue('include_rule_name', v)}
                 label={t('Include Rule Name')}
-                className='py-0'
+                className='rounded-xl border px-3'
               />
-            </div>
+            </FieldSet>
           </CollapsibleContent>
         </Collapsible>
       </form>

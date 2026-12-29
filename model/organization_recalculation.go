@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -21,22 +20,15 @@ func OrganizationInvoiceRecalculationToken(organizationId int, periods []Organiz
 }
 
 func organizationInvoiceRecalculationRows(tx *gorm.DB, organizationId int, periods []OrganizationInvoicePeriod) *gorm.DB {
-	var predicate strings.Builder
-	args := make([]any, 0, len(periods)*2)
-	for _, period := range periods {
-		if predicate.Len() > 0 {
-			predicate.WriteString(" OR ")
-		}
-		predicate.WriteString("(period_start = ? AND period_end = ?)")
-		args = append(args, period.StartTimestamp, period.EndTimestamp)
+	db := tx.Model(&OrganizationInvoicePeriodSummary{}).Select("id", "period_start", "period_end", "revision", "status", "wallet_dependency_pending")
+	if len(periods) == 0 {
+		return db.Where("1 = 0")
 	}
-	if predicate.Len() == 0 {
-		return tx.Where("1 = 0")
+	first := periods[0]
+	if len(periods) == 1 {
+		return db.Where("organization_id = ? AND calculation_version = ? AND period_start = ? AND period_end = ?", organizationId, OrganizationInvoiceSummaryCalculationVersion, first.StartTimestamp, first.EndTimestamp)
 	}
-	return tx.Model(&OrganizationInvoicePeriodSummary{}).
-		Select("id", "period_start", "period_end", "revision", "status").
-		Where("organization_id = ? AND calculation_version = ?", organizationId, OrganizationInvoiceSummaryCalculationVersion).
-		Where("("+predicate.String()+")", args...).Order("period_start, period_end, id")
+	return invoiceDailyRange(db, organizationId, OrganizationInvoicePeriod{StartTimestamp: first.StartTimestamp, EndTimestamp: periods[len(periods)-1].EndTimestamp})
 }
 
 func organizationInvoiceRecalculationToken(organizationId int, periods []OrganizationInvoicePeriod, rows []OrganizationInvoicePeriodSummary) string {
@@ -46,14 +38,14 @@ func organizationInvoiceRecalculationToken(organizationId int, periods []Organiz
 		fmt.Fprintf(hash, "%d/%d;", period.StartTimestamp, period.EndTimestamp)
 	}
 	for _, row := range rows {
-		fmt.Fprintf(hash, "%d/%d/%s;", row.Id, row.Revision, row.Status)
+		fmt.Fprintf(hash, "%d/%d/%s/%t;", row.Id, row.Revision, row.Status, row.WalletDependencyPending)
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
 // RecalculateOrganizationInvoicePeriods retains published payloads and all
 // source-validated day caches. Only the requested derived generations change.
-// Existing builders, stale tokens and concurrent submissions are adopted.
+// Adopt active workers. A changed manifest requires a fresh request.
 func RecalculateOrganizationInvoicePeriods(ctx context.Context, organizationId int, periods []OrganizationInvoicePeriod, expectedToken string) error {
 	return recalculateOrganizationInvoicePeriods(ctx, organizationId, periods, expectedToken, common.GetTimestamp())
 }
@@ -65,28 +57,50 @@ func recalculateOrganizationInvoicePeriods(ctx context.Context, organizationId i
 			return err
 		}
 		if expectedToken == "" || expectedToken != organizationInvoiceRecalculationToken(organizationId, periods, rows) {
-			return nil
+			return ErrOrganizationInvoiceBuildSuperseded
 		}
+		if OrganizationInvoiceBuildPaused() {
+			return ErrOrganizationInvoicePaused
+		}
+		known := make(map[int64]bool, len(rows))
+		var refresh []int64
 		for _, row := range rows {
-			if row.Status == OrganizationInvoiceSummaryStatusBuilding {
+			known[row.PeriodStart] = true
+			if row.Status == OrganizationInvoiceSummaryStatusBuilding || row.PeriodStart > now {
 				continue
 			}
-			if OrganizationInvoiceBuildPaused() {
-				return ErrOrganizationInvoicePaused
+			refresh = append(refresh, row.Id)
+		}
+		var missing []OrganizationInvoicePeriodSummary
+		for _, day := range periods {
+			if day.StartTimestamp > now || known[day.StartTimestamp] {
+				continue
 			}
-			result := tx.Model(&OrganizationInvoicePeriodSummary{}).
-				Where("id = ? AND revision = ? AND status = ?", row.Id, row.Revision, row.Status).
+			missing = append(missing, OrganizationInvoicePeriodSummary{
+				OrganizationId: organizationId, PeriodStart: day.StartTimestamp, PeriodEnd: day.EndTimestamp,
+				CalculationVersion: OrganizationInvoiceSummaryCalculationVersion, Revision: 1, Priority: 10,
+				Status: OrganizationInvoiceSummaryStatusBuilding, Stage: OrganizationInvoiceStagePending,
+				SourceAsOf: min(now, day.EndTimestamp), Finalized: now > day.EndTimestamp, CreatedAt: now, UpdatedAt: now,
+			})
+		}
+		if len(missing) > 0 {
+			if err := tx.CreateInBatches(missing, 20).Error; err != nil {
+				return err
+			}
+		}
+		if ids := refresh; len(ids) > 0 {
+			result := tx.Model(&OrganizationInvoicePeriodSummary{}).Where("id IN ?", ids).
 				Updates(map[string]any{
-					"revision": row.Revision + 1, "status": OrganizationInvoiceSummaryStatusBuilding,
-					"stage": OrganizationInvoiceStagePending, "source_as_of": min(now, row.PeriodEnd),
+					"revision": gorm.Expr("revision + 1"), "status": OrganizationInvoiceSummaryStatusBuilding,
+					"stage": OrganizationInvoiceStagePending, "priority": 10,
+					"source_as_of":   gorm.Expr("CASE WHEN period_end < ? THEN period_end ELSE ? END", now, now),
 					"evidence_as_of": 0, "log_high_watermark": nil,
-					"wallet_payload": nil, "metrics": "", "error": "", "failure_kind": "",
-					"finalized": now > row.PeriodEnd, "updated_at": now,
+					"metrics": "", "error": "", "failure_kind": "", "finalized": gorm.Expr("period_end < ?", now), "updated_at": now,
 				})
 			if result.Error != nil {
 				return result.Error
 			}
-			if result.RowsAffected != 1 {
+			if result.RowsAffected != int64(len(ids)) {
 				return ErrOrganizationInvoiceBuildSuperseded
 			}
 		}

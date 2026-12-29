@@ -1,6 +1,7 @@
 package model
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ func TestOrganizationInvoiceArchiveLifecycle(t *testing.T) {
 		common.OptionMap[operation_setting.OrganizationInvoiceIssuanceOptionKey] = value
 	}
 	setIssuance("true")
-	require.NoError(t, DB.AutoMigrate(&Organization{}, &OrganizationMember{}, &OrganizationInvoicePeriodSummary{}, &OrganizationInvoiceTaskChange{}, &OrganizationInvoiceBaseline{}))
+	require.NoError(t, DB.AutoMigrate(&Organization{}, &OrganizationMember{}, &OrganizationInvoicePeriodSummary{}, &OrganizationInvoiceTaskChange{}, &OrganizationInvoiceSourceCursor{}, &OrganizationInvoiceBaseline{}))
 	const org, otherOrg, owner = 9461, 9462, 49461
 	require.NoError(t, DB.Create(&Organization{Id: org, Name: "Delivery", Status: OrganizationStatusEnabled}).Error)
 	period, err := NewOrganizationInvoicePeriod("2026-08-01", "2026-08-01", time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC))
@@ -187,7 +188,7 @@ func TestOrganizationInvoiceSummaryClaimPublishReuseAndRefresh(t *testing.T) {
 
 func TestOrganizationInvoiceDeliveryUsesOneQuotaBasis(t *testing.T) {
 	const org, account = 9470, 49470
-	require.NoError(t, DB.AutoMigrate(&Organization{}, &OrganizationInvoicePeriodSummary{}))
+	require.NoError(t, DB.AutoMigrate(&Organization{}, &OrganizationInvoicePeriodSummary{}, &OrganizationInvoiceTaskChange{}, &OrganizationInvoiceSourceCursor{}))
 	require.NoError(t, DB.Create(&Organization{Id: org, Name: "Basis test", Status: OrganizationStatusEnabled}).Error)
 	t.Cleanup(func() {
 		require.NoError(t, DB.Where("organization_id = ?", org).Delete(&OrganizationInvoicePeriodSummary{}).Error)
@@ -253,6 +254,105 @@ func TestOrganizationInvoiceDeliveryUsesOneQuotaBasis(t *testing.T) {
 	assert.Empty(t, legacy.Accounts[0].Financials.TotalInflowAmountUSD)
 	assert.Equal(t, "unavailable", legacy.Accounts[0].Financials.ReconciliationStatus)
 	assert.NotEmpty(t, legacy.WalletWarning)
+}
+
+func TestOrganizationInvoiceOverviewCombinesDailyTotals(t *testing.T) {
+	period, err := NewOrganizationInvoicePeriod("2026-08-01", "2026-08-02", time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	days, err := OrganizationInvoiceDays(period)
+	require.NoError(t, err)
+	var full, overview []*OrganizationInvoice
+	opening := int64(100)
+	for i, row := range []OrganizationInvoiceDiscountRow{
+		{UserID: 1, Model: "gpt-a", Records: 1, Base: 60, Charged: 30},
+		{UserID: 1, Model: "gpt-b", Records: 1, Base: 55, Charged: 70},
+	} {
+		cell := []OrganizationInvoiceAccountAmount{{UserId: row.UserID, GrossQuota: row.Charged}}
+		day := &OrganizationInvoice{
+			Period: days[i], CoveragePeriod: days[i], GenerationStatus: OrganizationInvoiceGenerationStatusReady,
+			publicationReference: organizationInvoicePublicationReference{ID: int64(i + 1), OrganizationID: 42, Revision: 1},
+			ExpenseCoverage:      OrganizationInvoiceExpenseCoverage{Status: "complete", TotalRows: 1, TotalQuota: row.Charged},
+			GrossTotalQuota:      row.Charged,
+			Accounts: []OrganizationInvoiceAccount{{UserId: row.UserID, GrossQuota: row.Charged, Financials: OrganizationInvoiceAccountFinancials{
+				ReconciliationStatus: "derived", SourceFactsComplete: true,
+				OpeningBalanceAmountUSD: organizationInvoiceAmountString(opening), ClosingBalanceAmountUSD: organizationInvoiceAmountString(opening - row.Charged),
+				Flow:           &organizationInvoiceWalletFlow{Consume: row.Charged, Complete: true},
+				walletBalances: &organizationInvoiceWalletBalances{Opening: opening, Closing: opening - row.Charged},
+			}}},
+			CategoryRows: []OrganizationInvoiceCategoryRow{{CategoryKey: "text", Models: []string{row.Model}, GrossQuota: row.Charged, AccountAmounts: cell}},
+			ModelRows:    []OrganizationInvoiceModelRow{{CategoryKey: "text", ModelName: row.Model, GrossQuota: row.Charged, AccountAmounts: cell}},
+			Discounts:    &OrganizationInvoiceDiscounts{Status: "complete", RawRows: 1, Rows: []OrganizationInvoiceDiscountRow{row}},
+		}
+		opening -= row.Charged
+		full = append(full, day)
+		pub := OrganizationInvoicePeriodSummary{Id: int64(i + 1), OrganizationId: 42, Revision: 1, PeriodStart: days[i].StartTimestamp, PeriodEnd: days[i].EndTimestamp, Status: OrganizationInvoiceSummaryStatusReady}
+		pub.WalletPayload, _, err = splitOrganizationInvoiceDay(pub, day)
+		require.NoError(t, err)
+		preview, err := decodeOrganizationInvoiceDay(pub, true)
+		require.NoError(t, err)
+		overview = append(overview, preview)
+	}
+	details, err := CombineOrganizationInvoiceSummaries(period, full)
+	require.NoError(t, err)
+	result, err := CombineOrganizationInvoiceSummaries(period, overview)
+	require.NoError(t, err)
+	assert.True(t, result.OverviewOnly)
+	assert.Equal(t, details.Accounts, result.Accounts)
+	assert.Equal(t, details.GrossTotalAmountUSD, result.GrossTotalAmountUSD)
+	require.Len(t, result.CategoryRows, 1)
+	assert.EqualValues(t, 100, result.CategoryRows[0].GrossQuota)
+	assert.Nil(t, result.CategoryRows[0].AccountAmounts)
+	require.Len(t, result.ModelRows, 2)
+	for i, model := range result.ModelRows {
+		assert.Equal(t, details.ModelRows[i].GrossAmountUSD, model.GrossAmountUSD)
+		assert.Equal(t, details.ModelRows[i].SharePercent, model.SharePercent)
+		assert.Nil(t, model.AccountAmounts)
+		assert.Len(t, details.ModelRows[i].AccountAmounts, 1)
+	}
+	assert.Nil(t, result.Discounts)
+	SetOrganizationInvoiceDelivery(details, nil)
+	SetOrganizationInvoiceDelivery(result, nil)
+	require.NotNil(t, details.Export)
+	require.NotNil(t, result.Export)
+	assert.Equal(t, details.Export, result.Export)
+	assert.Equal(t, &BillingDiscountCoverage{Eligible: 2, Verified: 2, Base: 115, Charged: 100, Discount: 30, Markup: 15}, result.Export.CustomerDiscount)
+	overview[0].discountDeltas = map[string]int64{"same": 30}
+	overview[1].discountDeltas = map[string]int64{"same": -15}
+	net, err := CombineOrganizationInvoiceSummaries(period, overview)
+	require.NoError(t, err)
+	assert.EqualValues(t, 15, net.OverviewDiscount.Discount)
+	assert.Zero(t, net.OverviewDiscount.Markup)
+	for _, mixed := range [][]*OrganizationInvoice{{overview[0], full[1]}, {full[0], overview[1]}} {
+		_, err = CombineOrganizationInvoiceSummaries(period, mixed)
+		require.Error(t, err)
+	}
+}
+
+func TestOrganizationInvoiceOverviewDiscountCoverage(t *testing.T) {
+	period := OrganizationInvoicePeriod{StartTimestamp: 1, EndTimestamp: 2}
+	first := &OrganizationInvoice{GenerationStatus: OrganizationInvoiceGenerationStatusReady, Period: OrganizationInvoicePeriod{StartTimestamp: 1, EndTimestamp: 1}}
+	second := &OrganizationInvoice{GenerationStatus: OrganizationInvoiceGenerationStatusReady, Period: OrganizationInvoicePeriod{StartTimestamp: 2, EndTimestamp: 2}}
+	for _, tc := range []struct {
+		missing, raw int64
+		status       string
+	}{{0, 1, "complete"}, {0, 2, "partial"}, {3, 1, "complete"}} {
+		first.ExpenseCoverage.TotalRows = tc.missing
+		second.Discounts = &OrganizationInvoiceDiscounts{Status: tc.status, RawRows: tc.raw, Rows: []OrganizationInvoiceDiscountRow{{Records: 1}}}
+		full, err := CombineOrganizationInvoiceSummaries(period, []*OrganizationInvoice{first, second})
+		require.NoError(t, err)
+		a, b := *first, *second
+		a.OverviewOnly, b.OverviewOnly = true, true
+		b.OverviewDiscount = second.Discounts.CustomerCoverage()
+		b.Discounts = &OrganizationInvoiceDiscounts{Status: tc.status, RawRows: tc.raw}
+		result, err := CombineOrganizationInvoiceSummaries(period, []*OrganizationInvoice{&a, &b})
+		require.NoError(t, err)
+		assert.Equal(t, full.Discounts.CustomerCoverage(), result.OverviewDiscount)
+	}
+	first.OverviewOnly, second.OverviewOnly = true, true
+	first.OverviewDiscount = &BillingDiscountCoverage{Base: math.MaxInt64}
+	second.OverviewDiscount = &BillingDiscountCoverage{Base: 1}
+	_, err := CombineOrganizationInvoiceSummaries(period, []*OrganizationInvoice{first, second})
+	require.ErrorContains(t, err, "overflow")
 }
 
 func TestOrganizationInvoiceRefundSignsAndHistoricalAmountEvidence(t *testing.T) {

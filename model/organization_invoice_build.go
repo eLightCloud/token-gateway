@@ -44,7 +44,7 @@ type OrganizationInvoiceCoverageMetrics struct {
 	LegacyParseMillis    int64 `json:"legacy_parse_millis"`
 }
 
-// RunOrganizationInvoiceMonthlyBuild executes one claimed monthly summary from
+// RunOrganizationInvoiceMonthlyBuild executes one claimed invoice day from
 // its persisted stage to publication. It is resumable: usage shards completed
 // by earlier attempts are reused, and any interruption simply leaves the row
 // building for the next worker pass. The SystemTask lease held by the caller
@@ -57,6 +57,12 @@ func RunOrganizationInvoiceMonthlyBuild(ctx context.Context, item *OrganizationI
 		return err
 	}
 	summary := item.Summary
+	if summary.Stage == OrganizationInvoiceStageCarry {
+		if err := carryOrganizationInvoiceBalances(ctx, summary, item.Period); err != nil {
+			return failOrganizationInvoiceBuild(summary, err)
+		}
+		return nil
+	}
 	organizationId := summary.OrganizationId
 	dataPeriod := organizationInvoiceEffectiveDataPeriod(summary, item.Period)
 
@@ -91,7 +97,7 @@ func RunOrganizationInvoiceMonthlyBuild(ctx context.Context, item *OrganizationI
 		return failOrganizationInvoiceBuild(summary, err)
 	}
 	if baselinePending {
-		baselineWarning = "organization invoice wallet opening evidence is pending"
+		baselineWarning = organizationInvoiceOpeningPending
 	} else if _, err := ensureOrganizationInvoiceBuildBaseline(ctx, organizationId, dataPeriod); err != nil {
 		if IsOrganizationStatsYield(err) {
 			return err
@@ -154,6 +160,7 @@ func RunOrganizationInvoiceMonthlyBuild(ctx context.Context, item *OrganizationI
 		invoice.EvidenceAsOf = source.evidenceAt
 	}
 	invoice.ExpenseCoverage = expenseCoverage
+	invoice.PendingSettlementCount = expenseCoverage.PendingSettlementCount
 	if source, ok := ctx.Value(organizationInvoiceSourceContextKey{}).(*organizationInvoiceSource); ok {
 		invoice.ExpenseCoverage.PendingSourceRows = source.pendingSourceRows
 		if source.pendingSourceRows > 0 {
@@ -198,14 +205,7 @@ func RunOrganizationInvoiceMonthlyBuild(ctx context.Context, item *OrganizationI
 	if err != nil {
 		return failOrganizationInvoiceBuild(summary, err)
 	}
-	dependency, dependencyErr := CheckOrganizationInvoiceDependencies(organizationId, item.Period)
-	if dependencyErr != nil {
-		invoice.WalletWarning = dependencyErr.Error()
-	}
-	walletPending := baselinePending || dependency != nil
-	if err := DB.Model(&OrganizationInvoicePeriodSummary{}).Where("id = ? AND revision = ? AND status = ?", summary.Id, summary.Revision, OrganizationInvoiceSummaryStatusBuilding).Update("wallet_dependency_pending", walletPending).Error; err != nil {
-		return failOrganizationInvoiceBuild(summary, err)
-	}
+	summary.WalletDependencyPending = summary.WalletDependencyPending || baselinePending
 	invoice.GenerationStatus = OrganizationInvoiceGenerationStatusReady
 	invoice.SourceAsOf = summary.SourceAsOf
 	invoice.CalculationVersion = summary.CalculationVersion
@@ -441,7 +441,8 @@ func GetOrganizationInvoiceWithAggregates(
 	if err := validateOrganizationInvoiceQuotaUnit(); err != nil {
 		return nil, err
 	}
-	if _, err := GetOrganizationById(organizationId); err != nil {
+	var organization Organization
+	if err := DB.WithContext(ctx).Select("id").First(&organization, organizationId).Error; err != nil {
 		return nil, err
 	}
 	accountScopes, err := getOrganizationInvoiceAccountScopes(organizationId, period)

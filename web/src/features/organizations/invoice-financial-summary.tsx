@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/table'
 
 import { formatOrganizationInvoiceUSD } from './invoice-format'
+import { useInvoicePagination } from './invoice-pagination'
 import type { OrganizationInvoice } from './invoice-types'
 
 type OrganizationInvoiceFinancialSummaryProps = {
@@ -22,6 +23,10 @@ export function OrganizationInvoiceFinancialSummary(
   props: OrganizationInvoiceFinancialSummaryProps
 ) {
   const { t } = useTranslation()
+  const { pageRows, pager } = useInvoicePagination(
+    props.invoice?.accounts,
+    t('Account financial summary')
+  )
   if (props.isLoading) {
     return (
       <div className='space-y-2 p-4'>
@@ -31,9 +36,9 @@ export function OrganizationInvoiceFinancialSummary(
       </div>
     )
   }
-  if (!props.invoice?.accounts.length) return null
+  if (!pageRows.length) return null
   return (
-    <div className='overflow-x-auto'>
+    <>
       <Table className='min-w-max'>
         <TableHeader>
           <TableRow>
@@ -73,13 +78,10 @@ export function OrganizationInvoiceFinancialSummary(
             <TableHead className='min-w-36 text-right'>
               {t('Balance at cutoff')}
             </TableHead>
-            <TableHead className='min-w-36 text-right'>
-              {t('Current balance (at query time)')}
-            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {props.invoice.accounts.map((account) => (
+          {pageRows.map((account) => (
             <TableRow key={account.user_id}>
               <TableCell className='bg-background sticky left-0 z-10 font-medium'>
                 <span className='block'>{account.username}</span>
@@ -92,82 +94,88 @@ export function OrganizationInvoiceFinancialSummary(
               <TableCell className='text-right tabular-nums'>
                 {formatOrganizationInvoiceUSD(account.gross_amount_usd, true)}
               </TableCell>
-              <TableCell className='text-right tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.opening_balance_amount_usd,
-                  true
-                )}
-              </TableCell>
-              <TableCell className='text-right tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.payment_top_up_amount_usd,
-                  true
-                )}
-              </TableCell>
-              <TableCell className='text-right tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.admin_increase_amount_usd,
-                  true
-                )}
-              </TableCell>
-              <TableCell className='text-right tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.other_identified_inflow_amount_usd,
-                  true
-                )}
-                {account.financials.wallet_refund_amount_usd &&
-                Number(account.financials.wallet_refund_amount_usd) !== 0 ? (
-                  <span className='text-muted-foreground block text-xs'>
-                    {t('Refund included')}:{' '}
+              {account.financials.reconciliation_status === 'unavailable' ? (
+                <TableCell
+                  colSpan={10}
+                  className='text-muted-foreground text-center'
+                >
+                  {t('Wallet information is unavailable')}
+                </TableCell>
+              ) : (
+                <>
+                  <TableCell className='text-right tabular-nums'>
                     {formatOrganizationInvoiceUSD(
-                      account.financials.wallet_refund_amount_usd
+                      account.financials.opening_balance_amount_usd
                     )}
-                  </span>
-                ) : null}
-              </TableCell>
-              <TableCell className='text-right font-medium tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.total_inflow_amount_usd
-                )}
-              </TableCell>
-              <TableCell className='text-right tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.ai_wallet_deduction_amount_usd,
-                  true
-                )}
-              </TableCell>
-              <TableCell className='text-right tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.admin_decrease_amount_usd,
-                  true
-                )}
-              </TableCell>
-              <TableCell className='text-right tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.other_deduction_amount_usd,
-                  true
-                )}
-              </TableCell>
-              <TableCell className='text-right font-medium tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.total_deduction_amount_usd
-                )}
-              </TableCell>
-              <TableCell className='text-right tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.closing_balance_amount_usd,
-                  true
-                )}
-              </TableCell>
-              <TableCell className='text-right tabular-nums'>
-                {formatOrganizationInvoiceUSD(
-                  account.financials.current_balance_amount_usd
-                )}
-              </TableCell>
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {formatOrganizationInvoiceUSD(
+                      account.financials.payment_top_up_amount_usd,
+                      true
+                    )}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {formatOrganizationInvoiceUSD(
+                      account.financials.admin_increase_amount_usd,
+                      true
+                    )}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {formatOrganizationInvoiceUSD(
+                      account.financials.other_identified_inflow_amount_usd,
+                      true
+                    )}
+                    {account.financials.wallet_refund_amount_usd &&
+                    Number(account.financials.wallet_refund_amount_usd) !==
+                      0 ? (
+                      <span className='text-muted-foreground block text-xs'>
+                        {t('Refund included')}:{' '}
+                        {formatOrganizationInvoiceUSD(
+                          account.financials.wallet_refund_amount_usd
+                        )}
+                      </span>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className='text-right font-medium tabular-nums'>
+                    {formatOrganizationInvoiceUSD(
+                      account.financials.total_inflow_amount_usd
+                    )}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {formatOrganizationInvoiceUSD(
+                      account.financials.ai_wallet_deduction_amount_usd,
+                      true
+                    )}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {formatOrganizationInvoiceUSD(
+                      account.financials.admin_decrease_amount_usd,
+                      true
+                    )}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {formatOrganizationInvoiceUSD(
+                      account.financials.other_deduction_amount_usd,
+                      true
+                    )}
+                  </TableCell>
+                  <TableCell className='text-right font-medium tabular-nums'>
+                    {formatOrganizationInvoiceUSD(
+                      account.financials.total_deduction_amount_usd
+                    )}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    {formatOrganizationInvoiceUSD(
+                      account.financials.closing_balance_amount_usd
+                    )}
+                  </TableCell>
+                </>
+              )}
             </TableRow>
           ))}
         </TableBody>
       </Table>
-    </div>
+      {pager}
+    </>
   )
 }

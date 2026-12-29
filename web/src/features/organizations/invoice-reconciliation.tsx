@@ -5,36 +5,17 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 import { formatOrganizationInvoiceUSD } from './invoice-format'
-import {
-  formatOrganizationInvoiceCoverage,
-  getOrganizationInvoiceReview,
-} from './invoice-presentation'
+import { getOrganizationInvoiceReview } from './invoice-presentation'
 import type { OrganizationInvoice } from './invoice-types'
 
-// Only unresolved evidence is listed. Normal wallet replay is not an error.
 export function OrganizationInvoiceReconciliation(props: {
   invoice?: OrganizationInvoice
 }) {
   const { t, i18n } = useTranslation()
   const invoice = props.invoice
-  if (
-    !invoice ||
-    (invoice.generation_status === 'generating' &&
-      !invoice.previous_publication)
-  ) {
-    return null
-  }
+  if (!invoice || invoice.generation_status === 'generating') return null
   const review = getOrganizationInvoiceReview(invoice)
-  const range = formatOrganizationInvoiceCoverage(invoice.coverage_period)
-  const coverageMatchesPeriod =
-    range &&
-    range.start === invoice.period?.start_date &&
-    range.end === invoice.period?.end_date
-  if (
-    coverageMatchesPeriod &&
-    !review.expenseNeedsReview &&
-    review.walletIssues.length === 0
-  ) {
+  if (!review.expenseNeedsReview && review.walletIssues.length === 0) {
     return null
   }
   const coverage = invoice.expense_coverage
@@ -70,13 +51,6 @@ export function OrganizationInvoiceReconciliation(props: {
   }
   return (
     <div className='space-y-3'>
-      {!coverageMatchesPeriod ? (
-        <p className='text-muted-foreground text-sm'>
-          {range
-            ? t('Actual coverage (Beijing time): {{start}} to {{end}}', range)
-            : t('Actual coverage evidence is unavailable')}
-        </p>
-      ) : null}
       {review.expenseNeedsReview ? (
         <Alert>
           <AlertTitle>{t('Expenses awaiting confirmation')}</AlertTitle>

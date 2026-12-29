@@ -14,10 +14,9 @@ import (
 
 // The organization-invoice builder runs as one shared SystemTask. The task row
 // is the database lease serializing every heavy build across nodes; the actual
-// work items are the persistent organization_invoice_period_summaries rows in
-// status "building". Request paths only register work and kick the builder, so
-// generation survives page closes and process restarts, and dependency months
-// advance without further requests.
+// work items are daily organization_invoice_period_summaries rows in status
+// "building". The calendar and explicit recalculation register durable work.
+// Reading an invoice never starts a build.
 const organizationInvoiceMaintenanceInterval = time.Hour
 
 func init() {
@@ -25,8 +24,8 @@ func init() {
 	RegisterSystemTaskHandler(organizationInvoiceDailyHandler{})
 }
 
-// organizationInvoiceBuildHandler executes every pending monthly build, one
-// organization at a time in round-robin order, until none remain.
+// organizationInvoiceBuildHandler rotates between organizations, claiming
+// one day at a time.
 type organizationInvoiceBuildHandler struct{}
 
 func (organizationInvoiceBuildHandler) Type() string {
@@ -68,9 +67,9 @@ func EnqueueOrganizationInvoiceBuild() {
 	}
 }
 
-// runClaimedOrganizationInvoiceBuildTask drains all pending monthly builds.
+// runClaimedOrganizationInvoiceBuildTask processes a pending daily build.
 // Requested expenses have priority over wallet-only history dependencies;
-// remaining months advance in period order. Round-robin selection keeps one
+// remaining days advance in period order. Round-robin selection keeps one
 // organization from starving others. The loop exits with one
 // re-scan first, so a registration racing the exit still gets processed.
 func runClaimedOrganizationInvoiceBuildTask(ctx context.Context, task *model.SystemTask, runnerID string, admit func() bool) {
@@ -187,7 +186,7 @@ func runClaimedOrganizationInvoiceBuildTask(ctx context.Context, task *model.Sys
 
 }
 
-// runOrganizationInvoiceBuildItem executes one monthly build with panic
+// runOrganizationInvoiceBuildItem executes one daily build with panic
 // isolation and reports whether it published a ready summary.
 func runOrganizationInvoiceBuildItem(ctx context.Context, item *model.OrganizationInvoiceBuildItem) (published bool, yielded bool) {
 	startedAt := time.Now()
@@ -203,6 +202,22 @@ func runOrganizationInvoiceBuildItem(ctx context.Context, item *model.Organizati
 			common.SysError(fmt.Sprintf("organization invoice summary %d build took %s", item.Summary.Id, elapsed.Round(time.Second)))
 		}
 	}()
+	if item.Summary.Stage != model.OrganizationInvoiceStageCarry {
+		through, err := model.OrganizationInvoiceSourceThrough(ctx, time.Now())
+		if err != nil {
+			logger.LogWarn(ctx, fmt.Sprintf("invoice source cutoff unavailable: %v", err))
+			return false, true
+		}
+		if item.Summary.SourceAsOf > through {
+			err := model.DB.WithContext(ctx).Model(&model.OrganizationInvoicePeriodSummary{}).
+				Where("id = ? AND revision = ? AND status = ?", item.Summary.Id, item.Summary.Revision, model.OrganizationInvoiceSummaryStatusBuilding).
+				Update("status", model.OrganizationInvoiceSummaryStatusUncovered).Error
+			if err != nil {
+				logger.LogWarn(ctx, fmt.Sprintf("invoice coverage update failed: %v", err))
+			}
+			return false, err != nil
+		}
+	}
 	if err := model.RunOrganizationInvoiceMonthlyBuild(ctx, item); err != nil {
 		if model.IsOrganizationStatsYield(err) {
 			model.RecordOrganizationStatsYield(ctx, err)

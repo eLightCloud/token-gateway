@@ -50,16 +50,15 @@ func organizationInvoiceFailureKind(err error) string {
 	return OrganizationInvoiceFailureKindTransient
 }
 
-// LookupOrganizationInvoiceSummary reads the current cache row for
-// (organization, period, calculation version) without any write: no insert, no
-// row lock, no revision change. It is the only summary access on cache hits.
+// LookupOrganizationInvoiceSummary reads one exact period for the scheduler
+// and builder without locking it. Online queries use ReadOrganizationInvoiceDays.
 func LookupOrganizationInvoiceSummary(
 	organizationId int,
 	period OrganizationInvoicePeriod,
 	includePayload bool,
 ) (*OrganizationInvoicePeriodSummary, error) {
 	var summary OrganizationInvoicePeriodSummary
-	query := DB.Omit("wallet_payload", "rule_recalc_payload", "legacy_rule_publication", "funding_evidence")
+	query := DB.Omit("rule_recalc_payload", "legacy_rule_publication", "funding_evidence")
 	if !includePayload {
 		query = query.Omit("payload", "metrics", "wallet_payload", "rule_recalc_payload", "legacy_rule_publication", "funding_evidence")
 	}
@@ -82,7 +81,7 @@ func LookupOrganizationInvoiceSummary(
 }
 
 // RegisterOrganizationInvoiceSummary is the single persistent work entry shared
-// by on-demand queries and the daily scheduler. It creates the summary row when
+// by the daily scheduler. It creates the summary row when
 // missing and re-claims invalidated rows, expired transient failures, and
 // non-finalized rows whose period has closed. Ready cache hits and rows owned
 // by a live builder are left untouched. The returned bool reports that a build
@@ -156,7 +155,7 @@ func RegisterOrganizationInvoiceSummary(
 			}
 			return resumed, true, nil
 		}
-	case OrganizationInvoiceSummaryStatusInvalidated:
+	case OrganizationInvoiceSummaryStatusInvalidated, OrganizationInvoiceSummaryStatusUncovered:
 		// Always start a new generation for invalidated caches.
 	default:
 		return *summary, false, fmt.Errorf("unknown organization invoice summary status %q", summary.Status)
@@ -193,6 +192,7 @@ func reclaimOrganizationInvoiceSummary(
 		"log_high_watermark": nil,
 		"finalized":          finalized,
 		"payload":            nil,
+		"wallet_payload":     nil,
 		"metrics":            "",
 		"error":              "",
 		"updated_at":         now,
@@ -201,7 +201,6 @@ func reclaimOrganizationInvoiceSummary(
 		// Move the original bytes and fence the old generation atomically.
 		updates["legacy_rule_publication"] = summary.RuleRecalcPayload
 		updates["rule_recalc_payload"] = nil
-		updates["wallet_payload"] = nil
 	}
 	result := db.Model(&OrganizationInvoicePeriodSummary{}).
 		Where("id = ? AND revision = ? AND status = ?", summary.Id, summary.Revision, summary.Status).
@@ -222,9 +221,7 @@ func reclaimOrganizationInvoiceSummary(
 	reclaimed.LogHighWatermark = nil
 	reclaimed.Finalized = finalized
 	reclaimed.Payload = nil
-	if len(summary.RuleRecalcPayload) > 0 {
-		reclaimed.WalletPayload = nil
-	}
+	reclaimed.WalletPayload = nil
 	reclaimed.RuleRecalcPayload = nil
 	reclaimed.Metrics = ""
 	reclaimed.Error = ""
@@ -269,7 +266,7 @@ func TouchOrganizationInvoiceBuildStage(
 	return nil
 }
 
-// OrganizationInvoiceBuildItem is one monthly build claimed by the persistent
+// OrganizationInvoiceBuildItem is one daily build claimed by the persistent
 // worker.
 type OrganizationInvoiceBuildItem struct {
 	Summary OrganizationInvoicePeriodSummary
@@ -291,6 +288,7 @@ func ClaimNextOrganizationInvoiceBuild(ctx context.Context, skipOrganizationId i
 	yesterday := today.AddDate(0, 0, -1).Unix()
 	var summaries []OrganizationInvoicePeriodSummary
 	err := organizationStatsRetryDue(DB.WithContext(ctx), now.Unix()).
+		Where("period_end = period_start + ?", billingDaySeconds-1).
 		Where("calculation_version = ? AND (status IN ? OR (status = ? AND (failure_kind IS NULL OR failure_kind <> ?) AND updated_at <= ?))", OrganizationInvoiceSummaryCalculationVersion, []OrganizationInvoiceSummaryStatus{OrganizationInvoiceSummaryStatusBuilding, OrganizationInvoiceSummaryStatusInvalidated}, OrganizationInvoiceSummaryStatusFailed, OrganizationInvoiceFailureKindData, now.Unix()-int64(organizationInvoiceSummaryFailureBackoff/time.Second)).
 		Omit("payload", "metrics", "wallet_payload", "legacy_rule_publication", "funding_evidence").
 		Clauses(clause.OrderBy{Expression: clause.Expr{
@@ -302,7 +300,16 @@ func ClaimNextOrganizationInvoiceBuild(ctx context.Context, skipOrganizationId i
 	if err != nil {
 		return nil, err
 	}
-	claimable := summaries[:0]
+	// Choose a single owner before modifying any queued generations.
+	for i, row := range summaries {
+		if i > 0 && summaries[0].PeriodStart >= yesterday && row.PeriodStart < yesterday {
+			break
+		}
+		if row.OrganizationId != skipOrganizationId {
+			summaries[i], summaries[0] = summaries[0], summaries[i]
+			break
+		}
+	}
 	for _, candidate := range summaries {
 		candidateId := candidate.Id
 		var claimErr error
@@ -339,23 +346,7 @@ func ClaimNextOrganizationInvoiceBuild(ctx context.Context, skipOrganizationId i
 			}
 			candidate = current
 		}
-		claimable = append(claimable, candidate)
-	}
-	summaries = claimable
-	isRecentDay := func(summary OrganizationInvoicePeriodSummary) bool {
-		return (summary.PeriodStart == yesterday || summary.PeriodStart == today.Unix()) && summary.PeriodEnd == summary.PeriodStart+billingDaySeconds-1
-	}
-	for index := range summaries {
-		if index > 0 && isRecentDay(summaries[0]) && !isRecentDay(summaries[index]) {
-			break
-		}
-		if summaries[index].OrganizationId == skipOrganizationId {
-			continue
-		}
-		return organizationInvoiceBuildItemFromSummary(&summaries[index]), nil
-	}
-	if len(summaries) > 0 {
-		return organizationInvoiceBuildItemFromSummary(&summaries[0]), nil
+		return organizationInvoiceBuildItemFromSummary(&candidate), nil
 	}
 	return nil, nil
 }
@@ -369,139 +360,6 @@ func organizationInvoiceBuildItemFromSummary(summary *OrganizationInvoicePeriodS
 	period.StartDate = time.Unix(summary.PeriodStart, 0).In(organizationInvoiceLocation).Format("2006-01-02")
 	period.EndDate = time.Unix(summary.PeriodEnd, 0).In(organizationInvoiceLocation).Format("2006-01-02")
 	return &OrganizationInvoiceBuildItem{Summary: *summary, Period: period}
-}
-
-// OrganizationInvoiceDependencyState describes why a target month cannot be
-// built yet: an earlier dependency month of the same organization is not ready.
-type OrganizationInvoiceDependencyState struct {
-	BlockedMonth string
-	Reason       string
-}
-
-// organizationInvoicePriorMonths lists the full calendar months between the
-// organization baseline and period (exclusive) that must be ready before the
-// target period can derive its opening balances.
-func organizationInvoicePriorMonths(
-	db *gorm.DB,
-	organizationId int,
-	period OrganizationInvoicePeriod,
-) ([]OrganizationInvoicePeriod, *OrganizationInvoiceBaseline, error) {
-	baseline, err := getOrganizationInvoiceBaseline(db, organizationId)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil, nil
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	targetStart := time.Unix(period.StartTimestamp, 0).In(organizationInvoiceLocation)
-	targetMonthStart := time.Date(targetStart.Year(), targetStart.Month(), 1, 0, 0, 0, 0, organizationInvoiceLocation)
-	baselineStart, err := time.ParseInLocation("2006-01", FormatOrganizationInvoiceMonth(baseline.StartMonth), organizationInvoiceLocation)
-	if err != nil {
-		return nil, nil, err
-	}
-	prior := make([]OrganizationInvoicePeriod, 0)
-	for cursor := baselineStart; cursor.Before(targetMonthStart); cursor = cursor.AddDate(0, 1, 0) {
-		next := cursor.AddDate(0, 1, 0)
-		prior = append(prior, OrganizationInvoicePeriod{
-			StartDate:      cursor.Format("2006-01-02"),
-			EndDate:        next.AddDate(0, 0, -1).Format("2006-01-02"),
-			Timezone:       OrganizationInvoiceTimezone,
-			StartTimestamp: cursor.Unix(),
-			EndTimestamp:   next.Unix() - 1,
-		})
-	}
-	return prior, baseline, nil
-}
-
-// CheckOrganizationInvoiceDependencies verifies that every prior full month
-// between the baseline and the target period has a ready summary of the current
-// calculation version. A failed dependency blocks the target with its own
-// reason; a not-yet-built dependency simply reports "still building" and the
-// caller retries later (the worker processes months in chronological order).
-func CheckOrganizationInvoiceDependencies(
-	organizationId int,
-	period OrganizationInvoicePeriod,
-) (*OrganizationInvoiceDependencyState, error) {
-	priorMonths, _, err := organizationInvoicePriorMonths(DB, organizationId, period)
-	if err != nil {
-		return nil, err
-	}
-	if len(priorMonths) == 0 {
-		return nil, nil
-	}
-	monthStarts := make([]int64, 0, len(priorMonths))
-	monthEnds := make([]int64, 0, len(priorMonths))
-	for _, month := range priorMonths {
-		monthStarts = append(monthStarts, month.StartTimestamp)
-		monthEnds = append(monthEnds, month.EndTimestamp)
-	}
-	var summaries []OrganizationInvoicePeriodSummary
-	if err := DB.Omit("payload", "metrics", "wallet_payload", "legacy_rule_publication").
-		Where(
-			"organization_id = ? AND calculation_version = ? AND period_start IN ? AND period_end IN ?",
-			organizationId,
-			OrganizationInvoiceSummaryCalculationVersion,
-			monthStarts,
-			monthEnds,
-		).
-		Find(&summaries).Error; err != nil {
-		return nil, err
-	}
-	byStart := make(map[int64]OrganizationInvoicePeriodSummary, len(summaries))
-	for _, summary := range summaries {
-		byStart[summary.PeriodStart] = summary
-	}
-	for _, month := range priorMonths {
-		summary, exists := byStart[month.StartTimestamp]
-		if exists && summary.Status == OrganizationInvoiceSummaryStatusReady {
-			continue
-		}
-		monthKey := month.StartDate[:7]
-		if exists && summary.Status == OrganizationInvoiceSummaryStatusFailed {
-			reason := summary.Error
-			if reason == "" {
-				reason = "dependency month failed"
-			}
-			return &OrganizationInvoiceDependencyState{
-				BlockedMonth: monthKey,
-				Reason:       reason,
-			}, nil
-		}
-		return &OrganizationInvoiceDependencyState{
-			BlockedMonth: monthKey,
-			Reason:       "dependency month is not ready yet",
-		}, nil
-	}
-	return nil, nil
-}
-
-// FixedCutoffOrganizationInvoicePeriod returns the default daily snapshot
-// range: Beijing month start through yesterday, so every covered day is a
-// complete natural day. On the first day of a month no complete day exists
-// yet; the function then returns the previous full month — the month-rollover
-// snapshot the reconciliation workflow reads — and reports that fallback so
-// callers can explain why the current month has no data yet.
-func FixedCutoffOrganizationInvoicePeriod(now time.Time) (OrganizationInvoicePeriod, bool, error) {
-	current := now.In(organizationInvoiceLocation)
-	monthStart := time.Date(current.Year(), current.Month(), 1, 0, 0, 0, 0, organizationInvoiceLocation)
-	today := time.Date(current.Year(), current.Month(), current.Day(), 0, 0, 0, 0, organizationInvoiceLocation)
-	yesterday := today.AddDate(0, 0, -1)
-	if !yesterday.Before(monthStart) {
-		period, err := NewOrganizationInvoicePeriod(
-			monthStart.Format("2006-01-02"),
-			yesterday.Format("2006-01-02"),
-			now,
-		)
-		return period, false, err
-	}
-	previousEnd := monthStart.AddDate(0, 0, -1)
-	previousStart := time.Date(previousEnd.Year(), previousEnd.Month(), 1, 0, 0, 0, 0, organizationInvoiceLocation)
-	period, err := NewOrganizationInvoicePeriod(
-		previousStart.Format("2006-01-02"),
-		previousEnd.Format("2006-01-02"),
-		now,
-	)
-	return period, true, err
 }
 
 // OrganizationInvoiceBuildProgress computes a coarse progress percentage for a
@@ -541,6 +399,7 @@ func HasOrganizationInvoiceBuildWork(ctx context.Context) (bool, error) {
 	}
 	var ids []int64
 	err := organizationStatsRetryDue(DB.WithContext(ctx), common.GetTimestamp()).Model(&OrganizationInvoicePeriodSummary{}).
+		Where("period_end = period_start + ?", billingDaySeconds-1).
 		Where("calculation_version = ? AND (status IN ? OR (status = ? AND (failure_kind IS NULL OR failure_kind <> ?) AND updated_at <= ?))", OrganizationInvoiceSummaryCalculationVersion, []OrganizationInvoiceSummaryStatus{OrganizationInvoiceSummaryStatusBuilding, OrganizationInvoiceSummaryStatusInvalidated}, OrganizationInvoiceSummaryStatusFailed, OrganizationInvoiceFailureKindData, common.GetTimestamp()-int64(organizationInvoiceSummaryFailureBackoff/time.Second)).
 		Limit(1).Pluck("id", &ids).Error
 	return len(ids) > 0, err

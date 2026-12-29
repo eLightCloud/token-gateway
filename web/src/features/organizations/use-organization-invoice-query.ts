@@ -23,7 +23,11 @@ import type { BillingDateRange } from '@/components/billing/use-billing-date-ran
 
 import { getOrganizationInvoice, organizationInvoiceKeys } from './invoice-api'
 import type { OrganizationInvoiceParams } from './invoice-types'
-import { organizationInvoiceProgressOptions } from './organization-invoice-progress-options'
+import {
+  invoiceProgressPaused,
+  isOrganizationInvoiceGenerating,
+  organizationInvoiceProgressOptions,
+} from './organization-invoice-progress-options'
 import {
   recalculateOrganizationInvoice,
   useOrganizationRecalculation,
@@ -44,21 +48,20 @@ export function useOrganizationInvoiceQuery(props: {
     organizationId: props.organizationId ?? props.currentOrganizationId,
     authenticatedUserId: props.authenticatedUserId,
   }
-  const queryOptions = {
-    queryKey: organizationInvoiceKeys.invoice(scope, params),
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
-      getOrganizationInvoice(params, props.organizationId, false, signal),
-    staleTime: Infinity,
-    retry: false,
-    refetchOnMount: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  }
+  const queryOptions = organizationInvoiceProgressOptions(
+    organizationInvoiceKeys.invoice(scope, params),
+    params,
+    props.organizationId
+  )
   const invoiceQuery = useQuery({
     ...queryOptions,
-    ...organizationInvoiceProgressOptions(
-      props.enabled !== false && Boolean(props.authenticatedUserId)
-    ),
+    enabled: ({ state }) =>
+      props.enabled !== false &&
+      Boolean(props.authenticatedUserId) &&
+      (state.status === 'pending' ||
+        (state.status === 'success' &&
+          isOrganizationInvoiceGenerating(state.data?.data) &&
+          !invoiceProgressPaused(state.data))),
   })
   const submitting = useRef(false)
   const refreshMutation = useMutation({
@@ -68,12 +71,7 @@ export function useOrganizationInvoiceQuery(props: {
         ...queryOptions,
         queryKey,
         queryFn: ({ signal }) =>
-          getOrganizationInvoice(
-            submitted,
-            props.organizationId,
-            false,
-            signal
-          ),
+          getOrganizationInvoice(submitted, props.organizationId, signal),
         staleTime: 0,
       })
       setParams(submitted)
@@ -104,6 +102,7 @@ export function useOrganizationInvoiceQuery(props: {
   return {
     ...recalculation,
     invoiceQuery,
+    queryKey: queryOptions.queryKey,
     params,
     isRefreshing,
     hasChanges:

@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -297,6 +299,26 @@ func TestRefundTaskQuotaIsIdempotentAfterCompletedJournalCleanup(t *testing.T) {
 	seedChannel(t, channelID)
 	task := makeTask(userID, channelID, preConsumed, 0, BillingSourceWallet, 0)
 	require.NoError(t, model.DB.Create(task).Error)
+	require.NoError(t, model.DB.Create(&model.OrganizationMember{OrganizationId: 883, UserId: userID, JoinedAt: 1}).Error)
+	t.Cleanup(func() {
+		require.NoError(t, model.DB.Where("organization_id = ?", 883).Delete(&model.OrganizationMember{}).Error)
+	})
+
+	// Missing invoice storage must not block confirmation, funding, delivery,
+	// or the idempotent retry after the temporary journal is gone.
+	const name = "billing_test_invoice_unavailable"
+	unavailable := func(tx *gorm.DB) {
+		if strings.HasPrefix(tx.Statement.Table, "organization_invoice_") {
+			tx.AddError(errors.New("invoice storage unavailable"))
+		}
+	}
+	callbacks := model.DB.Callback()
+	require.NoError(t, callbacks.Query().Before("gorm:query").Register(name, unavailable))
+	t.Cleanup(func() { require.NoError(t, callbacks.Query().Remove(name)) })
+	require.NoError(t, callbacks.Create().Before("gorm:create").Register(name, unavailable))
+	t.Cleanup(func() { require.NoError(t, callbacks.Create().Remove(name)) })
+	require.NoError(t, callbacks.Update().Before("gorm:update").Register(name, unavailable))
+	t.Cleanup(func() { require.NoError(t, callbacks.Update().Remove(name)) })
 
 	assert.True(t, RefundTaskQuota(ctx, task, "first attempt"))
 	assert.EqualValues(t, initialQuota+preConsumed, getUserQuota(t, userID))
@@ -307,6 +329,9 @@ func TestRefundTaskQuotaIsIdempotentAfterCompletedJournalCleanup(t *testing.T) {
 	assert.True(t, RefundTaskQuota(ctx, &stale, "stale retry"))
 	assert.EqualValues(t, initialQuota+preConsumed, getUserQuota(t, userID))
 	assert.Zero(t, getTaskQuota(t, task.ID))
+	var delivered int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("user_id = ? AND type = ?", userID, model.LogTypeRefund).Count(&delivered).Error)
+	assert.EqualValues(t, 1, delivered)
 }
 
 func TestSweepPendingRefundsCoversMidjourneyPollingDeadCorner(t *testing.T) {

@@ -241,8 +241,6 @@ func DeliverPlatformWalletRefundClickHouseLog(params RecordTaskBillingLogParams)
 	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) || !strings.HasPrefix(params.OperationId, platformWalletRefundLogPrefix) {
 		return false, nil
 	}
-	// Warm the main-DB capability lookup before acquiring the journal connection.
-	organizationInvoiceSourceTablesAvailable()
 	return true, DB.Transaction(func(tx *gorm.DB) error {
 		var journal TaskSettlementJournal
 		err := lockForUpdate(tx).Where("request_id = ? AND applied = ?", params.OperationId, true).First(&journal).Error
@@ -267,9 +265,6 @@ func DeliverPlatformWalletRefundClickHouseLog(params RecordTaskBillingLogParams)
 			if err := LOG_DB.Create(&log).Error; err != nil {
 				return err
 			}
-		}
-		if err := acknowledgeOrganizationInvoiceLog(&log, tx); err != nil {
-			return err
 		}
 		return markTaskSettlementLogDone(tx, params.OperationId)
 	})

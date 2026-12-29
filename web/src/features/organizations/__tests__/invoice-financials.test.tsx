@@ -41,7 +41,14 @@ describe('organization invoice financial summary', () => {
     await i18n.init({ lng: 'en', resources: { en: { translation: {} } } })
     const invoice: OrganizationInvoice = {
       generation_status: 'ready',
-      source_as_of: 2,
+      pending_settlement_count: 0,
+      progress_version: 'august',
+      coverage: {
+        status: 'complete',
+        covered_intervals: [['2026-08-01', '2026-08-31']],
+        missing_intervals: [],
+        as_of: 2,
+      },
       calculation_version: 1,
       revision: 1,
       period: {
@@ -69,7 +76,6 @@ describe('organization invoice financial summary', () => {
             other_deduction_amount_usd: '0',
             total_deduction_amount_usd: '0',
             closing_balance_amount_usd: '1500',
-            current_balance_amount_usd: '1500',
             reconciliation_status: 'reconciled',
             reconciliation_difference_amount_usd: '0',
             calculation_version: 1,
@@ -165,7 +171,8 @@ test('an unavailable wallet never turns a known expense into a zero bill', async
 function completeInvoice(): OrganizationInvoice {
   return {
     generation_status: 'ready',
-    source_as_of: 1790783999,
+    pending_settlement_count: 0,
+    progress_version: 'september',
     calculation_version: 10,
     revision: 2,
     currency: 'USD',
@@ -176,12 +183,11 @@ function completeInvoice(): OrganizationInvoice {
       start_timestamp: 1788192000,
       end_timestamp: 1790783999,
     },
-    coverage_period: {
-      start_date: '2026-09-01',
-      end_date: '2026-09-30',
-      timezone: 'Asia/Shanghai',
-      start_timestamp: 1788192000,
-      end_timestamp: 1790783999,
+    coverage: {
+      status: 'complete',
+      covered_intervals: [['2026-09-01', '2026-09-30']],
+      missing_intervals: [],
+      as_of: 1790783999,
     },
     expense_coverage: {
       status: 'complete',
@@ -213,7 +219,6 @@ function completeInvoice(): OrganizationInvoice {
           other_deduction_amount_usd: '0',
           total_deduction_amount_usd: '100',
           closing_balance_amount_usd: '80',
-          current_balance_amount_usd: '70',
           wallet_refund_amount_usd: '80',
           reconciliation_status: 'derived',
           calculation_version: 10,
@@ -258,7 +263,6 @@ test.each(['missing', 'empty', 'incomplete', 'counter', 'issue'] as const)(
   async (kind) => {
     const invoice = completeInvoice()
     assert.ok(invoice.expense_coverage)
-    assert.ok(invoice.coverage_period)
     if (kind === 'missing') delete invoice.expense_coverage
     else if (kind === 'empty') {
       invoice.expense_coverage.status = '' as 'incomplete'
@@ -281,7 +285,6 @@ test.each(['missing', 'empty', 'incomplete', 'counter', 'issue'] as const)(
 test('wallet-only account gaps name the affected account without exposing raw diagnostics', async () => {
   const invoice = completeInvoice()
   assert.ok(invoice.expense_coverage)
-  assert.ok(invoice.coverage_period)
   invoice.accounts[0].financials.reconciliation_status = 'unavailable'
   invoice.wallet_warning =
     'SELECT secret FROM private_table: password=do-not-display'
@@ -296,7 +299,6 @@ test('wallet-only account gaps name the affected account without exposing raw di
 test('duplicate task problems are listed once and organization problems do not invent an account', async () => {
   const invoice = completeInvoice()
   assert.ok(invoice.expense_coverage)
-  assert.ok(invoice.coverage_period)
   const issue = {
     user_id: 91,
     task_id: 'task-one',
@@ -317,11 +319,10 @@ test('duplicate task problems are listed once and organization problems do not i
 test('the financial table distinguishes confirmed expenses from gross wallet charges and hides normal diagnostics', async () => {
   const invoice = completeInvoice()
   assert.ok(invoice.expense_coverage)
-  assert.ok(invoice.coverage_period)
   const html = await financialMarkup(invoice, true)
   expect(html).toContain('Confirmed consumption amount')
   expect(html).toContain('Wallet charges (before refunds)')
-  expect(html).toContain('Current balance (at query time)')
+  expect(html).not.toContain('Current balance (at query time)')
   expect(html).toContain('100.0000')
   expect(html).toContain('20.0000')
   expect(html).toContain('Refund included')
@@ -332,20 +333,32 @@ test('the financial table distinguishes confirmed expenses from gross wallet cha
   expect(await financialMarkup(invoice, true)).not.toContain('Refund included')
 })
 
-test('an intraday cutoff is shown even when the coverage dates match the billing period', async () => {
+test('a missing closing balance keeps the confirmed opening and covered inflow visible', async () => {
   const invoice = completeInvoice()
-  assert.ok(invoice.coverage_period)
-  invoice.coverage_period.end_timestamp = 1790740800 // 2026-09-30 12:00 Beijing
-  const html = await financialMarkup(invoice)
-  expect(html).toContain('Actual coverage (Beijing time)')
-  expect(html).toContain('2026-09-30 12:00:00')
+  invoice.accounts[0].financials.reconciliation_status = 'incomplete'
+  invoice.accounts[0].financials.opening_balance_amount_usd = '45'
+  invoice.accounts[0].financials.closing_balance_amount_usd = ''
+  const html = await financialMarkup(invoice, true)
+  expect(html).toContain('180.0000')
+  expect(html).toContain('45.0000')
+  expect(html).toContain('—')
 })
 
-test('missing coverage and review notices stay visible above the last published invoice during recalculation', async () => {
+test('unavailable financials keep confirmed expenses and never show a fabricated wallet zero', async () => {
+  const invoice = completeInvoice()
+  invoice.accounts[0].financials.reconciliation_status = 'unavailable'
+  const html = await financialMarkup(invoice, true)
+  expect(html).toContain('Wallet information is unavailable')
+  expect(html).toContain('20.0000')
+  expect(html).not.toContain('180.0000')
+  expect(html).not.toContain('100.0000')
+})
+
+test('an intraday cutoff and review notices stay visible on the last published invoice during recalculation', async () => {
   const invoice = completeInvoice()
   assert.ok(invoice.expense_coverage)
-  delete invoice.coverage_period
-  invoice.generation_status = 'generating'
+  invoice.coverage.as_of = 1790740800 // 2026-09-30 12:00 Beijing
+  invoice.build = { status: 'generating' }
   invoice.previous_publication = true
   invoice.expense_coverage.status = 'incomplete'
   invoice.accounts[0].financials.reconciliation_status = 'incomplete'
@@ -364,9 +377,7 @@ test('missing coverage and review notices stay visible above the last published 
   expect(
     screen.getByRole('button', { name: 'Accounting notes' })
   ).toHaveAttribute('aria-expanded', 'false')
-  expect(
-    screen.getByText('Actual coverage evidence is unavailable')
-  ).toBeVisible()
+  expect(screen.getByText(/2026-09-30 12:00:00/)).toBeVisible()
   expect(screen.getByText('Expenses awaiting confirmation')).toBeVisible()
   expect(screen.getByText('Wallet flows need review')).toBeVisible()
   expect(screen.getByText('Confirmed usage subtotal')).toBeVisible()
@@ -514,7 +525,6 @@ test('the invoice displays recorded discounts and related amounts in USD', async
 test('financial headers and explanations follow the selected language without changing snapshot amounts', async () => {
   const invoice = completeInvoice()
   assert.ok(invoice.expense_coverage)
-  assert.ok(invoice.coverage_period)
   const snapshot = JSON.stringify(invoice)
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: { en, zh } })
@@ -533,23 +543,21 @@ test('financial headers and explanations follow the selected language without ch
       name: 'Wallet charges (before refunds)',
     })
   ).toBeVisible()
-  expect(screen.getAllByRole('columnheader')).toHaveLength(13)
+  expect(screen.getAllByRole('columnheader')).toHaveLength(12)
   const notes = screen.getByRole('button', { name: 'Accounting notes' })
   expect(notes).toHaveAttribute('aria-expanded', 'false')
   expect(
-    screen.queryByText(/final charge recorded for usage/)
+    screen.queryByText(/Confirmed consumption includes/)
   ).not.toBeInTheDocument()
   await user.tab()
   expect(notes).toHaveFocus()
   await user.keyboard('{Enter}')
   expect(notes).toHaveAttribute('aria-expanded', 'true')
-  expect(screen.getByText(/final charge recorded for usage/)).toBeVisible()
-  expect(screen.getByText(/Closing balance is derived/)).toHaveTextContent(
-    '2026-09-30'
-  )
+  expect(screen.getByText(/Confirmed consumption includes/)).toBeVisible()
+  expect(screen.getByText(/Balances are shown/)).toHaveTextContent('2026-09-30')
   const row = screen.getByText('alice').closest('tr')
   assert.ok(row)
-  expect(within(row).getAllByRole('cell')).toHaveLength(13)
+  expect(within(row).getAllByRole('cell')).toHaveLength(12)
   expect(within(row).getAllByText('100.0000').length).toBeGreaterThan(0)
   await act(async () => {
     await i18n.changeLanguage('zh')
@@ -558,23 +566,24 @@ test('financial headers and explanations follow the selected language without ch
     screen.getByRole('columnheader', { name: '钱包扣款（退款前）' })
   ).toBeVisible()
   expect(
-    screen.getByRole('columnheader', { name: '当前余额（查询时）' })
-  ).toBeVisible()
+    screen.queryByRole('columnheader', { name: '当前余额（查询时）' })
+  ).toBeNull()
   expect(screen.getByRole('button', { name: '口径说明' })).toHaveAttribute(
     'aria-expanded',
     'true'
   )
-  expect(screen.getByText(/用量对应的已入账最终费用/)).toBeVisible()
+  expect(screen.getByText(/已确认消费包含待结算的任务费用/)).toBeVisible()
   await user.keyboard(' ')
   expect(notes).toHaveAttribute('aria-expanded', 'false')
-  expect(screen.queryByText(/用量对应的已入账最终费用/)).not.toBeInTheDocument()
+  expect(
+    screen.queryByText(/已确认消费包含待结算的任务费用/)
+  ).not.toBeInTheDocument()
   expect(JSON.stringify(invoice)).toBe(snapshot)
 })
 
 test('a wallet problem with a recorded difference shows only the known account and difference', async () => {
   const invoice = completeInvoice()
   assert.ok(invoice.expense_coverage)
-  assert.ok(invoice.coverage_period)
   invoice.accounts[0].financials.reconciliation_status = 'incomplete'
   invoice.accounts[0].financials.reconciliation_difference_amount_usd = '1.25'
   const html = await financialMarkup(invoice)

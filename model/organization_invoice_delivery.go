@@ -16,9 +16,10 @@ const OrganizationInvoiceDiscountExportFormat = "reconciliation-v2"
 // Publication identity comes from the payload's revision, independent of any
 // replacement being built in the same cache row.
 type organizationInvoicePublicationReference struct {
-	ID             int64
-	OrganizationID int
-	Revision       int
+	ID                      int64
+	OrganizationID          int
+	Revision                int
+	WalletDependencyPending bool
 }
 
 type OrganizationInvoiceDelivery struct {
@@ -41,15 +42,19 @@ func SetOrganizationInvoiceDelivery(invoice *OrganizationInvoice, details *Organ
 		return
 	}
 	usd := scale.String()
-	manifest, err := common.Marshal([]any{OrganizationInvoiceExportFormat, invoice.publicationToken, usd, details})
+	manifest, err := common.Marshal([]any{OrganizationInvoiceExportFormat, invoice.publicationToken, usd, details, invoice.Coverage})
 	if err != nil {
 		return
 	}
 	hash := sha256.Sum256(manifest)
+	customerDiscount := invoice.OverviewDiscount
+	if !invoice.OverviewOnly {
+		customerDiscount = invoice.Discounts.CustomerCoverage()
+	}
 	invoice.Export = &OrganizationInvoiceDelivery{
 		Version: fmt.Sprintf("%x", hash), Format: OrganizationInvoiceExportFormat, Kind: "review", QuotaPerUSD: usd,
-		BalanceObservedAt: common.GetTimestamp(), CustomerDiscount: invoice.Discounts.CustomerCoverage(),
+		BalanceObservedAt: invoice.EvidenceAsOf, CustomerDiscount: customerDiscount,
 	}
 	invoice.Export.IssuanceEnabled = OrganizationInvoiceIssuanceEnabled()
-	invoice.Export.CanIssue = invoice.Export.IssuanceEnabled && invoice.publicationToken == invoice.RecalculationToken && invoice.EligibleForOfficialIssue(invoice.Export.BalanceObservedAt)
+	invoice.Export.CanIssue = invoice.Export.IssuanceEnabled && invoice.publicationToken == invoice.RecalculationToken && invoice.EligibleForOfficialIssue(common.GetTimestamp())
 }

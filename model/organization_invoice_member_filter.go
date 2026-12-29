@@ -1,6 +1,19 @@
 package model
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+)
+
+// A date-index scan reads the same log pages for each member batch. PostgreSQL
+// can bind a larger group while SQLite needs room for distinct time windows.
+func organizationInvoiceLogMemberBatchSize() int {
+	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+		return 500
+	}
+	return organizationInvoiceAggregateMemberBatchSize
+}
 
 // Group only identical effective windows. Distinct join/billing-start/leave
 // boundaries for the same user stay separate, with the same half-open bounds.

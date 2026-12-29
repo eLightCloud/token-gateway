@@ -13,10 +13,12 @@ import {
   buildOrganizationInvoiceExportUrl,
   organizationInvoiceBasePath,
 } from './invoice-api'
+import { formatInvoiceIntervals } from './invoice-presentation'
 import type {
   OrganizationInvoice,
   OrganizationInvoiceParams,
 } from './invoice-types'
+import { isOrganizationInvoiceGenerating } from './organization-invoice-progress-options'
 import type { ApiResponse } from './types'
 
 type InvoiceOriginal = {
@@ -62,13 +64,21 @@ export function OrganizationInvoiceExportButton(props: {
       return data.data
     },
   })
-  const delivery = props.invoice?.export
+  const invoice = props.invoice
+  const coverage = invoice?.coverage
+  const partial = coverage?.status === 'partial'
+  const delivery =
+    invoice?.generation_status === 'ready' && coverage?.status !== 'none'
+      ? invoice.export
+      : undefined
   const originals = history.data ?? []
   const latest = originals[0]
   const files: NonNullable<BillingExportReport['files']> = []
   if (delivery) {
     files.push({
-      file: t('Invoice review copy'),
+      file: partial
+        ? t('Partial invoice review copy')
+        : t('Invoice review copy'),
       url: buildOrganizationInvoiceExportUrl(
         props.params,
         props.organizationId,
@@ -77,6 +87,9 @@ export function OrganizationInvoiceExportButton(props: {
     })
     if (
       delivery.can_issue &&
+      coverage?.status === 'complete' &&
+      !isOrganizationInvoiceGenerating(invoice) &&
+      invoice?.pending_settlement_count === 0 &&
       history.isSuccess &&
       !originals.some((original) => original.version === delivery.version)
     ) {
@@ -132,12 +145,23 @@ export function OrganizationInvoiceExportButton(props: {
               ...first,
               files,
               title: t('Export bill'),
+              description: partial
+                ? t(
+                    'The partial review copy includes only covered dates and cannot be issued as an official invoice.'
+                  )
+                : undefined,
+              filters:
+                partial && coverage.missing_intervals.length > 0
+                  ? t('Missing dates: {{dates}}', {
+                      dates: formatInvoiceIntervals(coverage.missing_intervals),
+                    })
+                  : undefined,
               range: `${props.params.start_date} – ${props.params.end_date}`,
               cutoff: delivery
-                ? formatTimestampInBeijingTime(props.invoice?.source_as_of)
+                ? formatTimestampInBeijingTime(coverage?.as_of)
                 : undefined,
               status:
-                delivery?.issuance_enabled && !delivery.can_issue
+                !partial && delivery?.issuance_enabled && !delivery.can_issue
                   ? t(
                       'Official issuance requires a closed period and complete evidence.'
                     )

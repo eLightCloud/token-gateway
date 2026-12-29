@@ -18,23 +18,26 @@ import (
 var errBillingExportVersionChanged = errors.New("The report has changed. Refresh the results before exporting.")
 
 func exportOrganizationInvoiceReview(c *gin.Context, org int, invoice *model.OrganizationInvoice) {
-	details, err := prepareOrganizationInvoiceDelivery(org, invoice)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
+	details := prepareOrganizationInvoiceDelivery(invoice)
 	version := c.Query("version")
 	if invoice.Export == nil || version == "" || version != invoice.Export.Version {
 		common.ApiErrorMsg(c, errBillingExportVersionChanged.Error())
 		return
 	}
-	filename := fmt.Sprintf("organization-%d-invoice-review-%s-%s.csv", org, invoice.Period.StartDate, invoice.Period.EndDate)
+	suffix := ""
+	if invoice.Partial() {
+		suffix = "-partial"
+	}
+	filename := fmt.Sprintf("organization-%d-invoice-review-%s-%s%s.csv", org, invoice.Period.StartDate, invoice.Period.EndDate, suffix)
 	sendCompleteBillingCSV(c, filename, func(ctx context.Context, writer *csv.Writer) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		// The accepted publication was already decoded into this invoice.
 		format := c.Query("format")
+		if format == "legacy" {
+			return writeOrganizationInvoiceCSV(writer, details, invoice, common.BillingCSVText)
+		}
 		if common.UsesCurrentBillingReportFormat(format) {
 			format = invoice.Export.Format
 		}
@@ -42,16 +45,13 @@ func exportOrganizationInvoiceReview(c *gin.Context, org int, invoice *model.Org
 	})
 }
 
-func prepareOrganizationInvoiceDelivery(org int, invoice *model.OrganizationInvoice) (*model.OrganizationInvoiceExportContext, error) {
+func prepareOrganizationInvoiceDelivery(invoice *model.OrganizationInvoice) *model.OrganizationInvoiceExportContext {
 	if invoice.GenerationStatus != model.OrganizationInvoiceGenerationStatusReady || invoice.RecalculationToken == "" {
-		return nil, nil
+		return nil
 	}
-	details, err := model.GetOrganizationInvoiceExportContext(org, invoice.Accounts)
-	if err != nil {
-		return nil, err
-	}
+	details := invoice.ExportContext()
 	model.SetOrganizationInvoiceDelivery(invoice, details)
-	return details, nil
+	return details
 }
 
 func writeOrganizationInvoiceDeliveryFile(writer *csv.Writer, details *model.OrganizationInvoiceExportContext, invoice *model.OrganizationInvoice, archive *model.OrganizationInvoiceArchive, format string) error {
@@ -87,13 +87,17 @@ func writeOrganizationInvoiceDeliveryControls(writer *csv.Writer, invoice *model
 	count := strconv.FormatInt
 	_ = writer.Write([]string{""})
 	_ = writer.Write([]string{"# 费用概览"})
-	if archive == nil {
+	if invoice.Partial() {
+		_ = writer.Write([]string{"文件状态", "部分账单（未完整，非正式账单）", "时区", "北京时间", "生成时间", formatTime(common.GetTimestamp())})
+	} else if archive == nil {
 		_ = writer.Write([]string{"文件状态", "费用核对稿", "时区", "北京时间", "生成时间", formatTime(common.GetTimestamp())})
 	} else {
 		_ = writer.Write([]string{"文件状态", "正式账单", "时区", "北京时间", "出具时间", formatTime(archive.IssuedAt)})
 		_ = writer.Write([]string{"交付编号", archive.Number, "替代交付编号", archive.Supersedes})
 	}
-	_ = writer.Write([]string{"实际覆盖起点", formatTime(invoice.CoveragePeriod.StartTimestamp), "实际覆盖终点（含）", formatTime(invoice.CoveragePeriod.EndTimestamp), "数据截至", formatTime(invoice.SourceAsOf)})
+	if invoice.CoveragePeriod.StartTimestamp > 0 {
+		_ = writer.Write([]string{"实际覆盖起点", formatTime(invoice.CoveragePeriod.StartTimestamp), "实际覆盖终点（含）", formatTime(invoice.CoveragePeriod.EndTimestamp), "数据截至", formatTime(invoice.SourceAsOf)})
+	}
 	_ = writer.Write([]string{"余额观测时间", formatTime(invoice.Export.BalanceObservedAt), "文件版本", format, "账单版次", invoice.Export.Version})
 	basis := []string{"账单 USD", "1 USD 对应额度", invoice.Export.QuotaPerUSD}
 	if !usdOnly {
@@ -103,6 +107,9 @@ func writeOrganizationInvoiceDeliveryControls(writer *csv.Writer, invoice *model
 	expenseLabel := "本期已确认费用（账单 USD，沿用主表口径）"
 	if display || usdOnly {
 		expenseLabel = "消费金额（账单 USD）"
+	}
+	if invoice.Partial() {
+		expenseLabel = "已覆盖消费小计（USD）"
 	}
 	_ = writer.Write([]string{expenseLabel, amount(invoice.GrossTotalQuota)})
 	d := invoice.Discounts
