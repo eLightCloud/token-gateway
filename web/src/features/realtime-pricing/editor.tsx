@@ -320,7 +320,8 @@ function PricingDraft(props: {
   const unavailable = unavailablePricingScopes(savePreview.data?.preview)
   const blockedSelections = savePreview.data?.blockedSelections ?? []
   const showPreviewChannels =
-    !discounts || preview.data?.rows.some((row) => row.excluded)
+    !discounts ||
+    preview.data?.rows.some((row) => row.excluded || row.source === 'system')
   const closeEditor = () => {
     setEditing(null)
     setModalDirty(false)
@@ -549,10 +550,10 @@ function PricingDraft(props: {
               <p>
                 {discounts
                   ? t(
-                      'Saving pauses the selected-channel rules and activates the discounts and channel blocks in this mode. You can switch back to restore the saved rules.'
+                      'Saving activates the discounts, channel blocks and discount exclusions in this mode. Switch back to restore the selected-channel rules.'
                     )
                   : t(
-                      'Saving pauses the all-channel discounts and channel blocks and restores the selected-channel rules and their routing restrictions.'
+                      'Saving pauses all-channel discounts, channel blocks and discount exclusions. The selected-channel rules and their routing restrictions will apply again.'
                     )}
               </p>
             )}

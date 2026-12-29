@@ -30,7 +30,8 @@ export const discountsSchema = z
   .object({
     families: z.array(z.string().min(1)),
     models: z.array(z.string().min(1)),
-    exclusions: z.array(z.number().int().positive()).max(10000),
+    exclusions: z.array(z.number().int().positive()),
+    originalPrice: z.array(z.number().int().positive()),
     ratio: ruleSchema.shape.ratio,
   })
   .refine((values) => values.families.length + values.models.length > 0)
@@ -92,6 +93,7 @@ export function discountSelection(
     additions,
     replacing,
     selection.exclusions,
+    selection.originalPrice,
     editing
   )
   return {
@@ -113,9 +115,9 @@ export function conflictingModels(
     rules.filter((r) => r.scope === 'family' && !r.disabled).map((r) => r.model)
   )
   const covered = new Set(
-    families
-      .filter((f) => active.has(f.key))
-      .flatMap((f) => [...f.models, ...(f.retired_models ?? [])])
+    families.flatMap((f) =>
+      active.has(f.key) ? [...f.models, ...(f.retired_models ?? [])] : []
+    )
   )
   return rules
     .filter((r) => r.scope === 'model' && !r.disabled && covered.has(r.model))

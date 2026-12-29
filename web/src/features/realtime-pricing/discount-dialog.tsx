@@ -39,6 +39,7 @@ import type { PricingFamily, PricingRule, PricingWorkspace } from './api'
 import { DiscountExclusions } from './discount-exclusions'
 import { DiscountTargets } from './discount-targets'
 import { discountChannelIndex } from './lib/discount-channels'
+import { MAX_CHANNEL_EXCEPTIONS } from './lib/discount-exceptions'
 import {
   conflictingModels,
   discountSelection,
@@ -48,6 +49,10 @@ import {
 } from './lib/discounts'
 import { ruleSchema } from './lib/rule-schema'
 import { PricingRatioLabel } from './ratio-label'
+
+function channelNumbers(ids: number[]): string {
+  return ids.map((id) => `#${id}`).join(', ')
+}
 
 export function DiscountDialog(props: {
   rule?: PricingRule
@@ -67,6 +72,7 @@ export function DiscountDialog(props: {
       families: props.rule?.scope === 'family' ? [props.rule.model] : [],
       models: props.rule?.scope === 'model' ? [props.rule.model] : [],
       exclusions: props.rule?.excluded_channel_ids ?? [],
+      originalPrice: props.rule?.original_price_channel_ids ?? [],
       ratio: props.rule?.ratio ?? '',
     },
     resolver: zodResolver(discountsSchema),
@@ -80,11 +86,10 @@ export function DiscountDialog(props: {
 
   const [discard, setDiscard] = useState(false)
   const [replace, setReplace] = useState(false)
-  const [families, models, exclusions, ratio] = useWatch({
+  const values = useWatch({
     control: form.control,
-    name: ['families', 'models', 'exclusions', 'ratio'],
+    compute: (current) => current,
   })
-  const values = { families, models, exclusions, ratio }
   const channels = useMemo(
     () => discountChannelIndex(props.families, props.candidates),
     [props.families, props.candidates]
@@ -106,7 +111,7 @@ export function DiscountDialog(props: {
     else props.onClose()
   }
   const apply = form.handleSubmit(() => {
-    if (conflict) return
+    if (conflict || selection.exceedsLimit) return
     if (!props.rule && selection.replacing.length) setReplace(true)
     else props.onApply(selection.items)
   })
@@ -120,7 +125,7 @@ export function DiscountDialog(props: {
         }}
         title={props.rule ? t('Edit discount') : t('Batch discounts')}
         description={t(
-          'New models in selected families automatically inherit this rate and the same channel blocks.'
+          'New models in selected families automatically inherit the rate, channel blocks and discount exclusions.'
         )}
         footer={
           <>
@@ -130,7 +135,9 @@ export function DiscountDialog(props: {
             <Button
               type='submit'
               form={id}
-              disabled={!form.formState.isValid || conflict}
+              disabled={
+                !form.formState.isValid || conflict || selection.exceedsLimit
+              }
             >
               {t('Apply to draft')}
             </Button>
@@ -190,6 +197,8 @@ export function DiscountDialog(props: {
             )}
             <DiscountExclusions
               id={`${id}-excluded`}
+              name='exclusions'
+              otherSelection={values.originalPrice}
               candidates={props.candidates}
               applicable={selection.candidates}
               models={selection.matches}
@@ -197,6 +206,26 @@ export function DiscountDialog(props: {
               blockedModels={selection.blockedModels}
               control={form.control}
             />
+            <DiscountExclusions
+              id={`${id}-original-price`}
+              name='originalPrice'
+              otherSelection={values.exclusions}
+              candidates={props.candidates}
+              applicable={selection.candidates}
+              models={selection.matches}
+              previous={props.rule?.original_price_channel_ids}
+              control={form.control}
+            />
+            {selection.exceedsLimit && (
+              <FieldError>
+                {t(
+                  'Each rule supports up to {{limit}} blocked and original-price channels combined.',
+                  {
+                    limit: formatNumber(MAX_CHANNEL_EXCEPTIONS, locale),
+                  }
+                )}
+              </FieldError>
+            )}
             <Field data-invalid={invalidRatio}>
               <FieldLabel htmlFor={`${id}-ratio`}>{t('Ratio')}</FieldLabel>
               <Input
@@ -244,34 +273,63 @@ export function DiscountDialog(props: {
             <p className='max-h-36 overflow-auto break-all'>
               {selection.replacing.map((rule) => rule.model).join(', ')}
             </p>
-            {selection.retained && (
+            {selection.channelBlocks.retained && (
               <p>
                 {t(
                   'Existing channel blocks are kept. Edit a rule to unblock channels.'
                 )}
               </p>
             )}
-            {selection.expanded.length > 0 && (
+            {selection.originalPrices.retained && (
+              <p>
+                {t(
+                  'Existing discount exclusions are kept. Edit a rule to remove them.'
+                )}
+              </p>
+            )}
+            {selection.channelBlocks.expanded.length > 0 && (
               <p>
                 {t(
                   'Channels {{channels}} will be blocked for the whole family.',
+                  { channels: channelNumbers(selection.channelBlocks.expanded) }
+                )}
+              </p>
+            )}
+            {selection.originalPrices.expanded.length > 0 && (
+              <p>
+                {t(
+                  'Channels {{channels}} will use the original price for the whole family.',
                   {
-                    channels: selection.expanded
-                      .map((id) => `#${id}`)
-                      .join(', '),
+                    channels: channelNumbers(selection.originalPrices.expanded),
                   }
                 )}
               </p>
             )}
-            {selection.dropped.length > 0 && (
+            {selection.originalPrices.overridden.length > 0 && (
+              <p>
+                {t(
+                  'Channel blocks take priority over the original price for {{channels}} wherever both apply.',
+                  {
+                    channels: channelNumbers(
+                      selection.originalPrices.overridden
+                    ),
+                  }
+                )}
+              </p>
+            )}
+            {selection.channelBlocks.dropped.length > 0 && (
               <p className='text-destructive'>
                 {t(
                   'Channels {{channels}} no longer serve this family. Their blocks will be removed.',
-                  {
-                    channels: selection.dropped
-                      .map((id) => `#${id}`)
-                      .join(', '),
-                  }
+                  { channels: channelNumbers(selection.channelBlocks.dropped) }
+                )}
+              </p>
+            )}
+            {selection.originalPrices.dropped.length > 0 && (
+              <p className='text-destructive'>
+                {t(
+                  'Channels {{channels}} no longer serve this family. Their discount exclusions will be removed.',
+                  { channels: channelNumbers(selection.originalPrices.dropped) }
                 )}
               </p>
             )}

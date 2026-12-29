@@ -57,12 +57,13 @@ type RealtimePricingState struct {
 }
 
 type RealtimePricingItem struct {
-	Scope              string `json:"scope,omitempty"`
-	Model              string `json:"model"`
-	Ratio              string `json:"ratio"`
-	ChannelIDs         []int  `json:"channel_ids"`
-	ExcludedChannelIDs []int  `json:"excluded_channel_ids,omitempty"`
-	Disabled           bool   `json:"disabled,omitempty"`
+	Scope                   string `json:"scope,omitempty"`
+	Model                   string `json:"model"`
+	Ratio                   string `json:"ratio"`
+	ChannelIDs              []int  `json:"channel_ids"`
+	ExcludedChannelIDs      []int  `json:"excluded_channel_ids,omitempty"`
+	OriginalPriceChannelIDs []int  `json:"original_price_channel_ids,omitempty"`
+	Disabled                bool   `json:"disabled,omitempty"`
 }
 type RealtimePricingConfig struct {
 	Mode          string                `json:"mode"`
@@ -146,28 +147,12 @@ func ReadRealtimePricing(tx *gorm.DB, subject string, id int, modelNames ...stri
 	}
 	result := &RealtimePricingConfig{Mode: head.Mode, Revision: head.Revision, Items: []RealtimePricingItem{}}
 	for _, row := range rows {
-		var ids []int
-		if row.ModelKey != realtimeRuleKey(row.Scope, row.Model) || common.UnmarshalJsonStr(row.Channels, &ids) != nil || ids == nil {
+		item := RealtimePricingItem{Scope: row.Scope, Model: row.Model, Ratio: formatPersonalRatio(row.Ratio), Disabled: row.Disabled}
+		if row.ModelKey != realtimeRuleKey(row.Scope, row.Model) || !item.readChannelScope(row.Channels) {
 			return nil, ErrResellerDataCorrupt
 		}
 		if _, _, err := RealtimeCustomerQuota(0, row.Ratio, RealtimePricingVersion); err != nil {
 			return nil, ErrResellerDataCorrupt
-		}
-		seen := map[int]bool{}
-		for _, channelID := range ids {
-			if channelID <= 0 || seen[channelID] {
-				return nil, ErrResellerDataCorrupt
-			}
-			seen[channelID] = true
-		}
-		item := RealtimePricingItem{Scope: row.Scope, Model: row.Model, Ratio: formatPersonalRatio(row.Ratio), ChannelIDs: ids, Disabled: row.Disabled}
-		// The stored list is an allowlist for legacy rules and an exception
-		// list for discounts. Keep these separate on the wire.
-		if row.Scope != "" && len(ids) > 0 {
-			if len(ids) > 10000 || !slices.IsSorted(ids) {
-				return nil, ErrResellerDataCorrupt
-			}
-			item.ChannelIDs, item.ExcludedChannelIDs = []int{}, ids
 		}
 		mode := item.pricingMode()
 		if mode == "" {
@@ -299,10 +284,7 @@ func saveRealtimePricingTx(tx *gorm.DB, operator int, subject string, id int, in
 		}
 		item.Ratio = formatPersonalRatio(ratio)
 		item.ChannelIDs = ids
-		if len(item.ExcludedChannelIDs) > 0 {
-			ids = item.ExcludedChannelIDs
-		}
-		encoded, err := common.Marshal(ids)
+		encoded, err := item.marshalChannelScope()
 		if err != nil {
 			return nil, err
 		}

@@ -67,9 +67,14 @@ func applyRealtimeModelScope(snapshot *types.PersonalPricingSnapshot, rule Realt
 	if rule.Scope != "" {
 		snapshot.AllChannels = &price
 	}
-	snapshot.Channels = make(map[int]types.PersonalChannelPrice, len(rule.ChannelIDs))
+	snapshot.Channels = make(map[int]types.PersonalChannelPrice, len(rule.ChannelIDs)+len(rule.OriginalPriceChannelIDs))
 	for _, id := range rule.ChannelIDs {
 		snapshot.Channels[id] = price
+	}
+	// A per-channel price takes precedence over AllChannels without making
+	// the discount an allowlist. Organization blocks are checked first.
+	for _, id := range rule.OriginalPriceChannelIDs {
+		snapshot.Channels[id] = realtimeSystemPrice()
 	}
 }
 

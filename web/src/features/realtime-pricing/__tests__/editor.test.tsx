@@ -43,6 +43,7 @@ import { Route as UsersRoute } from '@/routes/_authenticated/users/index'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { PricingWorkspace } from '../api'
+import { DiscountDialog } from '../discount-dialog'
 import { RealtimePricingEditor } from '../editor'
 import { PricingRuleDialog } from '../rule-dialog'
 
@@ -461,12 +462,23 @@ it('inverts both selectors independently and only excludes applicable channels i
   const families = within(modal.getByRole('group', { name: 'Model families' }))
   const select = families.getByRole('button', { name: 'Select all' })
   const invert = families.getByRole('button', { name: 'Invert selection' })
+  const original = modal.getByRole('combobox', {
+    name: 'Select channels to exclude',
+  })
+  expect(original).toBeDisabled()
   await userEvent.click(select)
   expect(select).toBeDisabled()
   expect(modal.getByText('gpt-5, kimi-k3')).toBeVisible()
+  await userEvent.click(original)
+  await userEvent.click(
+    await screen.findByRole('option', { name: 'Shared #1' })
+  )
+  await userEvent.tab()
   await userEvent.click(invert)
   expect(select).toBeEnabled()
   expect(modal.queryByText('gpt-5, kimi-k3')).toBeNull()
+  expect(original).toBeDisabled()
+  expect(modal.queryByText('Shared #1')).toBeNull()
   await userEvent.click(families.getByRole('combobox'))
   await userEvent.click(await screen.findByRole('option', { name: 'GPT' }))
   await userEvent.tab()
@@ -498,9 +510,28 @@ it('inverts both selectors independently and only excludes applicable channels i
     await screen.findByRole('option', { name: 'Premium #2' })
   )
   await userEvent.tab()
+  expect(original).toHaveAccessibleDescription(/original price/)
+  await userEvent.click(original)
+  expect(await screen.findByRole('option', { name: 'Shared #1' })).toBeVisible()
+  expect(screen.queryByRole('option', { name: 'Premium #2' })).toBeNull()
+  await userEvent.type(original, '#1')
+  await userEvent.keyboard('{ArrowDown}{Enter}')
+  await userEvent.tab()
+  expect(modal.queryByRole('alert')).toBeNull()
+  await userEvent.click(
+    modal.getByRole('combobox', { name: 'Select channels to block' })
+  )
+  expect(
+    await screen.findByRole('option', { name: 'Premium #2' })
+  ).toBeVisible()
+  expect(screen.queryByRole('option', { name: 'Shared #1' })).toBeNull()
+  await userEvent.tab()
   await userEvent.type(modal.getByRole('textbox', { name: 'Ratio' }), '0.8')
   await userEvent.click(modal.getByRole('button', { name: 'Apply to draft' }))
   expect(await screen.findByText('Premium #2')).toBeVisible()
+  expect(screen.getByText('Original price')).toBeVisible()
+  expect(screen.getByText('Shared #1')).toBeVisible()
+  expect(screen.getByText('1 of 1 models available')).toBeVisible()
   const items = [
     {
       scope: 'family',
@@ -508,6 +539,7 @@ it('inverts both selectors independently and only excludes applicable channels i
       ratio: '0.8',
       channel_ids: [],
       excluded_channel_ids: [2],
+      original_price_channel_ids: [1],
     },
     { scope: 'model', model: 'other', ratio: '0.8', channel_ids: [] },
   ]
@@ -526,6 +558,61 @@ it('inverts both selectors independently and only excludes applicable channels i
     mode: 'discounts',
     items,
   })
+})
+
+it('previews the original and discounted prices separately when only a channel exclusion changes', async () => {
+  const item = {
+    scope: 'model' as const,
+    model: 'A',
+    ratio: '0.8',
+    channel_ids: [],
+  }
+  const { post } = mountWorkspace('organization', {
+    config: { mode: 'discounts', revision: 7, items: [item] },
+    families: [],
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  const modal = within(screen.getByRole('dialog'))
+  const picker = modal.getByRole('combobox', {
+    name: 'Select channels to exclude',
+  })
+  await userEvent.click(picker)
+  await userEvent.click(await screen.findByRole('option', { name: 'C #2' }))
+  await userEvent.tab()
+  post.mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        organization_revision: 7,
+        generated_at: 5,
+        rows: [
+          { model: 'A', channel_id: 1, source: 'organization', ratio: '0.8' },
+          { model: 'A', channel_id: 2, source: 'system', ratio: '1' },
+        ],
+      },
+    },
+  })
+  await userEvent.click(modal.getByRole('button', { name: 'Apply to draft' }))
+  expect(
+    await screen.findByRole('row', {
+      name: /A C #2 1× Effective System default/,
+    })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('row', { name: /A B #1 0.8× Effective/ })
+  ).toBeVisible()
+  const items = [{ ...item, original_price_channel_ids: [2] }]
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: { revision: 8, mode: 'discounts', items } },
+  })
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/realtime-pricing/organization/2', {
+      expected_revision: 7,
+      mode: 'discounts',
+      items,
+    })
+  )
 })
 
 it('shows blocked organization channels without a price and warns only for models losing their last route', async () => {
@@ -727,6 +814,7 @@ it('keeps a retired exclusion through a batch update and sends an explicit empty
     channel_ids: [],
     ratio: '0.7',
     excluded_channel_ids: [42],
+    original_price_channel_ids: [44],
   }
   const { post } = mountWorkspace('user', {
     config: { mode: 'discounts', revision: 7, items: [original] },
@@ -751,6 +839,7 @@ it('keeps a retired exclusion through a batch update and sends an explicit empty
     within(confirm).getByRole('button', { name: 'Continue' })
   )
   expect(await screen.findByText('#42')).toBeVisible()
+  expect(screen.getByText('#44')).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
   const edit = within(screen.getByRole('dialog'))
   await userEvent.click(
@@ -761,9 +850,24 @@ it('keeps a retired exclusion through a batch update and sends an explicit empty
   expect(stale).toHaveAccessibleDescription('Unavailable')
   await userEvent.click(stale)
   await userEvent.tab()
+  await userEvent.click(
+    edit.getByRole('combobox', { name: 'Select channels to exclude' })
+  )
+  const retired = await screen.findByRole('option', { name: '#44' })
+  expect(retired).toHaveAttribute('aria-selected', 'true')
+  expect(retired).toHaveAccessibleDescription('Unavailable')
+  await userEvent.click(retired)
+  await userEvent.tab()
   await userEvent.click(edit.getByRole('button', { name: 'Apply to draft' }))
   expect(screen.queryByText('#42')).toBeNull()
-  const items = [{ ...original, ratio: '0.8', excluded_channel_ids: [] }]
+  const items = [
+    {
+      ...original,
+      ratio: '0.8',
+      excluded_channel_ids: [],
+      original_price_channel_ids: [],
+    },
+  ]
   const put = vi.spyOn(api, 'put').mockResolvedValue({
     data: { success: true, data: { revision: 8, mode: 'discounts', items } },
   })
@@ -788,6 +892,7 @@ it('restores all channels when the same individual rule is deleted and recreated
     channel_ids: [],
     ratio: '0.7',
     excluded_channel_ids: [1],
+    original_price_channel_ids: [2],
   }
   const { post } = mountWorkspace('user', {
     config: { mode: 'discounts', revision: 7, items: [initial] },
@@ -810,7 +915,9 @@ it('restores all channels when the same individual rule is deleted and recreated
   await userEvent.tab()
   await userEvent.type(dialog.getByRole('textbox', { name: 'Ratio' }), '0.7')
   await userEvent.click(dialog.getByRole('button', { name: 'Apply to draft' }))
-  const items = [{ ...initial, excluded_channel_ids: [] }]
+  const items = [
+    { ...initial, excluded_channel_ids: [], original_price_channel_ids: [] },
+  ]
   vi.spyOn(api, 'put').mockResolvedValue({
     data: { success: true, data: { revision: 8, mode: 'discounts', items } },
   })
@@ -863,6 +970,96 @@ it('shows the expanded and retired channel exclusions before replacing a single 
   expect(screen.getByText('No channels available for requests')).toBeVisible()
 })
 
+it('rejects a batch that exceeds the per-rule channel limit after retaining saved blocks', async () => {
+  render(
+    <DiscountDialog
+      rules={[
+        {
+          scope: 'family',
+          model: 'gpt',
+          channel_ids: [],
+          ratio: '0.8',
+          excluded_channel_ids: Array.from({ length: 10_000 }, (_, i) => i + 2),
+        },
+      ]}
+      families={[{ key: 'gpt', models: ['gpt-5'] }]}
+      models={['gpt-5']}
+      candidates={[{ id: 1, name: 'Main', status: 1, models: 'gpt-5' }]}
+      onClose={vi.fn()}
+      onApply={vi.fn()}
+      onDirtyChange={vi.fn()}
+    />
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Select all' }))
+  await userEvent.type(screen.getByRole('textbox', { name: 'Ratio' }), '0.7')
+  const apply = screen.getByRole('button', { name: 'Apply to draft' })
+  expect(apply).toBeEnabled()
+  await userEvent.click(
+    screen.getByRole('combobox', { name: 'Select channels to exclude' })
+  )
+  await userEvent.click(await screen.findByRole('option', { name: 'Main #1' }))
+  await userEvent.tab()
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    /blocked and original-price channels combined/
+  )
+  expect(apply).toBeDisabled()
+})
+
+it('prioritizes channel blocks when exact rules with different prices are merged into one family', async () => {
+  const item = { scope: 'model' as const, channel_ids: [], ratio: '0.8' }
+  const { post } = mountWorkspace('user', {
+    config: {
+      mode: 'discounts',
+      revision: 7,
+      items: [
+        { ...item, model: 'gpt-5', excluded_channel_ids: [1] },
+        { ...item, model: 'gpt-6', original_price_channel_ids: [1, 2, 99] },
+      ],
+    },
+    families: [{ key: 'gpt', models: ['gpt-5', 'gpt-6'] }],
+    candidates: [
+      { id: 1, name: 'Main', status: 1, models: 'gpt-5,gpt-6' },
+      { id: 2, name: 'Backup', status: 1, models: 'gpt-5,gpt-6' },
+    ],
+  })
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Batch discounts' })
+  )
+  const modal = within(screen.getByRole('dialog'))
+  await userEvent.click(modal.getByRole('button', { name: 'Select all' }))
+  await userEvent.type(modal.getByRole('textbox', { name: 'Ratio' }), '0.7')
+  await userEvent.click(modal.getByRole('button', { name: 'Apply to draft' }))
+  const confirm = await screen.findByRole('alertdialog')
+  expect(confirm).toHaveTextContent(/#1 will be blocked for the whole family/)
+  expect(confirm).toHaveTextContent(
+    /#2 will use the original price for the whole family/
+  )
+  expect(confirm).toHaveTextContent(/#99 no longer serve this family/)
+  await userEvent.click(
+    within(confirm).getByRole('button', { name: 'Continue' })
+  )
+  const items = [
+    {
+      scope: 'family',
+      model: 'gpt',
+      channel_ids: [],
+      ratio: '0.7',
+      excluded_channel_ids: [1],
+      original_price_channel_ids: [2],
+    },
+  ]
+  vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: { revision: 8, mode: 'discounts', items } },
+  })
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith('/api/realtime-pricing/user/2/preview', {
+      mode: 'discounts',
+      items,
+    })
+  )
+})
+
 it('reports changes to exclusions alone in the history of an all-channel rule', async () => {
   const item = {
     scope: 'family' as const,
@@ -872,6 +1069,16 @@ it('reports changes to exclusions alone in the history of an all-channel rule', 
   }
   mountWorkspace('organization', {
     history: [
+      {
+        id: 2,
+        revision: 3,
+        operator_id: 1,
+        created_at: 2,
+        mode: 'discounts',
+        previous_mode: 'discounts',
+        items: [{ ...item, original_price_channel_ids: [1] }],
+        previous_items: [{ ...item, original_price_channel_ids: [2] }],
+      },
       {
         id: 1,
         revision: 2,
@@ -887,7 +1094,10 @@ it('reports changes to exclusions alone in the history of an all-channel rule', 
   await userEvent.click(
     await screen.findByRole('button', { name: 'Configuration history' })
   )
-  const entry = await screen.findByRole('article')
+  const [original, entry] = await screen.findAllByRole('article')
+  expect(original).toHaveTextContent('Channels excluded from discounts: B #1')
+  expect(original).toHaveTextContent('Discount exclusions removed: C #2')
+  expect(original).not.toHaveTextContent('No pricing changes')
   expect(entry).toHaveTextContent(/Blocked channels: B #1/)
   expect(entry).toHaveTextContent(/Unblocked channels: C #2/)
   expect(entry).not.toHaveTextContent('No pricing changes')

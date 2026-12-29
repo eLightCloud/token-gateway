@@ -55,7 +55,15 @@ export function PricingHistory(props: {
             const nextIDs = after?.[field] ?? []
             const added = nextIDs.filter((id) => !priorIDs.includes(id))
             const removed = priorIDs.filter((id) => !nextIDs.includes(id))
-            return { model, before, after, added, removed }
+            const priorRegular = new Set(before?.original_price_channel_ids)
+            const nextRegular = new Set(after?.original_price_channel_ids)
+            const excluded = [...nextRegular].filter(
+              (id) => !priorRegular.has(id)
+            )
+            const restored = [...priorRegular].filter(
+              (id) => !nextRegular.has(id)
+            )
+            return { model, before, after, added, removed, excluded, restored }
           })
           .filter(
             (c) =>
@@ -63,7 +71,9 @@ export function PricingHistory(props: {
               c.before?.ratio !== c.after?.ratio ||
               Boolean(c.before?.disabled) !== Boolean(c.after?.disabled) ||
               c.added.length ||
-              c.removed.length
+              c.removed.length ||
+              c.excluded.length ||
+              c.restored.length
           )
         return (
           <article key={entry.id} className='space-y-2 rounded border p-3'>
@@ -128,6 +138,14 @@ export function PricingHistory(props: {
                       ? t('Unblocked channels')
                       : t('Channels removed'),
                     ids: change.removed,
+                  },
+                  {
+                    label: t('Channels excluded from discounts'),
+                    ids: change.excluded,
+                  },
+                  {
+                    label: t('Discount exclusions removed'),
+                    ids: change.restored,
                   },
                 ]
                   .filter((group) => group.ids.length > 0)

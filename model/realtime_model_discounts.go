@@ -28,11 +28,11 @@ type RealtimePricingFamily struct {
 func (item RealtimePricingItem) pricingMode() string {
 	switch item.Scope {
 	case "":
-		if len(item.ChannelIDs) > 0 && len(item.ExcludedChannelIDs) == 0 {
+		if len(item.ChannelIDs) > 0 && len(item.ExcludedChannelIDs) == 0 && len(item.OriginalPriceChannelIDs) == 0 {
 			return PricingModeChannels
 		}
 	case pricingScopeModel, pricingScopeFamily:
-		if len(item.ChannelIDs) == 0 && len(item.ExcludedChannelIDs) <= 10000 {
+		if len(item.ChannelIDs) == 0 && len(item.ExcludedChannelIDs)+len(item.OriginalPriceChannelIDs) <= 10000 {
 			return PricingModeDiscounts
 		}
 	}

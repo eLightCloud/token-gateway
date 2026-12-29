@@ -126,14 +126,21 @@ export function DiscountTargets(props: {
   const update = (families: string[], models: string[]) => {
     const options = { shouldDirty: true, shouldValidate: true }
     const exact = models.filter((name) => !covered(name, families))
-    const exclusions = selected.exclusions.filter(
-      (id) =>
-        families.some((key) => props.channels.family.get(key)?.has(id)) ||
-        exact.some((model) => props.channels.model.get(model)?.has(id))
-    )
+    const applies = (id: number) =>
+      families.some((key) => props.channels.family.get(key)?.has(id)) ||
+      exact.some((model) => props.channels.model.get(model)?.has(id))
     props.form.setValue('families', families, options)
     props.form.setValue('models', exact, options)
-    props.form.setValue('exclusions', exclusions, options)
+    props.form.setValue(
+      'exclusions',
+      selected.exclusions.filter(applies),
+      options
+    )
+    props.form.setValue(
+      'originalPrice',
+      selected.originalPrice.filter(applies),
+      options
+    )
   }
   return (
     <>
