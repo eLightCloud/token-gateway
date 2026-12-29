@@ -475,16 +475,17 @@ func TestRealtimePricingHTTPRelay(t *testing.T) {
 
 func TestPersonalBillingHTTPAutoGroupRetryReservesSelectedGroup(t *testing.T) {
 	for _, tc := range []struct {
-		name, groupRatios string
-		balance           int64
-		status, vipCalls  int
-		legacy            bool
+		name, groupRatios, pricing string
+		balance, charge            int64
+		status, vipCalls           int
 	}{
-		{"higher reservation rejected", `{"default":1,"vip":2}`, 1200, http.StatusForbidden, 0, false},
-		{"free to paid reservation rejected", `{"default":0,"vip":2}`, 1200, http.StatusForbidden, 0, false},
-		{"higher reservation paid before send", `{"default":1,"vip":2}`, 1800, http.StatusOK, 1, false},
-		{"legacy free to paid denied before forwarding", `{"default":0,"vip":2}`, 1800, http.StatusForbidden, 0, true},
-		{"legacy free to paid reserves before forwarding", `{"default":0,"vip":2}`, 2500, http.StatusOK, 1, true},
+		{"higher reservation rejected", `{"default":1,"vip":2}`, "reseller", 1200, 0, http.StatusForbidden, 0},
+		{"free to paid reservation rejected", `{"default":0,"vip":2}`, "reseller", 1200, 0, http.StatusForbidden, 0},
+		{"higher reservation paid before send", `{"default":1,"vip":2}`, "reseller", 1800, 1600, http.StatusOK, 1},
+		{"legacy free to paid denied before forwarding", `{"default":0,"vip":2}`, "legacy", 1800, 0, http.StatusForbidden, 0},
+		{"legacy free to paid reserves before forwarding", `{"default":0,"vip":2}`, "legacy", 2500, 2000, http.StatusOK, 1},
+		{"original price retry refunds unaffordable top-up", `{"default":1,"vip":1}`, "discounts", 900, 0, http.StatusForbidden, 0},
+		{"original price retry reserves and settles full price", `{"default":1,"vip":1}`, "discounts", 1100, 1000, http.StatusOK, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) {})
@@ -511,12 +512,25 @@ func TestPersonalBillingHTTPAutoGroupRetryReservesSelectedGroup(t *testing.T) {
 				require.NoError(t, model.DB.Where("channel_id = ?", expensive.Id).Delete(&model.Ability{}).Error)
 				require.NoError(t, model.DB.Delete(expensive).Error)
 			})
-			if tc.legacy {
+			switch tc.pricing {
+			case "legacy":
 				previousFree := operation_setting.GetQuotaSetting().EnableFreeModelPreConsume
 				operation_setting.GetQuotaSetting().EnableFreeModelPreConsume = false
 				t.Cleanup(func() { operation_setting.GetQuotaSetting().EnableFreeModelPreConsume = previousFree })
 				require.NoError(t, model.DB.Model(fixture.user).Update("quota", tc.balance).Error)
-			} else {
+			case "discounts":
+				db := model.DB
+				require.NoError(t, db.AutoMigrate(&model.ResellerFundingSnapshot{}, &model.ResellerIdentity{}, &model.ResellerRequest{}, &model.ResellerEvent{}, &model.ResellerBillingReceipt{}, &model.ResellerProjection{}))
+				root := model.User{Username: "retry-root", AffCode: "retry-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+				require.NoError(t, db.Create(&root).Error)
+				require.NoError(t, db.Create(&model.RealtimePricingState{ID: 1, Phase: "active"}).Error)
+				require.NoError(t, db.Model(fixture.user).Update("quota", tc.balance).Error)
+				_, err = model.SaveRealtimePricing(root.Id, "user", fixture.user.Id, model.RealtimePricingInput{
+					Mode:  model.PricingModeDiscounts,
+					Items: []model.RealtimePricingItem{{Model: "ws-billing", Scope: "model", Ratio: "0.8", OriginalPriceChannelIDs: []int{expensive.Id}}},
+				})
+				require.NoError(t, err)
+			case "reseller":
 				agentID := seedPersonalRelayAccount(t, fixture, "0.8", tc.balance)
 				items := []model.ResellerConfigItem{
 					{Model: "ws-billing", ChannelID: fixture.channel.Id, Authorized: true, Ratio: "0.8"},
@@ -530,21 +544,23 @@ func TestPersonalBillingHTTPAutoGroupRetryReservesSelectedGroup(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			charge := int64(1600)
-			if tc.legacy {
-				charge = 2000
-			}
 			var cheapCalls, vipCalls atomic.Int32
 			fixture.httpUpstream = func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer expensive-key" {
 					cheapCalls.Add(1)
+					if tc.pricing == "discounts" {
+						var user model.User
+						if assert.NoError(t, model.DB.First(&user, fixture.user.Id).Error) {
+							assert.Equal(t, tc.balance-800, user.Quota)
+						}
+					}
 					http.Error(w, "retry in next group", http.StatusServiceUnavailable)
 					return
 				}
 				vipCalls.Add(1)
 				var user model.User
 				if assert.NoError(t, model.DB.First(&user, fixture.user.Id).Error) {
-					assert.Equal(t, tc.balance-charge, user.Quota, "actual group charge is reserved before upstream receives the attempt")
+					assert.Equal(t, tc.balance-tc.charge, user.Quota, "actual group charge is reserved before upstream receives the attempt")
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"retry\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1,\"total_tokens\":11}}}\n\ndata: [DONE]\n\n")
@@ -559,7 +575,7 @@ func TestPersonalBillingHTTPAutoGroupRetryReservesSelectedGroup(t *testing.T) {
 			body, err := io.ReadAll(response.Body)
 			require.NoError(t, err)
 			require.NoError(t, response.Body.Close())
-			if tc.legacy {
+			if tc.pricing == "legacy" {
 				require.Positive(t, cheapCalls.Load(), string(body))
 			} else {
 				require.EqualValues(t, 2, cheapCalls.Load(), string(body))
@@ -569,7 +585,17 @@ func TestPersonalBillingHTTPAutoGroupRetryReservesSelectedGroup(t *testing.T) {
 			assert.Equal(t, tc.status, response.StatusCode, string(body))
 			var user model.User
 			require.NoError(t, model.DB.First(&user, fixture.user.Id).Error)
-			assert.Equal(t, tc.balance-charge*int64(tc.vipCalls), user.Quota)
+			assert.Equal(t, tc.balance-tc.charge, user.Quota)
+			if tc.pricing == "discounts" && tc.vipCalls > 0 {
+				var log model.Log
+				require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", user.Id, model.LogTypeConsume).First(&log).Error)
+				assert.Equal(t, expensive.Id, log.ChannelId)
+				assert.EqualValues(t, tc.charge, log.Quota)
+				var other map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+				assert.EqualValues(t, 1, other["personal_ratio"])
+				assert.Equal(t, "system", other["pricing_source"])
+			}
 		})
 	}
 }

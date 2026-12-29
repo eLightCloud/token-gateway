@@ -9,7 +9,7 @@ import (
 )
 
 // A missing field from an older editor keeps the same rule's exceptions.
-// An explicit empty list clears this rule's blocks.
+// An explicit empty list clears only that kind of exception.
 func (input *RealtimePricingInput) prepareDiscountExclusions(previous *RealtimePricingConfig, candidates []RealtimePricingCandidate) error {
 	if input.Mode != PricingModeDiscounts {
 		return nil
@@ -19,10 +19,10 @@ func (input *RealtimePricingInput) prepareDiscountExclusions(previous *RealtimeP
 		prior = previous.InactiveItems
 	}
 	type target struct{ scope, model string }
-	saved := make(map[target][]int)
+	saved := make(map[target]RealtimePricingItem)
 	for _, rule := range prior {
-		if len(rule.ExcludedChannelIDs) > 0 {
-			saved[target{rule.Scope, rule.Model}] = rule.ExcludedChannelIDs
+		if len(rule.ExcludedChannelIDs)+len(rule.OriginalPriceChannelIDs) > 0 {
+			saved[target{rule.Scope, rule.Model}] = rule
 		}
 	}
 
@@ -32,27 +32,9 @@ func (input *RealtimePricingInput) prepareDiscountExclusions(previous *RealtimeP
 	input.Items = slices.Clone(input.Items)
 	for i, item := range input.Items {
 		key := target{item.Scope, item.Model}
-		ids := item.ExcludedChannelIDs
-		if ids == nil {
-			input.Items[i].ExcludedChannelIDs = saved[key]
-			continue
-		}
-		if len(ids) == 0 {
-			continue
-		}
-		ids = slices.Sorted(slices.Values(ids))
-		for j, id := range ids {
-			if id <= 0 || j > 0 && ids[j-1] == id {
-				return ErrResellerInvalid
-			}
-		}
-		input.Items[i].ExcludedChannelIDs = ids
-		remaining := make(map[int]bool, len(ids))
-		for _, id := range ids {
-			remaining[id] = true
-		}
-		for _, id := range saved[key] {
-			delete(remaining, id)
+		remaining, err := input.Items[i].prepareDiscountChannels(saved[key])
+		if err != nil {
+			return err
 		}
 		if len(remaining) > 0 {
 			pending[key] = remaining
@@ -80,16 +62,28 @@ func realtimeSystemPrice() types.PersonalChannelPrice {
 	return types.PersonalChannelPrice{CustomerRatio: ResellerRatioScale, AgentRatio: ResellerRatioScale, Source: "system"}
 }
 
-// Excluded grants neither participate in the procurement floor nor survive
-// as routes at their base price.
+// Only participating grants set the promotion floor. Keep original prices
+// for authorized exceptions without restoring a blocked or missing grant.
 func applyResellerDiscount(snapshot *types.PersonalPricingSnapshot, rule RealtimePricingItem, price types.PersonalChannelPrice) {
-	rule.ChannelIDs = make([]int, 0, len(snapshot.Channels))
-	for id := range snapshot.Channels {
-		if _, excluded := slices.BinarySearch(rule.ExcludedChannelIDs, id); !excluded {
+	granted := snapshot.Channels
+	rule.ChannelIDs = make([]int, 0, len(granted))
+	for id := range granted {
+		if _, blocked := slices.BinarySearch(rule.ExcludedChannelIDs, id); blocked {
+			continue
+		}
+		if _, original := slices.BinarySearch(rule.OriginalPriceChannelIDs, id); !original {
 			rule.ChannelIDs = append(rule.ChannelIDs, id)
 		}
 	}
 	applyResellerRealtimePromotion(snapshot, rule, price)
+	for _, id := range rule.OriginalPriceChannelIDs {
+		if _, blocked := slices.BinarySearch(rule.ExcludedChannelIDs, id); blocked {
+			continue
+		}
+		if old, ok := granted[id]; ok {
+			snapshot.Channels[id] = resellerBasePrice(old.AgentRatio)
+		}
+	}
 }
 
 func resellerBasePrice(ratio int64) types.PersonalChannelPrice {

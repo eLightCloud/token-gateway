@@ -28,21 +28,26 @@ import type { Discounts } from './lib/discounts'
 
 export function DiscountExclusions(props: {
   id: string
+  name: 'exclusions' | 'originalPrice'
+  otherSelection: number[]
   control: Control<Discounts>
   candidates: PricingWorkspace['candidates']
   applicable: Set<number>
   models: string[]
-  blockedModels: string[]
+  blockedModels?: string[]
   previous?: number[]
 }) {
   const { t } = useTranslation()
+  const originalPrice = props.name === 'originalPrice'
   const options: Option[] = []
   const models = new Set(props.models)
   const stale = new Set(props.previous)
+  const other = new Set(props.otherSelection)
   for (const channel of props.candidates) {
     const applies = props.applicable.has(channel.id)
     if (!applies && !stale.has(channel.id)) continue
     stale.delete(channel.id)
+    if (other.has(channel.id)) continue
     const blocked = channel.organization_blocked_models?.filter((name) =>
       models.has(name)
     )
@@ -63,16 +68,24 @@ export function DiscountExclusions(props: {
   }
   return (
     <Field data-disabled={!options.length}>
-      <FieldLabel htmlFor={props.id}>{t('Blocked channels')}</FieldLabel>
+      <FieldLabel htmlFor={props.id}>
+        {originalPrice
+          ? t('Channels excluded from discounts')
+          : t('Blocked channels')}
+      </FieldLabel>
       <Controller
         control={props.control}
-        name='exclusions'
+        name={props.name}
         render={({ field }) => (
           <MultiSelect
             id={props.id}
-            placeholder={t('Select channels to block')}
+            placeholder={
+              originalPrice
+                ? t('Select channels to exclude')
+                : t('Select channels to block')
+            }
             aria-describedby={
-              props.blockedModels.length
+              props.blockedModels?.length
                 ? `${props.id}-hint ${props.id}-warning`
                 : `${props.id}-hint`
             }
@@ -87,11 +100,15 @@ export function DiscountExclusions(props: {
         )}
       />
       <FieldDescription id={`${props.id}-hint`}>
-        {t(
-          'Leave empty to add no channel blocks. Requests cannot use the blocked channels from either personal or organization rules, even on retries.'
-        )}
+        {originalPrice
+          ? t(
+              'These channels remain available at the original price when this rule applies. Channel blocks always take priority.'
+            )
+          : t(
+              'Leave empty to add no channel blocks. Requests cannot use the blocked channels from either personal or organization rules, even on retries.'
+            )}
       </FieldDescription>
-      {props.blockedModels.length > 0 && (
+      {!!props.blockedModels?.length && (
         <Alert variant='destructive' id={`${props.id}-warning`}>
           <AlertDescription className='max-h-32 overflow-auto break-all'>
             {t(

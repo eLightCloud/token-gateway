@@ -234,13 +234,16 @@ func PreviewRealtimePricingDraft(operator int, subject string, id int, input Rea
 					if rule.Model != "" && rule.Scope == "" && !slices.Contains(rule.ChannelIDs, ch.ID) {
 						continue
 					}
+					if subject == "organization" && rule.Model == "" {
+						continue
+					}
 					_, excluded = slices.BinarySearch(rule.ExcludedChannelIDs, ch.ID)
+					if _, original := slices.BinarySearch(rule.OriginalPriceChannelIDs, ch.ID); original {
+						price = realtimeSystemPrice()
+					}
 				}
 				if excluded {
 					result.Rows = append(result.Rows, RealtimePricingPreviewRow{Model: name, ChannelID: ch.ID, Unavailable: true, Excluded: true})
-					continue
-				}
-				if subject == "organization" && price.Source != "organization" {
 					continue
 				}
 				unavailable := !availability.includes(name, ch.ID)

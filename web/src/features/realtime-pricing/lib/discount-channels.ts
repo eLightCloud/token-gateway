@@ -17,6 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { PricingFamily, PricingRule, PricingWorkspace } from '../api'
+import {
+  applyDiscountExceptions,
+  MAX_CHANNEL_EXCEPTIONS,
+} from './discount-exceptions'
 
 export function discountChannelIndex(
   families: PricingFamily[],
@@ -64,18 +68,22 @@ export function discountDraft(
   rules: PricingRule[],
   saved: PricingRule[]
 ): PricingRule[] {
-  const savedExceptions = new Map(
-    saved
-      .filter((rule) => rule.excluded_channel_ids?.length)
-      .map((rule) => [rule.model, rule.scope])
-  )
-  return rules.map((rule) =>
-    rule.scope &&
-    rule.excluded_channel_ids === undefined &&
-    savedExceptions.get(rule.model) === rule.scope
-      ? { ...rule, excluded_channel_ids: [] }
-      : rule
-  )
+  const previous = new Map(saved.map((rule) => [rule.model, rule]))
+  return rules.map((rule) => {
+    const old = previous.get(rule.model)
+    if (!rule.scope || old?.scope !== rule.scope) return rule
+    const draft = { ...rule }
+    if (old.excluded_channel_ids?.length && !rule.excluded_channel_ids) {
+      draft.excluded_channel_ids = []
+    }
+    if (
+      old.original_price_channel_ids?.length &&
+      !rule.original_price_channel_ids
+    ) {
+      draft.original_price_channel_ids = []
+    }
+    return draft
+  })
 }
 
 // A batch can span unrelated providers. Never apply a channel exception
@@ -85,59 +93,33 @@ export function discountChannelSelection(
   additions: PricingRule[],
   replacing: PricingRule[],
   excluded: number[],
+  originalPrice: number[],
   editing?: PricingRule
 ) {
   const candidates = new Set<number>()
-  const previous = new Map(replacing.map((rule) => [rule.model, rule]))
-  const expanded = new Set<number>()
-  const dropped = new Set<number>()
-  const inherited = new Map<string, number[]>()
-  let retained = false
-  if (!editing) {
-    const selectedFamilies = new Set(
-      additions
-        .filter((target) => target.scope === 'family')
-        .map((target) => target.model)
-    )
-    for (const old of replacing) {
-      if (old.scope !== 'model' || !old.excluded_channel_ids?.length) continue
-      const key = index.familyOf.get(old.model)
-      if (!key || !selectedFamilies.has(key)) continue
-      for (const id of old.excluded_channel_ids) {
-        if (index.family.get(key)?.has(id)) {
-          expanded.add(id)
-          if (!inherited.has(key)) inherited.set(key, [])
-          inherited.get(key)?.push(id)
-        } else {
-          dropped.add(id)
-        }
-      }
-    }
-  }
-  const items = additions.map((rule) => {
+  for (const rule of additions) {
     const allowed = index[rule.scope ?? 'model'].get(rule.model)
     for (const id of allowed ?? []) candidates.add(id)
-    const ids = new Set(excluded.filter((id) => editing || allowed?.has(id)))
-    const old = previous.get(rule.model)
-    // A batch updates the ratio and adds exceptions. Only the individual
-    // editor may remove a prior exception, including a retired channel.
-    if (!editing) {
-      if (old?.scope === rule.scope && old?.excluded_channel_ids?.length) {
-        retained = true
-        for (const id of old.excluded_channel_ids) ids.add(id)
-      }
-      if (rule.scope === 'family') {
-        for (const id of inherited.get(rule.model) ?? []) ids.add(id)
-      }
-    }
-    if (ids.size || old?.excluded_channel_ids !== undefined) {
-      return { ...rule, excluded_channel_ids: [...ids].sort((a, b) => a - b) }
-    }
-    return rule
-  })
+  }
+  const channelBlocks = applyDiscountExceptions(
+    'excluded_channel_ids',
+    excluded,
+    index,
+    additions,
+    replacing,
+    editing
+  )
+  const originalPrices = applyDiscountExceptions(
+    'original_price_channel_ids',
+    originalPrice,
+    index,
+    channelBlocks.items,
+    replacing,
+    editing
+  )
   // A single channel can be the last route for only part of a family.
   const blocks = new Map(
-    items.map((rule) => [
+    channelBlocks.items.map((rule) => [
       `${rule.scope}/${rule.model}`,
       new Set(rule.excluded_channel_ids),
     ])
@@ -155,10 +137,15 @@ export function discountChannelSelection(
   }
   return {
     candidates,
-    items,
+    items: originalPrices.items,
     blockedModels,
-    retained,
-    expanded: [...expanded],
-    dropped: [...dropped],
+    channelBlocks,
+    originalPrices,
+    exceedsLimit: originalPrices.items.some(
+      (rule) =>
+        (rule.excluded_channel_ids?.length ?? 0) +
+          (rule.original_price_channel_ids?.length ?? 0) >
+        MAX_CHANNEL_EXCEPTIONS
+    ),
   }
 }

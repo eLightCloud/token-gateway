@@ -101,6 +101,7 @@ export function PricingRulesTable(props: {
         cell: ({ row }) => {
           if (row.original.scope) {
             const excluded = row.original.excluded_channel_ids ?? []
+            const regular = row.original.original_price_channel_ids ?? []
             const inherited = ruleModels(row.original, families).flatMap(
               (model) =>
                 (organizationBlocks.get(model) ?? []).map((id) => (
@@ -110,33 +111,49 @@ export function PricingRulesTable(props: {
                   </Badge>
                 ))
             )
-            if (!excluded.length && !inherited.length) {
+            if (!excluded.length && !regular.length && !inherited.length) {
               return <Badge variant='secondary'>{t('All channels')}</Badge>
             }
             return (
               <div className='space-y-1'>
-                {excluded.length > 0 && (
-                  <div className='flex flex-wrap items-center gap-2'>
-                    <Badge variant='secondary'>
-                      {row.original.disabled
-                        ? t('Blocked when this rule is enabled')
-                        : t('Blocked for these channels')}
-                    </Badge>
-                    <BadgeListCell
-                      expandable
-                      max={2}
-                      expandLabel={t('Blocked channels')}
-                      items={excluded.map((id) => {
-                        const name = names.get(id)
-                        return (
-                          <Badge key={id} variant='outline'>
-                            {`${name || ''} #${id}`.trim()}
-                          </Badge>
-                        )
-                      })}
-                    />
-                  </div>
-                )}
+                {[
+                  {
+                    ids: excluded,
+                    label: t('Blocked channels'),
+                    status: row.original.disabled
+                      ? t('Blocked when this rule is enabled')
+                      : t('Blocked for these channels'),
+                  },
+                  {
+                    ids: regular,
+                    label: t('Channels excluded from discounts'),
+                    status: row.original.disabled
+                      ? t('Original price when this rule is enabled')
+                      : t('Original price'),
+                  },
+                ]
+                  .filter((group) => group.ids.length)
+                  .map((group) => (
+                    <div
+                      key={group.label}
+                      className='flex flex-wrap items-center gap-2'
+                    >
+                      <Badge variant='secondary'>{group.status}</Badge>
+                      <BadgeListCell
+                        expandable
+                        max={2}
+                        expandLabel={group.label}
+                        items={group.ids.map((id) => {
+                          const name = names.get(id)
+                          return (
+                            <Badge key={id} variant='outline'>
+                              {`${name || ''} #${id}`.trim()}
+                            </Badge>
+                          )
+                        })}
+                      />
+                    </div>
+                  ))}
                 {inherited.length > 0 && (
                   <div className='flex flex-wrap items-center gap-2'>
                     <Badge variant='secondary'>

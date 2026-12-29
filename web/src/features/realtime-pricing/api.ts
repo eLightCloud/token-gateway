@@ -30,6 +30,7 @@ export type PricingRule = {
   ratio: string
   channel_ids: number[]
   excluded_channel_ids?: number[]
+  original_price_channel_ids?: number[]
   disabled?: boolean
 }
 export type PricingConfig = {
@@ -132,6 +133,9 @@ export function pricingRulesKey(rules: PricingRule[]): string {
         excluded_channel_ids: [...(rule.excluded_channel_ids ?? [])].sort(
           (a, b) => a - b
         ),
+        original_price_channel_ids: [
+          ...(rule.original_price_channel_ids ?? []),
+        ].sort((a, b) => a - b),
       }))
       .sort((a, b) => a.model.localeCompare(b.model))
   )
